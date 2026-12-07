@@ -264,6 +264,7 @@ async fn run(
                 link,
                 config::persistent(),
                 reclaim,
+                None,
                 events.clone(),
                 move |inc| {
                     let gate = gate.clone();
