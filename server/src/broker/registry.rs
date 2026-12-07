@@ -177,6 +177,23 @@ impl Broker {
         let peer = host.peer;
         let conn_id = host.conn_id;
         while let Some(msg) = read_msg::<_, ClientMsg>(&mut recv, MAX_SIGNAL_MSG, buf).await? {
+            // 自定义控制码：RegisterWithCode 和 Register 只差一个 want（见 ClientMsg）
+            let (msg, wanted) = match msg {
+                ClientMsg::RegisterWithCode {
+                    reclaim,
+                    keep,
+                    rekey,
+                    want,
+                } => (
+                    ClientMsg::Register {
+                        reclaim,
+                        keep,
+                        rekey,
+                    },
+                    Some(want),
+                ),
+                other => (other, None),
+            };
             match (msg, *code) {
                 (
                     ClientMsg::Register {
@@ -186,7 +203,7 @@ impl Broker {
                     },
                     None,
                 ) => {
-                    let (got, barrier) = match self.register(host, reclaim, keep, rekey) {
+                    let (got, barrier) = match self.register(host, reclaim, keep, rekey, wanted) {
                         Ok(r) => r,
                         Err(refused) => {
                             info!(%peer, conn_id, ?refused, "registration refused");
@@ -252,6 +269,7 @@ impl Broker {
         reclaim: Option<Reclaim>,
         keep: bool,
         rekey: bool,
+        want: Option<u32>,
     ) -> Result<(u32, Option<Barrier>), Refused> {
         let mut hosts = self.hosts.lock();
         let mut reserved = self.reserved.lock();
@@ -310,18 +328,22 @@ impl Broker {
                 let free =
                     |c: &u32| !hosts.contains_key(c) && !reserved.contains_key(c) && assignable(*c);
                 let mut rng = rand::rng();
-                // 随机挑几次（平常第一次就是空闲的），挑不到再从随机位置开始逐个找
-                let code = (0..64)
-                    .map(|_| rng.random_range(CODE_MIN..=CODE_MAX))
-                    .find(free)
-                    .or_else(|| {
-                        let count = CODE_MAX - CODE_MIN + 1;
-                        let start = rng.random_range(0..count);
-                        (0..count)
-                            .map(|i| CODE_MIN + (start + i) % count)
-                            .find(free)
-                    })
-                    .ok_or(Refused::Exhausted)?;
+                // 自定义控制码：可用就用它（被别的被控端占着、或者刚被作废的，按原来的规则随机分配，
+                // 被控端以 Registered 里的 code 为准）
+                let code = match want.filter(|w| (CODE_MIN..=CODE_MAX).contains(w) && free(w)) {
+                    Some(w) => w,
+                    None => (0..64)
+                        .map(|_| rng.random_range(CODE_MIN..=CODE_MAX))
+                        .find(free)
+                        .or_else(|| {
+                            let count = CODE_MAX - CODE_MIN + 1;
+                            let start = rng.random_range(0..count);
+                            (0..count)
+                                .map(|i| CODE_MIN + (start + i) % count)
+                                .find(free)
+                        })
+                        .ok_or(Refused::Exhausted)?,
+                };
                 self.new_codes.hit(source);
                 (code, Secrets::new(self.issue_secret(code)))
             }
