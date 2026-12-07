@@ -1134,6 +1134,7 @@ async fn host_service_rekeys_on_kick_all() {
         Arc::new(cfg.clone()),
         true,
         None,
+        None,
         Arc::new(Events(tx)),
         |_inc| async {},
         cmd_rx,
@@ -1184,6 +1185,7 @@ async fn host_service_retries_an_unanswered_rekey() {
     let task = tokio::spawn(airhand_link::host::run(
         Arc::new(cfg),
         false,
+        None,
         None,
         Arc::new(Events),
         |_inc| async {},
