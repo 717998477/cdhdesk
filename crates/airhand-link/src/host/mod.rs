@@ -128,6 +128,7 @@ pub async fn run<E, S, F>(
     link: Arc<LinkConfig>,
     keep: bool,
     reclaim: Option<Reclaim>,
+    want: Option<u32>,
     events: Arc<E>,
     session: S,
     mut cmds: mpsc::UnboundedReceiver<HostCmd>,
@@ -147,7 +148,7 @@ pub async fn run<E, S, F>(
     };
     loop {
         reconnect.begin();
-        let result = connect_once(&link, keep, &mut id, &*events, &session, &mut cmds).await;
+        let result = connect_once(&link, keep, &mut id, want, &*events, &session, &mut cmds).await;
         events.offline();
         reconnect.end("host", result).await;
     }
@@ -167,6 +168,7 @@ async fn connect_once<E, S, F>(
     link: &LinkConfig,
     keep: bool,
     id: &mut Identity,
+    want: Option<u32>,
     events: &E,
     session: &S,
     cmds: &mut mpsc::UnboundedReceiver<HostCmd>,
@@ -177,10 +179,19 @@ where
     F: Future<Output = ()> + Send + 'static,
 {
     // 注册紧跟着版本握手发出去，不等服务器回答 Hello（省一个往返）
-    let register = ClientMsg::Register {
-        reclaim: id.reclaim,
-        keep,
-        rekey: id.rekey && id.reclaim.is_some(),
+    // 有自定义控制码、且和要取回的不一样时，用带 want 的注册消息（见 ClientMsg::RegisterWithCode）
+    let register = match want.filter(|w| id.reclaim.map(|r| r.code) != Some(*w)) {
+        Some(want) => ClientMsg::RegisterWithCode {
+            reclaim: id.reclaim,
+            keep,
+            rekey: id.rekey && id.reclaim.is_some(),
+            want,
+        },
+        None => ClientMsg::Register {
+            reclaim: id.reclaim,
+            keep,
+            rekey: id.rekey && id.reclaim.is_some(),
+        },
     };
     let mut sig = net::connect_signal(link, Role::Host, Some(&register)).await?;
     let reclaim = &mut id.reclaim;
