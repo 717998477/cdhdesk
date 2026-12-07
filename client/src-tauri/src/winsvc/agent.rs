@@ -69,6 +69,7 @@ pub fn run(args: &[String]) -> i32 {
         cmds: host.commands(),
         autostart: Arc::new(watch::Sender::new(config::settings().autostart)),
         gate: host.gate().clone(),
+        want: host.want(),
     };
     tauri::async_runtime::spawn(super::ipc::serve(hub, agent));
     // 剪贴板里的文件交给托盘（见 super::clip）

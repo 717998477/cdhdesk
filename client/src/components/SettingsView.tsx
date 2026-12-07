@@ -402,6 +402,12 @@ function HostPage({ host }: { host: HostState }) {
               {t("common.change")}
             </button>
           </Row>
+          <CustomCodeRow
+            title={t("security.customCode")}
+            desc={t("security.customCodeHint")}
+            value={host.code ?? ""}
+            onSave={(code) => hostAction({ cmd: "setCustomCode", code: Number(code) })}
+          />
           <Row title={t("host.pairing")} desc={t("security.pairingHint")}>
             {host.pairing && !host.pairingLocked && (
               <span className="row-value mono">{`${host.pairing.slice(0, 3)} ${host.pairing.slice(3)}`}</span>
@@ -411,6 +417,12 @@ function HostPage({ host }: { host: HostState }) {
               {t("common.change")}
             </button>
           </Row>
+          <CustomCodeRow
+            title={t("security.customPairing")}
+            desc={t("security.customPairingHint")}
+            value={host.pairing ?? ""}
+            onSave={(code) => hostAction({ cmd: "setPairingCode", code })}
+          />
           <Row
             title={t("security.paired")}
             desc={host.paired > 0 ? t("security.pairedCount", { n: host.paired }) : t("security.pairedNone")}
@@ -903,6 +915,68 @@ function Keys({ keys, children }: { keys: string[]; children: ReactNode }) {
         ))}
       </span>
       <span>{children}</span>
+    </>
+  );
+}
+
+/** 自定义控制码 / 配对码：点"自定义"展开输入框，填 6 位数字保存（旧的立即失效 / 配对恢复） */
+function CustomCodeRow({
+  title,
+  desc,
+  value,
+  onSave,
+}: {
+  title: string;
+  desc: string;
+  value: string;
+  onSave: (code: string) => void;
+}) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  const [input, setInput] = useState("");
+  const ok = /^\d{6}$/.test(input);
+  return (
+    <>
+      <Row title={title} desc={desc}>
+        <button
+          className="ghost-btn small"
+          onClick={() => {
+            setInput(value);
+            setOpen(true);
+          }}
+        >
+          {t("common.custom")}
+        </button>
+      </Row>
+      {open && (
+        <Row title={t("security.customHint")} stack>
+          <div className="field">
+            <input
+              className={`text-input mono ${input && !ok ? "invalid" : ""}`}
+              value={input}
+              placeholder={t("security.customPlaceholder")}
+              spellCheck={false}
+              autoComplete="off"
+              autoFocus
+              inputMode="numeric"
+              onChange={(e) => setInput(e.target.value.replace(/\D/g, "").slice(0, 6))}
+            />
+          </div>
+          <button
+            className="ghost-btn small"
+            disabled={!ok}
+            onClick={() => {
+              onSave(input);
+              setOpen(false);
+            }}
+          >
+            {t("common.save")}
+          </button>
+          <button className="ghost-btn small" onClick={() => setOpen(false)}>
+            {t("common.cancel")}
+          </button>
+        </Row>
+      )}
     </>
   );
 }

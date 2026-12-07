@@ -115,6 +115,8 @@ class HostService : Service() {
             .put("os", ControllerClient.osName())
             .put("version", BuildConfig.VERSION_NAME)
             .put("reclaim", saved?.let { JSONObject().put("code", it.code).put("secret", it.secret) } ?: JSONObject.NULL)
+            // 本机用户自定义的控制码（没有的话让中继服务器随机分配）
+            .put("customCode", app.hostCodes.loadCustom() ?: JSONObject.NULL)
             .put("displays", JSONArray().put(ScreenCapture.displayInfo(ScreenCapture.screen(this)).toJson()))
             .put("codecs", JSONArray(ScreenCapture.encodable.map { it.wire }))
             .put("input", InputService.isEnabled(this))
@@ -407,6 +409,20 @@ class HostService : Service() {
         fun newPairingCode() {
             val h = instance?.handle ?: return
             if (h != 0L) Native.hostCall(h, JSONObject().put("op", "newPairingCode").toString())
+        }
+
+        /** 自定义控制码（6 位数字；`null` 恢复随机分配）：没在共享时只保存，下次开始时生效 */
+        fun setCustomCode(code: Int?) {
+            val h = instance?.handle ?: return
+            if (h != 0L) {
+                Native.hostCall(h, JSONObject().put("op", "setCustomCode").put("code", code ?: JSONObject.NULL).toString())
+            }
+        }
+
+        /** 指定配对码（6 位数字） */
+        fun setPairingCode(code: String) {
+            val h = instance?.handle ?: return
+            if (h != 0L) Native.hostCall(h, JSONObject().put("op", "setPairingCode").put("code", code).toString())
         }
 
         /** 忘掉配对过的控制端。没在共享时返回 false：调用方直接改保存的（[AirhandApp.forgetPaired]） */

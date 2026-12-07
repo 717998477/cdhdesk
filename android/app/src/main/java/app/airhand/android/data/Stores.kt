@@ -392,6 +392,7 @@ data class HostCode(val code: Int, val secret: String)
 
 class HostCodeStore(context: Context) {
     private val file = File(context.filesDir, "host.json")
+    private val custom = File(context.filesDir, "custom_code.json")
 
     @Synchronized
     fun load(): HostCode? = JsonFile.read(file)?.let {
@@ -408,6 +409,18 @@ class HostCodeStore(context: Context) {
         } else {
             JsonFile.write(file, JSONObject().put("code", c.code).put("secret", c.secret).toString())
         }
+    }
+
+    /** 本机用户自定义的控制码（`null`：让中继服务器随机分配） */
+    @Synchronized
+    fun loadCustom(): Int? = runCatching {
+        JsonFile.read(custom)?.let { JSONObject(it).optInt("code", 0) }?.takeIf { it in 100000..999999 }
+    }.getOrNull()
+
+    @Synchronized
+    fun saveCustom(code: Int?) {
+        if (code == null) AtomicFile(custom).delete()
+        else JsonFile.write(custom, JSONObject().put("code", code).toString())
     }
 }
 

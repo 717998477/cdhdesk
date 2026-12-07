@@ -36,7 +36,7 @@ use windows::Win32::System::RemoteDesktop::{ProcessIdToSessionId, WTSGetActiveCo
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::core::HSTRING;
 
-use crate::host::HostCmd;
+use crate::host::{HostCmd, WantCode};
 use crate::host::gate::DesktopGate;
 use crate::status::{HostStatus, ServiceStatus, StatusHub};
 
@@ -85,6 +85,14 @@ pub enum ToAgent {
     },
     /// 换一个配对码（暂停了的配对随之恢复）
     NewPairingCode,
+    /// 控制台里指定的配对码（6 位数字，暂停了的配对随之恢复）
+    SetPairingCode {
+        code: String,
+    },
+    /// 控制台里指定的自定义控制码（`null`：让服务器随机分配）
+    SetCustomCode {
+        code: Option<u32>,
+    },
     /// 忘掉所有配对过的控制端
     ForgetPaired,
     /// 控制台的身份（那个用户的 DPAPI 加密过，见 [`crate::config::controller_identity`]）写进 config.toml
@@ -177,6 +185,8 @@ pub struct Agent {
     pub cmds: mpsc::UnboundedSender<HostCmd>,
     pub autostart: Arc<watch::Sender<bool>>,
     pub gate: Arc<DesktopGate>,
+    /// 本机用户自定义的控制码（控制台里改，写进 config.toml 之后让被控端重新注册）
+    pub want: WantCode,
 }
 
 /// 在本会话的管道上接受托盘的连接
@@ -276,6 +286,22 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) {
         ToAgent::NewPairingCode => {
             let gate = agent.gate.clone();
             let _ = tokio::task::spawn_blocking(move || gate.new_pairing_code()).await;
+        }
+        ToAgent::SetPairingCode { code } => {
+            let gate = agent.gate.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                gate.set_pairing_code(&code);
+            })
+            .await;
+        }
+        ToAgent::SetCustomCode { code } => {
+            match tokio::task::spawn_blocking(move || crate::config::save_custom_code(code)).await {
+                Ok(Ok(())) => info!(?code, "custom control code saved"),
+                Ok(Err(e)) => warn!("can't save the custom control code: {e:#}"),
+                Err(e) => warn!("can't save the custom control code: {e}"),
+            }
+            *agent.want.lock().unwrap_or_else(|e| e.into_inner()) = code;
+            let _ = cmds.send(HostCmd::NewCode);
         }
         ToAgent::ForgetPaired => {
             let gate = agent.gate.clone();

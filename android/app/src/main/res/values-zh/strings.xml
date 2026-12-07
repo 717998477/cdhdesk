@@ -71,6 +71,9 @@
     <string name="share_pairing_desc">第一次连接本机的设备还要输入这个配对码，配对之后只用控制码就能连</string>
     <string name="share_pairing_locked">有人多次输错配对码，配对已暂停。换一个配对码就恢复</string>
     <string name="share_pairing_new">换一个配对码</string>
+    <string name="share_custom_code">自定义控制码</string>
+    <string name="share_custom_pairing">自定义配对码</string>
+    <string name="share_code_input_hint">自己选的 6 位数字，例如 123456</string>
     <plurals name="share_forget_paired">
         <item quantity="other">忘掉已配对的 %1$d 台设备</item>
     </plurals>

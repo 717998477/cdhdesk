@@ -51,6 +51,9 @@ pub struct HostConfig {
     pub version: String,
     /// 上次分配到的控制码和密钥（32 位十六进制），用来取回同一个控制码
     pub reclaim: Option<SavedCode>,
+    /// 本机用户自定义的控制码（`None`：随机分配）。Kotlin 存着，每次开始时发过来
+    #[serde(default)]
+    pub custom_code: Option<u32>,
     pub displays: Vec<DisplayInfo>,
     /// 手机能编码的格式
     pub codecs: Vec<Codec>,
@@ -105,6 +108,14 @@ pub enum Op {
     OfferFiles { files: Vec<crate::files::FdFile> },
     /// 换一个配对码（暂停了的配对随之恢复）
     NewPairingCode,
+    /// 指定一个控制码（6 位数字；`null`：让服务器随机分配）
+    SetCustomCode {
+        code: Option<u32>,
+    },
+    /// 指定一个配对码（6 位数字）
+    SetPairingCode {
+        code: String,
+    },
     /// 忘掉所有配对过的控制端
     ForgetPaired,
 }
@@ -136,6 +147,8 @@ pub(crate) struct Shared {
     controllers: Mutex<Vec<ControllerView>>,
     /// 配对码和配对过的控制端（认的是它们在端到端握手里的公钥，服务器冒充不了），由 Kotlin 保存
     pairing: Pairing,
+    /// 本机用户自定义的控制码（`None`：让服务器随机分配），注册时带上
+    want: airhand_link::host::WantCode,
     /// 本机的端到端加密身份
     identity: Identity,
     /// 每个会话的剪贴板文件（控制端也支持时才有）：会话 id → Files
@@ -264,6 +277,7 @@ impl Host {
             broadcast,
             controllers: Mutex::default(),
             pairing,
+            want: std::sync::Arc::new(std::sync::Mutex::new(cfg.custom_code)),
             identity,
             files: Mutex::default(),
         });
@@ -279,7 +293,7 @@ impl Host {
             link,
             true,
             reclaim,
-            None,
+            shared.want.clone(),
             shared.clone(),
             move |inc| {
                 let sh = sh.clone();
@@ -368,6 +382,13 @@ impl Host {
                 }
             }
             Op::NewPairingCode => sh.pairing.new_code(),
+            Op::SetPairingCode { code } => {
+                sh.pairing.set_code(&code);
+            }
+            Op::SetCustomCode { code } => {
+                *sh.want.lock().unwrap_or_else(|e| e.into_inner()) = code;
+                let _ = self.cmd.send(HostCmd::NewCode);
+            }
             Op::ForgetPaired => sh.pairing.forget(),
         }
         Ok(())

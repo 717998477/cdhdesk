@@ -103,12 +103,14 @@ enum Hosting {
 }
 
 /// 对配对的操作（主窗口）
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 enum PairingCmd {
     /// 换一个配对码（暂停了的配对随之恢复）
     NewCode,
     /// 忘掉所有配对过的控制端
     Forget,
+    /// 指定一个配对码（6 位数字，暂停了的配对随之恢复）
+    SetCode(String),
 }
 
 impl Hosting {
@@ -171,13 +173,26 @@ impl Hosting {
                 std::thread::spawn(move || match cmd {
                     PairingCmd::NewCode => gate.new_pairing_code(),
                     PairingCmd::Forget => gate.forget_paired(),
+                    PairingCmd::SetCode(code) => {
+                        gate.set_pairing_code(&code);
+                    }
                 });
             }
             #[cfg(windows)]
             Hosting::Service(link) => link.send(match cmd {
                 PairingCmd::NewCode => winsvc::ipc::ToAgent::NewPairingCode,
                 PairingCmd::Forget => winsvc::ipc::ToAgent::ForgetPaired,
+                PairingCmd::SetCode(code) => winsvc::ipc::ToAgent::SetPairingCode { code },
             }),
+        }
+    }
+
+    /// 设置自定义控制码（`None`：让服务器随机分配）：写进配置文件，马上重新注册（旧控制码作废）
+    fn set_custom_code(&self, code: Option<u32>) {
+        match self {
+            Hosting::InProcess(h) => h.set_custom_code(code),
+            #[cfg(windows)]
+            Hosting::Service(link) => link.send(winsvc::ipc::ToAgent::SetCustomCode { code }),
         }
     }
 }
@@ -447,7 +462,7 @@ fn on_console_destroyed(app: &AppHandle) {
 /// 主窗口里对本机（被控端）和 Airhand 本身的操作（`app_action` 命令）。托盘菜单里的几项也走这里。
 /// 和界面之间的 JSON 是 `{ "cmd": "setLockOnEnd", "on": true }` 这样（见 `client/src/lib/api.ts` 的 `HostAction`）；
 /// 只有某个系统才有的操作在别的系统上什么也不做
-#[derive(Debug, Clone, Copy, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Deserialize)]
 #[serde(tag = "cmd", rename_all = "camelCase")]
 enum Action {
     /// 断开所有正在控制本机的控制端
@@ -456,6 +471,14 @@ enum Action {
     NewCode,
     /// 换一个配对码（暂停了的配对随之恢复）
     NewPairing,
+    /// 指定一个配对码（6 位数字）
+    SetPairingCode {
+        code: String,
+    },
+    /// 指定自定义控制码（6 位数字；`null`：让服务器随机分配）
+    SetCustomCode {
+        code: Option<u32>,
+    },
     /// 忘掉所有配对过的控制端
     ForgetPaired,
     SetLockOnEnd {
@@ -520,6 +543,16 @@ fn do_action(app: &AppHandle, action: Action) {
             };
             if let Some(h) = &state.services.lock().unwrap().host {
                 h.pairing(cmd);
+            }
+        }
+        Action::SetPairingCode { code } => {
+            if let Some(h) = &state.services.lock().unwrap().host {
+                h.pairing(PairingCmd::SetCode(code));
+            }
+        }
+        Action::SetCustomCode { code } => {
+            if let Some(h) = &state.services.lock().unwrap().host {
+                h.set_custom_code(code);
             }
         }
         // 被控端改好了（写进配置文件）之后状态跟着变，主窗口的开关随之更新

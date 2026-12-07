@@ -180,6 +180,9 @@ pub struct Settings {
     /// Linux VA-API 指定渲染节点路径（`vaapi_device`，例如 `"/dev/dri/renderD128"`，模板里没有它）
     #[cfg(target_os = "linux")]
     pub vaapi_device: Option<String>,
+    /// 本机用户自定义的控制码（`[code] custom`，6 位数字）。模板里没有它：在设置里填写时写入（[`save_custom_code`]）。
+    /// `None`：让服务器随机分配。改完要重新注册才生效（见 `host::HostService::set_custom_code`）
+    pub custom_code: Option<u32>,
     /// 服务器分配的控制码和加密过的密钥（`[code]`），用 [`Settings::code`] 解开
     saved_code: Option<(i64, String)>,
 }
@@ -204,6 +207,7 @@ impl Default for Settings {
             hw_encoder: HwEncoderPref::Auto,
             #[cfg(target_os = "linux")]
             vaapi_device: None,
+            custom_code: None,
             saved_code: None,
         }
     }
@@ -367,6 +371,12 @@ fn parse(text: &str) -> Result<Settings> {
         }
     }
     if let Some(t) = doc.get("code").and_then(|v| v.as_table_like()) {
+        if let Some(c) = t.get("custom").and_then(|v| v.as_integer())
+            && let Ok(c) = u32::try_from(c)
+            && (100_000..=999_999).contains(&c)
+        {
+            s.custom_code = Some(c);
+        }
         let code = t.get("code").and_then(|v| v.as_integer());
         let secret = t.get("secret").and_then(|v| v.as_str());
         if let (Some(code), Some(secret)) = (code, secret) {
@@ -1068,6 +1078,24 @@ pub fn save_code(code: Option<Reclaim>) -> Result<()> {
             None => {
                 table.remove("code");
                 table.remove("secret");
+            }
+        }
+        Ok(())
+    })
+}
+
+/// 保存本机用户自定义的控制码（`[code] custom`）；`None` 表示让服务器随机分配
+pub fn save_custom_code(code: Option<u32>) -> Result<()> {
+    edit(|doc| {
+        let table = doc
+            .entry("code")
+            .or_insert(toml_edit::table())
+            .as_table_mut()
+            .ok_or_else(|| anyhow::anyhow!("`code` in config.toml must be a table"))?;
+        match code {
+            Some(c) => table["custom"] = toml_edit::value(i64::from(c)),
+            None => {
+                table.remove("custom");
             }
         }
         Ok(())

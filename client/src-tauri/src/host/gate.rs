@@ -79,6 +79,12 @@ impl DesktopGate {
         self.pairing.new_code();
     }
 
+    /// 本机用户指定一个配对码（设置里填的 6 位数字）：暂停的配对随之恢复，之前开始的配对作废。
+    /// 配对过的控制端不受影响。不是 6 位数字时返回 `false`
+    pub fn set_pairing_code(&self, code: &str) -> bool {
+        self.pairing.set_code(code)
+    }
+
     /// 忘掉所有配对过的控制端（托盘菜单）：它们下次要重新输入配对码
     pub fn forget_paired(&self) {
         self.pairing.forget();

@@ -39,7 +39,7 @@ use tauri::async_runtime::JoinHandle;
 use tokio::sync::mpsc;
 use tracing::{info, warn};
 
-pub use airhand_link::host::HostCmd;
+pub use airhand_link::host::{HostCmd, WantCode};
 
 use crate::config;
 use crate::status::StatusHub;
@@ -160,7 +160,11 @@ pub(crate) fn missing_permission(e: &anyhow::Error) -> bool {
 /// 刚装好（还没有控制码）时每次都会领到一个新的，更换过控制码时又会把换掉的旧控制码取回来。
 /// 只在内存里：配置文件写不进去时，这次运行里也不会丢
 #[derive(Clone, Default)]
-pub struct HostCode(Arc<Mutex<Option<Option<Reclaim>>>>);
+pub struct HostCode {
+    saved: Arc<Mutex<Option<Option<Reclaim>>>>,
+    /// 本机用户自定义的控制码（`None`：让服务器随机分配），注册时带上
+    want: WantCode,
+}
 
 impl HostCode {
     /// 现在的控制码，`None`：还没有（让服务器分配一个）。第一次用时从配置文件读。不在创建时读：
@@ -173,8 +177,13 @@ impl HostCode {
         *self.lock() = Some(code);
     }
 
+    /// 自定义控制码的存放处（本机用户在设置里改，系统服务里的被控端经命名管道收到）
+    pub fn want(&self) -> WantCode {
+        self.want.clone()
+    }
+
     fn lock(&self) -> MutexGuard<'_, Option<Option<Reclaim>>> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+        self.saved.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -182,6 +191,8 @@ pub struct HostService {
     task: JoinHandle<()>,
     cmd: mpsc::UnboundedSender<HostCmd>,
     gate: Arc<DesktopGate>,
+    /// 本机用户自定义的控制码（见 [`HostCode::want`]）
+    want: WantCode,
     /// 被控端运行期间按"不自动睡眠"不让电脑空闲睡眠（macOS，见 [`power`]）
     _hosting: power::Hosting,
 }
@@ -205,12 +216,14 @@ impl HostService {
             changed
         });
         let gate = DesktopGate::load(hub.clone());
+        let want = code.want();
         let (cmd, rx) = mpsc::unbounded_channel();
         let task = tauri::async_runtime::spawn(run(hub, gate.clone(), code, rx));
         Self {
             task,
             cmd,
             gate,
+            want,
             _hosting: power::hosting(),
         }
     }
@@ -228,6 +241,21 @@ impl HostService {
     #[cfg_attr(not(windows), allow(dead_code))]
     pub fn commands(&self) -> mpsc::UnboundedSender<HostCmd> {
         self.cmd.clone()
+    }
+
+    /// 设置自定义控制码（`None`：让服务器随机分配）：写进配置文件，并让被控端放弃旧控制码重新注册
+    /// （旧控制码立即失效，配对过的控制端不用重新配对）
+    pub fn set_custom_code(&self, code: Option<u32>) {
+        if let Err(e) = config::save_custom_code(code) {
+            warn!("can't save the custom control code ({e:#}); it still applies to this run");
+        }
+        *self.want.lock().unwrap_or_else(|e| e.into_inner()) = code;
+        let _ = self.cmd.send(HostCmd::NewCode);
+    }
+
+    /// 自定义控制码的存放处（系统服务里的被控端）
+    pub fn want(&self) -> WantCode {
+        self.want.clone()
     }
 }
 
@@ -264,7 +292,7 @@ async fn run(
                 link,
                 config::persistent(),
                 reclaim,
-                None,
+                code.want(),
                 events.clone(),
                 move |inc| {
                     let gate = gate.clone();

@@ -63,6 +63,10 @@ pub use session::{
 pub use streams::{Admitted, ControllerReceiver, HostStreams, Writer};
 pub use terminal::{Pty, PtyControl, SessionTerms, Shells, SpawnError, TermHost};
 
+/// 本机用户想用的控制码（6 位数字）：注册时请服务器分配这一个；`None` 让服务器随机分配。
+/// 改了之后发 [`HostCmd::NewCode`]：被控端放弃旧控制码、重新注册，注册时读这里的新值
+pub type WantCode = Arc<std::sync::Mutex<Option<u32>>>;
+
 /// 本机用户的命令（托盘菜单、Android 的界面）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostCmd {
@@ -128,7 +132,7 @@ pub async fn run<E, S, F>(
     link: Arc<LinkConfig>,
     keep: bool,
     reclaim: Option<Reclaim>,
-    want: Option<u32>,
+    want: WantCode,
     events: Arc<E>,
     session: S,
     mut cmds: mpsc::UnboundedReceiver<HostCmd>,
@@ -148,7 +152,7 @@ pub async fn run<E, S, F>(
     };
     loop {
         reconnect.begin();
-        let result = connect_once(&link, keep, &mut id, want, &*events, &session, &mut cmds).await;
+        let result = connect_once(&link, keep, &mut id, &want, &*events, &session, &mut cmds).await;
         events.offline();
         reconnect.end("host", result).await;
     }
@@ -168,7 +172,7 @@ async fn connect_once<E, S, F>(
     link: &LinkConfig,
     keep: bool,
     id: &mut Identity,
-    want: Option<u32>,
+    want: &WantCode,
     events: &E,
     session: &S,
     cmds: &mut mpsc::UnboundedReceiver<HostCmd>,
@@ -179,8 +183,10 @@ where
     F: Future<Output = ()> + Send + 'static,
 {
     // 注册紧跟着版本握手发出去，不等服务器回答 Hello（省一个往返）
-    // 有自定义控制码、且和要取回的不一样时，用带 want 的注册消息（见 ClientMsg::RegisterWithCode）
-    let register = match want.filter(|w| id.reclaim.map(|r| r.code) != Some(*w)) {
+    // 有自定义控制码、且和要取回的不一样时，用带 want 的注册消息（见 ClientMsg::RegisterWithCode）。
+    // 每次都从 WantCode 读：本机用户改了之后发 HostCmd::NewCode 重连，这里就能拿到新值
+    let wanted = *want.lock().unwrap_or_else(|e| e.into_inner());
+    let register = match wanted.filter(|w| id.reclaim.map(|r| r.code) != Some(*w)) {
         Some(want) => ClientMsg::RegisterWithCode {
             reclaim: id.reclaim,
             keep,

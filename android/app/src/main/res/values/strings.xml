@@ -72,6 +72,9 @@
     <string name="share_pairing_desc">A device connecting for the first time also needs this code. Once paired, the control code alone is enough</string>
     <string name="share_pairing_locked">Pairing is paused after too many wrong codes. Pick a new pairing code to allow pairing again</string>
     <string name="share_pairing_new">New pairing code</string>
+    <string name="share_custom_code">Custom control code</string>
+    <string name="share_custom_pairing">Custom pairing code</string>
+    <string name="share_code_input_hint">Six digits you choose yourself, e.g. 123456</string>
     <plurals name="share_forget_paired">
         <item quantity="one">Forget %1$d paired device</item>
         <item quantity="other">Forget %1$d paired devices</item>

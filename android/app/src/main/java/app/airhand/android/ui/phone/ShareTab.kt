@@ -49,6 +49,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -105,6 +106,9 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
     val st by HostState.flow.collectAsState()
     var confirmStop by remember { mutableStateOf(false) }
     var confirmNewCode by remember { mutableStateOf(false) }
+    // 打开着的"自定义控制码 / 配对码"输入框（`null` 表示没打开）
+    var customCode by remember { mutableStateOf<String?>(null) }
+    var customPairing by remember { mutableStateOf<String?>(null) }
     var confirmKick by remember { mutableStateOf(false) }
     var confirmForget by remember { mutableStateOf(false) }
     val pairing by app.pairing.flow.collectAsState()
@@ -209,6 +213,13 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
                 },
             )
 
+            TextButton(
+                onClick = { customCode = "" },
+                modifier = Modifier.padding(horizontal = 8.dp),
+            ) {
+                Text(stringResource(R.string.share_custom_code))
+            }
+
             PairingCard(
                 code = pairing?.code,
                 locked = pairing?.locked == true,
@@ -218,6 +229,7 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
                     scope.launch { snackbar.showSnackbar(ctx.getString(R.string.copied)) }
                 },
                 onNewCode = { HostService.newPairingCode() },
+                onCustom = { customPairing = "" },
                 onForget = { confirmForget = true },
             )
 
@@ -379,6 +391,30 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
             },
         )
     }
+    if (customCode != null) {
+        CodeInputDialog(
+            title = stringResource(R.string.share_custom_code),
+            hint = stringResource(R.string.share_code_input_hint),
+            onDismiss = { customCode = null },
+            onConfirm = { v ->
+                customCode = null
+                val n = v.toInt()
+                app.hostCodes.saveCustom(n)
+                HostService.setCustomCode(n)
+            },
+        )
+    }
+    if (customPairing != null) {
+        CodeInputDialog(
+            title = stringResource(R.string.share_custom_pairing),
+            hint = stringResource(R.string.share_code_input_hint),
+            onDismiss = { customPairing = null },
+            onConfirm = { v ->
+                customPairing = null
+                HostService.setPairingCode(v)
+            },
+        )
+    }
     if (showA11yGuide) {
         AccessibilityGuide(onDismiss = { showA11yGuide = false })
     }
@@ -395,6 +431,7 @@ private fun PairingCard(
     paired: Int,
     onCopy: () -> Unit,
     onNewCode: () -> Unit,
+    onCustom: () -> Unit,
     onForget: () -> Unit,
 ) {
     Card(
@@ -431,6 +468,9 @@ private fun PairingCard(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = onNewCode, enabled = code != null) {
                     Text(stringResource(R.string.share_pairing_new))
+                }
+                TextButton(onClick = onCustom) {
+                    Text(stringResource(R.string.share_custom_pairing))
                 }
                 Spacer(Modifier.weight(1f))
                 if (paired > 0) {
@@ -605,4 +645,41 @@ private fun requestIgnoreBattery(ctx: Context) {
     runCatching { ctx.startActivity(i) }.onFailure {
         runCatching { ctx.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
     }
+}
+
+
+/** 填一个 6 位数字（控制码 / 配对码）：确定后交给 Rust */
+@Composable
+private fun CodeInputDialog(
+    title: String,
+    hint: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    var text by remember { mutableStateOf("") }
+    val ok = text.length == 6 && text.all { it.isDigit() }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column {
+                Text(hint, style = MaterialTheme.typography.bodyMedium)
+                Spacer(Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { v -> text = v.filter { it.isDigit() }.take(6) },
+                    singleLine = true,
+                    placeholder = { Text("123456") },
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(text) }, enabled = ok) {
+                Text(stringResource(R.string.save))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
+        },
+    )
 }

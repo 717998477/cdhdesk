@@ -215,6 +215,8 @@ export type HostAction =
   | { cmd: "kickAll" }
   | { cmd: "newCode" }
   | { cmd: "newPairing" }
+  | { cmd: "setPairingCode"; code: string }
+  | { cmd: "setCustomCode"; code: number | null }
   | { cmd: "forgetPaired" }
   | { cmd: "setLockOnEnd"; on: boolean }
   | { cmd: "setRemoteTerminal"; on: boolean }

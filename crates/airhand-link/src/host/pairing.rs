@@ -152,6 +152,23 @@ impl Pairing {
         info!("new pairing code");
     }
 
+    /// 本机用户指定一个配对码（设置里填的 6 位数字）：暂停的配对随之恢复，之前开始的配对作废。
+    /// 配对过的控制端不受影响。不是 6 位数字时返回 `false`，现在的配对码不变
+    pub fn set_code(&self, code: &str) -> bool {
+        let Some(code) = airhand_proto::parse_pairing(code) else {
+            return false;
+        };
+        let mut st = self.lock();
+        st.saved.code = code;
+        st.saved.locked = false;
+        st.failures = 0;
+        st.pending = 0;
+        st.generation += 1;
+        self.store.changed(&st.saved);
+        info!("pairing code set by the local user");
+        true
+    }
+
     /// 忘掉所有配对过的控制端：它们下次要重新输入配对码
     pub fn forget(&self) {
         let mut st = self.lock();
