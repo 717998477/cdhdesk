@@ -279,6 +279,7 @@ impl Host {
             link,
             true,
             reclaim,
+            None,
             shared.clone(),
             move |inc| {
                 let sh = sh.clone();
