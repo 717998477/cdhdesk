@@ -140,6 +140,21 @@ pub enum ClientMsg {
         #[n(2)]
         rekey: bool,
     },
+    /// 和 [`ClientMsg::Register`] 一样，但请求服务器分配**指定的**控制码 `want`（自定义控制码）。
+    ///
+    /// 服务器在 `want` 可用（没有被别的被控端用着、没有刚被作废）时用它，否则按 `Register` 的规则分配一个随机码。
+    /// 被控端一律以 [`ServerMsg::Registered`] 里的 `code` 为准：两者不同就说明这个码没拿到。
+    #[n(5)]
+    RegisterWithCode {
+        #[n(0)]
+        reclaim: Option<Reclaim>,
+        #[n(1)]
+        keep: bool,
+        #[n(2)]
+        rekey: bool,
+        #[n(3)]
+        want: u32,
+    },
     /// 控制端请求连接某个控制码对应的被控端。
     ///
     /// `resume`：之前连上这个控制码时得到的重连凭证（见模块说明的"重连凭证"），第一次连接时为 `None`。
