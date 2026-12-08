@@ -180,7 +180,7 @@ pub struct Settings {
     /// Linux VA-API 指定渲染节点路径（`vaapi_device`，例如 `"/dev/dri/renderD128"`，模板里没有它）
     #[cfg(target_os = "linux")]
     pub vaapi_device: Option<String>,
-    /// 本机用户自定义的控制码（`[code] custom`，6 位数字）。模板里没有它：在设置里填写时写入（[`save_custom_code`]）。
+    /// 本机用户自定义的控制码（`[code] custom`，码表 6 位字符对应的码值）。模板里没有它：在设置里填写时写入（[`save_custom_code`]）。
     /// `None`：让服务器随机分配。改完要重新注册才生效（见 `host::HostService::set_custom_code`）
     pub custom_code: Option<u32>,
     /// 服务器分配的控制码和加密过的密钥（`[code]`），用 [`Settings::code`] 解开
@@ -373,7 +373,7 @@ fn parse(text: &str) -> Result<Settings> {
     if let Some(t) = doc.get("code").and_then(|v| v.as_table_like()) {
         if let Some(c) = t.get("custom").and_then(|v| v.as_integer())
             && let Ok(c) = u32::try_from(c)
-            && (100_000..=999_999).contains(&c)
+            && c <= airhand_proto::CODE_MAX
         {
             s.custom_code = Some(c);
         }

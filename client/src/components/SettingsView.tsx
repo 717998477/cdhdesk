@@ -1,4 +1,4 @@
-import { codeChars } from "../lib/code";
+import { codeChars, codeToNumber } from "../lib/code";
 // 设置：齿轮按钮打开，占满窗口（不是弹出层），左边是各部分，右边是内容。Esc 或"返回"回到原来的页面。
 //
 // * 通用：外观（跟随系统 / 浅色 / 深色）、语言、本机名称；
@@ -407,7 +407,7 @@ function HostPage({ host }: { host: HostState }) {
             title={t("security.customCode")}
             desc={t("security.customCodeHint")}
             value={host.code ?? ""}
-            onSave={(code) => hostAction({ cmd: "setCustomCode", code: Number(code) })}
+            onSave={(code) => hostAction({ cmd: "setCustomCode", code: codeToNumber(code) })}
           />
           <Row title={t("host.pairing")} desc={t("security.pairingHint")}>
             {host.pairing && !host.pairingLocked && (
