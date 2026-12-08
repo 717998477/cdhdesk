@@ -393,18 +393,19 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
             initial = "",
             label = stringResource(R.string.pairing_label),
             supporting = Messages.problem(ctx, p),
-            placeholder = "000000",
-            keyboardType = KeyboardType.Number,
-            validate = { if (it.count(Char::isDigit) == 6) null else hint },
+            placeholder = "ABC123",
+            keyboardType = KeyboardType.Text,
+            validate = { if (Code.parse(it) != null) null else hint },
             onDismiss = { askUser = null },
             onSave = {
                 askUser = null
                 error = null
                 errorCode = null
+                val pairing = Code.parse(it) ?: return@EditTextDialog
                 if (term) {
-                    app.startTerminal(c, pairing = it.filter(Char::isDigit))
+                    app.startTerminal(c, pairing = pairing)
                 } else {
-                    app.startSession(c, viewOnly = false, pairing = it.filter(Char::isDigit))
+                    app.startSession(c, viewOnly = false, pairing = pairing)
                 }
             },
         )

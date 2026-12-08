@@ -398,7 +398,7 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
             onDismiss = { customCode = null },
             onConfirm = { v ->
                 customCode = null
-                val n = v.toInt()
+                val n = Code.value(v) ?: return@CodeInputDialog
                 app.hostCodes.saveCustom(n)
                 HostService.setCustomCode(n)
             },
@@ -657,7 +657,8 @@ private fun CodeInputDialog(
     onConfirm: (String) -> Unit,
 ) {
     var text by remember { mutableStateOf("") }
-    val ok = text.length == 6 && text.all { it.isLetterOrDigit() }
+    // 只认码表里的字符：数字 + 去掉 I/L/O/U 的字母
+    val ok = Code.parse(text) != null
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
@@ -667,9 +668,9 @@ private fun CodeInputDialog(
                 Spacer(Modifier.height(12.dp))
                 OutlinedTextField(
                     value = text,
-                    onValueChange = { v -> text = v.filter { it.isLetterOrDigit() }.take(6) },
+                    onValueChange = { v -> text = v.uppercase().filter { it in Code.ALPHABET }.take(6) },
                     singleLine = true,
-                    placeholder = { Text("123456") },
+                    placeholder = { Text("ABC123") },
                 )
             }
         },

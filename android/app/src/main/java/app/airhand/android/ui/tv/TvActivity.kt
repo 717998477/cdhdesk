@@ -155,11 +155,11 @@ private fun TvHome(onSettings: () -> Unit) {
     fun connect(c: String) {
         // 输入的是配对码：带着它连刚才那台
         pairingFor?.let { target ->
-            if (c.length != 6) return
+            val pairing = Code.parse(c) ?: return
             pairingFor = null
             error = null
             code = ""
-            app.startSession(target, viewOnly = true, pairing = c)
+            app.startSession(target, viewOnly = true, pairing = pairing)
             return
         }
         val parsed = Code.parse(c) ?: run {
@@ -171,9 +171,10 @@ private fun TvHome(onSettings: () -> Unit) {
     }
 
     fun type(d: Char) {
-        if (busy || code.length >= 6) return
+        val ch = d.uppercaseChar()
+        if (busy || code.length >= 6 || ch !in Code.ALPHABET) return
         error = null
-        code += d
+        code += ch
         if (code.length == 6) connect(code)
     }
 
@@ -216,6 +217,9 @@ private fun TvHome(onSettings: () -> Unit) {
                     }
                     k in AndroidKeyEvent.KEYCODE_NUMPAD_0..AndroidKeyEvent.KEYCODE_NUMPAD_9 -> {
                         type('0' + (k - AndroidKeyEvent.KEYCODE_NUMPAD_0)); true
+                    }
+                    k in AndroidKeyEvent.KEYCODE_A..AndroidKeyEvent.KEYCODE_Z -> {
+                        type('A' + (k - AndroidKeyEvent.KEYCODE_A)); true
                     }
                     k == AndroidKeyEvent.KEYCODE_DEL -> {
                         code = code.dropLast(1); true

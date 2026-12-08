@@ -176,7 +176,7 @@ class HostService : Service() {
             "registered" -> {
                 val code = e.getInt("code")
                 app.hostCodes.save(HostCode(code, e.getString("secret")))
-                HostState.update { it.copy(code = code.toString()) }
+                HostState.update { it.copy(code = Code.chars(code)) }
                 updateNotification()
             }
             "released" -> {
@@ -411,7 +411,7 @@ class HostService : Service() {
             if (h != 0L) Native.hostCall(h, JSONObject().put("op", "newPairingCode").toString())
         }
 
-        /** 自定义控制码（6 位数字；`null` 恢复随机分配）：没在共享时只保存，下次开始时生效 */
+        /** 自定义控制码（码表 6 位字符对应的码值；`null` 恢复随机分配）：没在共享时只保存，下次开始时生效 */
         fun setCustomCode(code: Int?) {
             val h = instance?.handle ?: return
             if (h != 0L) {
@@ -419,7 +419,7 @@ class HostService : Service() {
             }
         }
 
-        /** 指定配对码（6 位数字） */
+        /** 指定配对码（码表 6 位字符，数字或字母都行） */
         fun setPairingCode(code: String) {
             val h = instance?.handle ?: return
             if (h != 0L) Native.hostCall(h, JSONObject().put("op", "setPairingCode").put("code", code).toString())

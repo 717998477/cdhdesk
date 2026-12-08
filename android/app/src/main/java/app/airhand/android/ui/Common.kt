@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.airhand.android.R
+import app.airhand.android.core.Code
 import app.airhand.android.core.OsKind
 import app.airhand.android.core.ServerState
 import app.airhand.android.ui.theme.Brand
@@ -160,7 +161,8 @@ fun CodeInput(
     BasicTextField(
         value = tfv,
         onValueChange = { v ->
-            val digits = v.text.filter { it.isDigit() }.take(6)
+            // 码表里的字符：数字 + 去掉 I/L/O/U 的字母，小写自动转大写
+            val digits = v.text.uppercase().filter { it in Code.ALPHABET }.take(6)
             // 和输入框自己的上一个值比（`value` 要等重组才更新）：同一个值只通知一次
             val old = tfv.text
             tfv = TextFieldValue(digits, TextRange(digits.length))
@@ -171,7 +173,10 @@ fun CodeInput(
         },
         enabled = enabled,
         singleLine = true,
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, imeAction = ImeAction.Go),
+        keyboardOptions = KeyboardOptions(
+            keyboardType = KeyboardType.Text,
+            imeAction = ImeAction.Go,
+        ),
         keyboardActions = KeyboardActions(onGo = { if (value.length == 6) onComplete(value) }),
         cursorBrush = SolidColor(Color.Transparent),
         textStyle = MaterialTheme.typography.bodyLarge.copy(color = Color.Transparent),

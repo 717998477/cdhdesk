@@ -295,6 +295,21 @@ object Code {
         return null
     }
 
+    /** 码值 → 6 位码表字符（和 `airhand_proto::code_chars` 一样） */
+    fun chars(value: Int): String {
+        val out = StringBuilder(6)
+        for (i in 5 downTo 0) out.append(ALPHABET[(value ushr (i * 5)) and 31])
+        return out.toString()
+    }
+
+    /** 用户输入的码表字符 → 服务器认的码值；不合法返回 null（6 位正好 30 位，放得进 Int） */
+    fun value(input: String): Int? {
+        val chars = parse(input) ?: return null
+        var v = 0
+        for (ch in chars) v = (v shl 5) or ALPHABET.indexOf(ch)
+        return v
+    }
+
     fun format(code: String): String = if (code.length == 6) code.substring(0, 3) + " " + code.substring(3) else code
 }
 

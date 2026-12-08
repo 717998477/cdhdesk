@@ -1,5 +1,6 @@
 package app.airhand.android.controller
 
+import app.airhand.android.core.Code
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -113,7 +114,7 @@ class ControllerClient(private val settings: SettingsStore) {
             val e = runCatching { JSONObject(text) }.getOrNull() ?: continue
             when (e.optString("type")) {
                 "server" -> if (handle == h) _server.value = ServerState.parse(e.getJSONObject("state"))
-                "hostOnline" -> _hostOnline.tryEmit(e.optInt("code").toString())
+                "hostOnline" -> _hostOnline.tryEmit(Code.chars(e.optInt("code")))
                 // 第一次连上服务器：记下它的证书指纹（不重新连接）
                 "serverTrust" -> settings.learnTrust(e.optString("server"), e.optString("fp"))
                 "identity" -> settings.learnIdentity(e.optString("key"))
