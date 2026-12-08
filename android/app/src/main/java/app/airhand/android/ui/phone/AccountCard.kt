@@ -33,7 +33,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -54,7 +53,6 @@ fun AccountCard(modifier: Modifier = Modifier, onConnect: (String) -> Unit) {
     val scope = rememberCoroutineScope()
     val account by app.account.flow.collectAsState()
     val devices by app.account.devices.collectAsState()
-    val ctx = LocalContext.current
 
     var user by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
@@ -84,7 +82,7 @@ fun AccountCard(modifier: Modifier = Modifier, onConnect: (String) -> Unit) {
                 password = ""
                 app.account.setDevices(AccountApi.devices(url.trim().ifBlank { account.url }, token))
             } catch (e: Exception) {
-                problem = e.message ?: ctx.getString(android.R.string.unknownError)
+                problem = e.message ?: "出错了"
             } finally {
                 busy = false
             }
