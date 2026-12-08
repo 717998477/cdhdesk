@@ -404,7 +404,7 @@ async fn heartbeat(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes)
     let now = now();
     match inner.store.devices.iter_mut().find(|d| d.id == h.id) {
         Some(d) => {
-            d.user = user;
+            d.user = user.clone();
             d.name = name;
             d.kind = kind;
             d.code = h.code;
@@ -415,7 +415,7 @@ async fn heartbeat(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes)
             if mine < DEVICES_MAX {
                 inner.store.devices.push(DeviceRecord {
                     id: h.id,
-                    user,
+                    user: user.clone(),
                     name,
                     kind,
                     code: h.code,
