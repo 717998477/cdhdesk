@@ -222,6 +222,7 @@ export type HostAction =
   | { cmd: "setLockOnEnd"; on: boolean }
   | { cmd: "setRemoteTerminal"; on: boolean }
   | { cmd: "setPreventSleep"; on: boolean }
+  | { cmd: "setAlwaysVirtual"; on: boolean }
   | { cmd: "setAutostart"; on: boolean }
   | { cmd: "startService" }
   | { cmd: "setPauseAwdl"; on: boolean }
