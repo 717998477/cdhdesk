@@ -585,10 +585,11 @@ class Gestures(
 
         /** 同时传给对方的触摸点上限（协议的 MAX_TOUCH_POINTS） */
         const val MAX_TOUCH = 10
-        const val LONG_PRESS_MS = 450L
+        // 长按 = 右键。手指在屏幕上停着不动太容易误触（拖窗口时经常被当成右键），放宽到 2.5 秒
+        const val LONG_PRESS_MS = 2500L
         const val TAP_MS = 350L
         /** 「点一下再按住拖」两次按下之间的最长时间：比双击的 300ms 宽松，免得手慢变成长按（右键） */
-        const val TAP_DRAG_MS = 700L
+        const val TAP_DRAG_MS = 1000L
         const val DOUBLE_TAP_MS = 300L
         const val TWO_TAP_MS = 300L
         const val THREE_TAP_MS = 400L
