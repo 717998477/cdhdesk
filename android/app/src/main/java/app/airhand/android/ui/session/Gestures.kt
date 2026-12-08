@@ -192,7 +192,8 @@ class Gestures(
             // 多点触摸方式在函数开头已经处理完了
             Mode.MULTITOUCH -> {}
             Mode.TRACKPAD -> {
-                doubleTapDrag = t - lastTapT < DOUBLE_TAP_MS && hypot(p.x - lastTapX, p.y - lastTapY) < slop * 4
+                // 「点一下再按住拖」：两次按下之间放宽到 [TAP_DRAG_MS]，手慢一点也还是拖动，不会变成右键
+                doubleTapDrag = t - lastTapT < TAP_DRAG_MS && hypot(p.x - lastTapX, p.y - lastTapY) < slop * 6
                 if (!doubleTapDrag) longTimer = timers.after(LONG_PRESS_MS) { onLongPress() }
             }
             Mode.TOUCH -> {
@@ -586,6 +587,8 @@ class Gestures(
         const val MAX_TOUCH = 10
         const val LONG_PRESS_MS = 450L
         const val TAP_MS = 350L
+        /** 「点一下再按住拖」两次按下之间的最长时间：比双击的 300ms 宽松，免得手慢变成长按（右键） */
+        const val TAP_DRAG_MS = 700L
         const val DOUBLE_TAP_MS = 300L
         const val TWO_TAP_MS = 300L
         const val THREE_TAP_MS = 400L
