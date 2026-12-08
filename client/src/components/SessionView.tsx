@@ -1,3 +1,4 @@
+import { codeChars } from "../lib/code";
 import {
   type ReactNode,
   type RefObject,
@@ -754,7 +755,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
                     placeholder="000 000"
                     aria-label={t("connect.pairing")}
                     autoFocus
-                    onChange={(e) => setPairing(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                    onChange={(e) => setPairing(codeChars(e.target.value))}
                     onKeyDown={(e) => {
                       if (e.key === "Enter" && pairing.length === 6) s.pairWith(pairing);
                     }}

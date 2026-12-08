@@ -1,3 +1,4 @@
+import { codeChars } from "../lib/code";
 // 主页：控制和被控放在同一个页面上。
 //
 // * 左边"本机"（桌面版）：别人用来控制这台电脑的控制码、配对码，谁正在控制本机（一键全部断开），要处理的问题
@@ -335,7 +336,7 @@ function ConnectCard() {
   // 还不知道对方支持什么：先按本机能解码的选，连上后会按双方都支持的重新选（见 RemoteSession.fitCodec）
   const codec = bestCodec(decoders);
   const code = digits.join("");
-  const ready = /^\d{6}$/.test(code) && code[0] !== "0";
+  const ready = /^[0-9A-Z]{6}$/.test(code);
   const online = server.state === "connected";
   // 输入的是我的设备里的：告诉用户是哪台
   const known = ready ? devices.find((d) => d.code === code) : undefined;
@@ -343,10 +344,10 @@ function ConnectCard() {
   // 对方要配对码（或者已经粘贴 / 输入了配对码）：显示配对码一栏
   const pairingProblem = !!error && PAIRING_PROBLEMS.has(error.kind);
   const showPairing = pairingProblem || pairing.length > 0;
-  const pairingReady = /^\d{6}$/.test(pairing);
+  const pairingReady = /^[0-9A-Z]{6}$/.test(pairing);
 
   const setFrom = (start: number, text: string) => {
-    const only = text.replace(/\D/g, "");
+    const only = codeChars(text);
     if (!only) return;
     const next = [...digits];
     let i = start;
@@ -413,7 +414,7 @@ function ConnectCard() {
               }}
               className={`code-box ${d ? "filled" : ""} ${i === 3 ? "gap" : ""}`}
               value={d}
-              inputMode="numeric"
+              inputMode="text"
               autoComplete="off"
               maxLength={1}
               disabled={busy}
@@ -460,13 +461,13 @@ function ConnectCard() {
             id="connect-pairing"
             className={`pairing-input ${pairingProblem && !pairingReady ? "invalid" : ""}`}
             value={pairing}
-            inputMode="numeric"
+            inputMode="text"
             autoComplete="off"
             maxLength={7}
             placeholder="000 000"
             disabled={busy}
             autoFocus={pairingProblem}
-            onChange={(e) => store.patchDraft({ pairing: e.target.value.replace(/\D/g, "").slice(0, 6) })}
+            onChange={(e) => store.patchDraft({ pairing: codeChars(e.target.value) })}
             onKeyDown={(e) => {
               if (e.key === "Enter") enter();
             }}

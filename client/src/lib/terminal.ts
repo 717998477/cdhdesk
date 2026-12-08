@@ -1,3 +1,4 @@
+import { codeToNumber } from "./code";
 // 远程终端（终端会话，见 Rust 的 airhand_proto::terminal）：不传画面，在对方电脑上开一个终端，用 xterm.js 显示。
 // 只想在对方电脑上跑命令行程序（pi、claude、codex、编译……）时不用传整个桌面。
 //
@@ -171,7 +172,7 @@ export class TerminalSession {
 
   constructor(code: string, saved?: Pick<SavedDevice, "resume" | "name" | "os" | "hostKey">, pairing?: string | null) {
     this.code = code;
-    this.codeNum = Number(code.replace(/\D/g, ""));
+    this.codeNum = codeToNumber(code);
     if (saved) {
       this.resume = saved.resume;
       this.hostName = saved.name;
@@ -352,7 +353,10 @@ export class TerminalSession {
 
   /** 带着用户输入的配对码重新连（见 session.ts 的 pairWith） */
   pairWith(pairing: string) {
-    this.pairing = pairing.replace(/\D/g, "");
+    this.pairing = pairing
+      .toUpperCase()
+      .replace(/[^0-9A-Z]/g, "")
+      .slice(0, 6);
     this.reconnect();
   }
 

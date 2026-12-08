@@ -1,3 +1,4 @@
+import { codeToNumber } from "./code";
 // 远程会话：输入采集 + 光标同步 + 自动重连；画面和声音在控制台的 Worker 里解码、绘制（见 console.ts）。
 //
 // 性能要点：
@@ -309,7 +310,7 @@ export class RemoteSession implements GamepadTarget {
     pairing?: string | null,
   ) {
     this.code = code;
-    this.codeNum = Number(code.replace(/\D/g, ""));
+    this.codeNum = codeToNumber(code);
     this.settings = settings;
     if (saved) {
       this.resume = saved.resume;
@@ -609,7 +610,10 @@ export class RemoteSession implements GamepadTarget {
    * 身份变了不能不验证就换成新的：hostKeyChanged 服务器也伪造得出来（见 airhand_proto::handshake 的"身份"）
    */
   pairWith(pairing: string) {
-    this.pairing = pairing.replace(/\D/g, "");
+    this.pairing = pairing
+      .toUpperCase()
+      .replace(/[^0-9A-Z]/g, "")
+      .slice(0, 6);
     this.reconnect();
   }
 

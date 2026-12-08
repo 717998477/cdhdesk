@@ -271,18 +271,28 @@ enum class GamepadSupport(val wire: String) {
 }
 
 object Code {
-    /** 用户输入的控制码 → 6 位数字（允许空格 / 短横线），不合法返回 null。规则与 `airhand_proto::parse_code` 相同 */
+    /** 码表：6 位字符，和 `airhand_proto::CODE_ALPHABET` 同一张表（数字 + 去掉 I/L/O/U 的字母） */
+    const val ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+    /** 用户输入的控制码 / 配对码 → 6 位码表字符（允许空格 / 短横线，大小写都行），不合法返回 null */
     fun parse(input: String): String? {
-        val digits = input.filter { !it.isWhitespace() && it != '-' }
-        if (digits.length != 6 || !digits.all { it in '0'..'9' } || digits[0] == '0') return null
-        return digits
+        val chars = input
+            .filter { !it.isWhitespace() && it != '-' }
+            .uppercase()
+        if (chars.length != 6 || !chars.all { it in ALPHABET }) return null
+        return chars
     }
 
-    /** 从任意文本里找出一个控制码（例如粘贴的是"控制码：123 456"） */
+    /** 从任意文本里找出一个控制码（例如粘贴的是"控制码：ABC DEF"） */
     fun find(text: String?): String? {
         if (text == null || text.length > 200) return null
-        val m = Regex("(?<!\\d)([1-9]\\d{2})[\\s-]?(\\d{3})(?!\\d)").find(text) ?: return null
-        return m.groupValues[1] + m.groupValues[2]
+        val clean = text.uppercase()
+        val m = Regex("([A-Z0-9]{3})[\\s-]?([A-Z0-9]{3})").findAll(clean)
+        for (hit in m) {
+            val code = hit.groupValues[1] + hit.groupValues[2]
+            if (code.all { it in ALPHABET }) return code
+        }
+        return null
     }
 
     fun format(code: String): String = if (code.length == 6) code.substring(0, 3) + " " + code.substring(3) else code

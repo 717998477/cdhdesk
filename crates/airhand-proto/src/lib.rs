@@ -54,9 +54,14 @@ pub const ALPN: &[u8] = b"airhand/1";
 /// 会话内协商的直连 QUIC ALPN。
 pub const DIRECT_ALPN: &[u8] = b"airhand-direct/1";
 
-/// 控制码范围：6 位数字，首位不为 0。
-pub const CODE_MIN: u32 = 100_000;
-pub const CODE_MAX: u32 = 999_999;
+/// 控制码字符表：32 个符号，6 位字符正好表示 30 位，和码值一一对应。
+/// 去掉容易看错的 I、L、O、U（小写输入时按大写算）
+pub const CODE_ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+/// 控制码/配对码的位数
+pub const CODE_CHARS: usize = 6;
+/// 控制码范围：码表能表示的整个范围
+pub const CODE_MIN: u32 = 0;
+pub const CODE_MAX: u32 = (1 << 30) - 1;
 /// 配对码位数，由被控端本机生成（见 [`handshake`]）。
 pub const PAIRING_DIGITS: usize = 6;
 /// 信令流单条消息上限。
@@ -74,35 +79,48 @@ open_enum! {
     }
 }
 
-/// 把控制码格式化为 `123 456` 形式，便于阅读。
+/// 把控制码格式化为 `ABC DEF` 形式（码表里的字符，两位一组便于阅读）。
 pub fn format_code(code: u32) -> String {
-    let s = format!("{code:06}");
-    format!("{} {}", &s[..3], &s[3..])
+    let chars = code_chars(code);
+    format!("{} {}", &chars[..3], &chars[3..])
 }
 
-/// 解析用户输入的控制码（允许空格/短横线分隔）。
-pub fn parse_code(input: &str) -> Option<u32> {
-    let digits = digits_of(input)?;
-    if digits.len() != 6 {
-        return None;
+/// 码值 → [`CODE_CHARS`] 位码表字符
+pub fn code_chars(code: u32) -> String {
+    let mut out = String::with_capacity(CODE_CHARS);
+    for i in (0..CODE_CHARS).rev() {
+        let v = ((code >> (i * 5)) & 31) as usize;
+        out.push(CODE_ALPHABET[v] as char);
     }
-    let code: u32 = digits.parse().ok()?;
+    out
+}
+
+/// 解析用户输入的控制码：码表里的 [`CODE_CHARS`] 位字符（允许空格/短横线分隔，大小写都行）。
+pub fn parse_code(input: &str) -> Option<u32> {
+    let chars = code_chars_of(input)?;
+    let mut code = 0u32;
+    for c in chars.bytes() {
+        let v = CODE_ALPHABET.iter().position(|&a| a == c)? as u32;
+        code = (code << 5) | v;
+    }
     (CODE_MIN..=CODE_MAX).contains(&code).then_some(code)
 }
 
-/// 解析用户输入的配对码：[`PAIRING_DIGITS`] 位数字（允许空格/短横线分隔），返回去掉分隔之后的数字。
+/// 解析用户输入的配对码：码表里的 [`CODE_CHARS`] 位字符（允许空格/短横线分隔），返回归一化后的字符串。
 pub fn parse_pairing(input: &str) -> Option<String> {
-    let digits = digits_of(input)?;
-    (digits.len() == PAIRING_DIGITS).then_some(digits)
+    code_chars_of(input)
 }
 
-fn digits_of(input: &str) -> Option<String> {
-    let digits: String = input
+/// 去掉分隔符、转成大写、检查每个字符都在码表里
+fn code_chars_of(input: &str) -> Option<String> {
+    let chars: String = input
         .chars()
         .filter(|c| !c.is_whitespace() && *c != '-')
+        .map(|c| c.to_ascii_uppercase())
         .collect();
-    digits.chars().all(|c| c.is_ascii_digit()).then_some(digits)
+    (chars.len() == CODE_CHARS && chars.bytes().all(|c| CODE_ALPHABET.contains(&c))).then_some(chars)
 }
+
 
 #[cfg(test)]
 mod tests {
@@ -110,14 +128,20 @@ mod tests {
 
     #[test]
     fn code_parse() {
-        assert_eq!(parse_code("123 456"), Some(123456));
-        assert_eq!(parse_code("123-456"), Some(123456));
-        assert_eq!(parse_code("012345"), None);
+        // 控制码和配对码都是 6 位码表字符：数字、字母都行，大小写一样
+        for text in ["123456", "123 456", "abc-def", "AbC123", "zzzzzz"] {
+            let code = parse_code(text).expect(text);
+            assert_eq!(parse_code(&format_code(code)), Some(code), "{text}");
+            assert_eq!(parse_pairing(text).is_some(), true, "{text}");
+        }
         assert_eq!(parse_code("12345"), None);
-        assert_eq!(parse_code("12345a"), None);
-        assert_eq!(format_code(123456), "123 456");
+        assert_eq!(parse_code("1234567"), None);
+        assert_eq!(parse_code("12345!"), None);
+        assert_eq!(parse_code("IIIIII"), None);
+        assert_eq!(format_code(0), "000 000");
         assert_eq!(parse_pairing("012 345").as_deref(), Some("012345"));
+        assert_eq!(parse_pairing("abc def").as_deref(), Some("ABCDEF"));
         assert_eq!(parse_pairing("01234"), None);
-        assert_eq!(parse_pairing("01234x"), None);
+        assert_eq!(parse_pairing("01234!"), None);
     }
 }

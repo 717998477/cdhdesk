@@ -657,7 +657,7 @@ private fun CodeInputDialog(
     onConfirm: (String) -> Unit,
 ) {
     var text by remember { mutableStateOf("") }
-    val ok = text.length == 6 && text.all { it.isDigit() }
+    val ok = text.length == 6 && text.all { it.isLetterOrDigit() }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
@@ -667,7 +667,7 @@ private fun CodeInputDialog(
                 Spacer(Modifier.height(12.dp))
                 OutlinedTextField(
                     value = text,
-                    onValueChange = { v -> text = v.filter { it.isDigit() }.take(6) },
+                    onValueChange = { v -> text = v.filter { it.isLetterOrDigit() }.take(6) },
                     singleLine = true,
                     placeholder = { Text("123456") },
                 )

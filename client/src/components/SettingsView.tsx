@@ -1,3 +1,4 @@
+import { codeChars } from "../lib/code";
 // 设置：齿轮按钮打开，占满窗口（不是弹出层），左边是各部分，右边是内容。Esc 或"返回"回到原来的页面。
 //
 // * 通用：外观（跟随系统 / 浅色 / 深色）、语言、本机名称；
@@ -934,7 +935,7 @@ function CustomCodeRow({
   const t = useT();
   const [open, setOpen] = useState(false);
   const [input, setInput] = useState("");
-  const ok = /^\d{6}$/.test(input);
+  const ok = /^[0-9A-Z]{6}$/.test(input);
   return (
     <>
       <Row title={title} desc={desc}>
@@ -959,7 +960,7 @@ function CustomCodeRow({
               autoComplete="off"
               autoFocus
               inputMode="numeric"
-              onChange={(e) => setInput(e.target.value.replace(/\D/g, "").slice(0, 6))}
+              onChange={(e) => setInput(codeChars(e.target.value))}
             />
           </div>
           <button

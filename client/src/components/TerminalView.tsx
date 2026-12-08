@@ -1,3 +1,4 @@
+import { codeChars } from "../lib/code";
 // 远程终端的标签页（见 lib/terminal.ts）：上面一条工具栏（连的是哪台、延迟、字号、全屏、断开），下面是终端。
 // 工具栏、连接中 / 断开时盖在上面的卡片和桌面会话（SessionView）一样。
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -163,7 +164,7 @@ export function TerminalView({ s }: { s: TerminalSession }) {
                     placeholder="000 000"
                     aria-label={t("connect.pairing")}
                     autoFocus
-                    onChange={(e) => setPairing(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                    onChange={(e) => setPairing(codeChars(e.target.value))}
                     onKeyDown={(e) => {
                       if (e.key === "Enter" && pairing.length === 6) s.pairWith(pairing);
                     }}

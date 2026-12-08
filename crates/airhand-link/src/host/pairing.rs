@@ -70,9 +70,13 @@ struct Inner {
     generation: u64,
 }
 
-/// 新的配对码：[`airhand_proto::PAIRING_DIGITS`] 位随机数字
+/// 新的配对码：码表里的 [`airhand_proto::CODE_CHARS`] 位随机字符（数字和字母都有，好念也好看）
 fn new_code() -> String {
-    format!("{:06}", rand::random_range(0..1_000_000u32))
+    use rand::Rng;
+    let mut rng = rand::rng();
+    (0..airhand_proto::CODE_CHARS)
+        .map(|_| airhand_proto::CODE_ALPHABET[rng.random_range(0..32usize)] as char)
+        .collect()
 }
 
 fn now_ms() -> i64 {

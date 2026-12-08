@@ -197,7 +197,7 @@ impl HostView {
             None => "running",
         };
         let code = match (&h.server, h.code) {
-            (ServerState::Connected, Some(c)) => Some(format!("{c:06}")),
+            (ServerState::Connected, Some(c)) => Some(airhand_proto::code_chars(c)),
             _ => None,
         };
         Self {
