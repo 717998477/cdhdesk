@@ -779,13 +779,14 @@ fn client_lock() -> clientlock::View {
 /// 改客户端锁定的几项（见 src-tauri/src/clientlock.rs）
 #[tauri::command]
 fn client_lock_set(changes: clientlock::Changes) -> Result<clientlock::View, Problem> {
-    clientlock::set(
+    let view = clientlock::set(
         changes.enabled,
         changes.during_remote,
         changes.at_startup,
         changes.on_minimize,
     )
-    .map_err(|e| Problem::failed(format!("{e:#}"))
+    .map_err(|e| Problem::failed(format!("{e:#}")))?;
+    Ok(view)
 }
 
 /// 设置 / 修改锁定密码（旧密码不对时不改）
@@ -794,8 +795,9 @@ fn client_lock_password(
     old_password: Option<String>,
     new_password: String,
 ) -> Result<clientlock::View, Problem> {
-    clientlock::set_password(old_password.as_deref(), &new_password)
-        .map_err(|e| Problem::failed(format!("{e:#}"))
+    let view = clientlock::set_password(old_password.as_deref(), &new_password)
+        .map_err(|e| Problem::failed(format!("{e:#}")))?;
+    Ok(view)
 }
 
 /// 解锁时核对密码
