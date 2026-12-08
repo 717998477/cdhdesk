@@ -2,7 +2,8 @@
 //!
 //! 只做一件事：在当前的控制台会话里以 SYSTEM 身份运行被控端（`airhand.exe --agent`，见 [`super::agent`]），并看护它：
 //!
-//! * 控制台会话变了（切换用户、注销后回到登录界面）就把被控端挪过去；
+//! * 会话变了（切换用户、注销后回到登录界面、从远程桌面登录）就把被控端挪过去：优先控制台会话，
+//!   控制台停在登录界面（无头虚拟机、只用远程桌面进来的机器）时，跑在有用户登录的那个会话里；
 //! * 被控端意外退出就重新启动（退避 1 → 30 秒，运行超过一分钟后从头算）；
 //! * 服务停止时通知被控端退出（它会断开控制端、关闭到服务器的连接），5 秒内没有退出就强制结束。
 //!
@@ -21,7 +22,11 @@ use windows::Win32::Security::{
     TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_SESSIONID, TOKEN_ALL_ACCESS, TOKEN_ASSIGN_PRIMARY,
     TOKEN_DUPLICATE, TOKEN_QUERY, TokenPrimary, TokenSessionId,
 };
-use windows::Win32::System::RemoteDesktop::WTSGetActiveConsoleSessionId;
+use windows::Win32::System::RemoteDesktop::{
+    WTS_CONNECTSTATE_CLASS, WTS_CURRENT_SERVER_HANDLE, WTS_CONNECTSTATE_CLASS_WTSActive,
+    WTS_CONNECTSTATE_CLASS_WTSDisconnected,
+    WTSEnumerateSessionsW, WTSFreeMemory, WTSGetActiveConsoleSessionId, WTS_SESSION_INFOW,
+};
 use windows::Win32::System::Services::{
     RegisterServiceCtrlHandlerExW, SERVICE_ACCEPT_SESSIONCHANGE, SERVICE_ACCEPT_SHUTDOWN,
     SERVICE_ACCEPT_STOP, SERVICE_CONTROL_INTERROGATE, SERVICE_CONTROL_SESSIONCHANGE,
@@ -206,13 +211,74 @@ impl Agent {
 
 const NO_SESSION: u32 = 0xFFFF_FFFF;
 
+/// 有用户登录着的会话（`WTSActive`），按会话号从小到大：`(session, active)`
+fn sessions() -> Vec<(u32, WTS_CONNECTSTATE_CLASS)> {
+    let mut out = Vec::new();
+    unsafe {
+        let mut info: *mut WTS_SESSION_INFOW = std::ptr::null_mut();
+        let mut count = 0u32;
+        if WTSEnumerateSessionsW(WTS_CURRENT_SERVER_HANDLE, 0, 1, &mut info, &mut count).is_err() {
+            return out;
+        }
+        if !info.is_null() {
+            for i in 0..count as usize {
+                let s = &*info.add(i);
+                out.push((s.SessionId, s.State));
+            }
+            WTSFreeMemory(info as *mut _);
+        }
+    }
+    out
+}
+
+/// 被控端该跑在哪个会话：控制台会话有用户就用它；否则用有用户登录的那个（无头虚拟机 / 只用远程桌面的机器，
+/// 控制台停在登录界面是 `WTSConnected`，真正的用户在 RDP 会话里 `WTSActive`）。
+fn host_session() -> u32 {
+    let console = unsafe { WTSGetActiveConsoleSessionId() };
+    let list = sessions();
+    let active = |id: u32| {
+        list.iter()
+            .any(|&(s, st)| s == id && st == WTS_CONNECTSTATE_CLASS_WTSActive)
+    };
+    if console != NO_SESSION && console != 0 && active(console) {
+        return console;
+    }
+    // 没有 active 的会话（比如从远程桌面断开、人不在）：留在那个断开的会话里，别把被控端挪回空的登录界面，
+    // 不然控制码会跳来跳去、手机上看着像掉线
+    let mut best = NO_SESSION;
+    for &(id, st) in &list {
+        if id == 0 || id == NO_SESSION {
+            continue;
+        }
+        if st == WTS_CONNECTSTATE_CLASS_WTSActive {
+            best = id;
+        }
+    }
+    if best != NO_SESSION {
+        return best;
+    }
+    let mut disconnected = NO_SESSION;
+    for &(id, st) in &list {
+        if id == 0 || id == NO_SESSION {
+            continue;
+        }
+        if st == WTS_CONNECTSTATE_CLASS_WTSDisconnected {
+            disconnected = id;
+        }
+    }
+    if disconnected != NO_SESSION {
+        return disconnected;
+    }
+    console
+}
+
 fn supervise(stop: &Owned, session_changed: &Owned) {
     let mut agent: Option<Agent> = None;
     let mut backoff = Duration::from_secs(1);
     let mut next_try = Instant::now();
     loop {
         // 0xFFFFFFFF：正在切换会话；会话 0 不能显示界面
-        let console = unsafe { WTSGetActiveConsoleSessionId() };
+        let console = host_session();
         if let Some(a) = &agent {
             if a.exited() {
                 let ran = a.started.elapsed();

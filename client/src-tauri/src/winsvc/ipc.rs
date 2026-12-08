@@ -483,8 +483,8 @@ async fn run(
             };
             let before = *svc;
             svc.running = running;
-            // 被控端只在控制台会话（物理屏幕前的那个）里运行
-            svc.elsewhere = console != my_session();
+            // 被控端跑在本会话里（无头虚拟机、只用远程桌面进来的机器）就不算"在另一个用户那里"
+            svc.elsewhere = console != my_session() && !svc.connected;
             *svc != before
         });
         tokio::time::sleep(Duration::from_millis(500)).await;
