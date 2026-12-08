@@ -10,6 +10,7 @@ use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
 use anyhow::{Result, bail, ensure};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 /// 默认的账号服务器：网页控制台的地址（NAS 上的那个）
@@ -179,13 +180,44 @@ struct ErrorBody {
     error: String,
 }
 
-/// 服务器回的错误（4xx/5xx）里带的中文说明
-fn problem_of(res: ureq::Response) -> String {
-    let text = res.body_mut().read_to_string().unwrap_or_default();
+/// 发一个请求：`body` 为空是 GET，否则 POST 一段 JSON
+fn send(
+    agent: &ureq::Agent,
+    url: &str,
+    token: Option<&str>,
+    body: Option<&serde_json::Value>,
+) -> Result<ureq::http::Response<ureq::Body>> {
+    match body {
+        None => {
+            let mut req = agent.get(url);
+            if let Some(t) = token {
+                req = req.header("authorization", &format!("Bearer {t}"));
+            }
+            Ok(req.call()?)
+        }
+        Some(v) => {
+            let mut req = agent.post(url).header("content-type", "application/json");
+            if let Some(t) = token {
+                req = req.header("authorization", &format!("Bearer {t}"));
+            }
+            let bytes = serde_json::to_vec(v)?;
+            Ok(req.send(&bytes[..])?)
+        }
+    }
+}
+
+/// 服务器回的错误说明（4xx/5xx 的正文里是 `{"error":"…"}`）
+fn problem_of(res: ureq::http::Response<ureq::Body>) -> String {
+    let text = res.into_body().read_to_string().unwrap_or_default();
     match serde_json::from_str::<ErrorBody>(&text) {
         Ok(b) => b.error,
-        Err(_) => format!("账号服务器返回 {}", res.status()),
+        Err(_) => "账号服务器拒绝了这次请求".to_string(),
     }
+}
+
+fn json_of<T: DeserializeOwned>(res: ureq::http::Response<ureq::Body>) -> Result<T> {
+    let text = res.into_body().read_to_string()?;
+    serde_json::from_str(&text).map_err(|e| anyhow::anyhow!("账号服务器回的格式不对：{e}"))
 }
 
 // ───────────────────────────── 对外 ─────────────────────────────
@@ -213,17 +245,11 @@ pub fn sign_in_or_up(username: &str, password: &str, register: bool) -> Result<V
     let agent = agent();
     let path = if register { "register" } else { "login" };
     let payload = serde_json::json!({ "username": name, "password": password });
-    let res = agent
-        .post(&format!("{url}/api/{path}"))
-        .header("content-type", "application/json")
-        .send_json(&payload)?;
+    let res = send(&agent, &format!("{url}/api/{path}"), None, Some(&payload))?;
     if !res.status().is_success() {
         bail!("{}", problem_of(res));
     }
-    let signed = res
-        .body_mut()
-        .read_json::<SignedIn>()
-        .map_err(|e| anyhow::anyhow!("账号服务器回的格式不对：{e}"))?;
+    let signed: SignedIn = json_of(res)?;
     {
         let mut s = STATE.lock().unwrap();
         s.token = Some(signed.token);
@@ -243,24 +269,12 @@ pub fn sign_out() -> View {
     view()
 }
 
-fn authed(method: &str, path: &str, body: Option<serde_json::Value>) -> Result<ureq::Response> {
+fn authed(path: &str, body: Option<serde_json::Value>) -> Result<ureq::http::Response<ureq::Body>> {
     let url = base();
     let tok = token().ok_or_else(|| anyhow::anyhow!("还没登录"))?;
     let agent = agent();
     let full = format!("{url}{path}");
-    let req = if method == "GET" {
-        agent.get(&full)
-    } else {
-        agent.post(&full)
-    };
-    let req = req.header("authorization", &format!("Bearer {tok}"));
-    let res = match body {
-        Some(body) => req
-            .header("content-type", "application/json")
-            .send_json(&body),
-        None => req.call(),
-    };
-    let res = res?;
+    let res = send(&agent, &full, Some(&tok), body.as_ref())?;
     if res.status() == 401 {
         // 令牌过期了（服务重启也会这样）：回到没登录
         {
@@ -278,34 +292,25 @@ fn authed(method: &str, path: &str, body: Option<serde_json::Value>) -> Result<u
 }
 
 fn devices() -> Result<Vec<Device>> {
-    let res = authed("GET", "/api/devices", None)?;
-    Ok(res
-        .body_mut()
-        .read_json::<DevicesReply>()
-        .map_err(|e| anyhow::anyhow!("账号服务器回的格式不对：{e}"))?
-        .devices)
+    let res = authed("/api/devices", None)?;
+    let reply: DevicesReply = json_of(res)?;
+    Ok(reply.devices)
 }
 
 /// 报一下本机现在的控制码（列表靠它更新；一分钟一次）
 pub fn heartbeat(name: &str, kind: &str, code: &str) -> Result<Vec<Device>> {
     let id = device_id();
     let body = serde_json::json!({ "id": id, "name": name, "kind": kind, "code": code });
-    let res = authed("POST", "/api/heartbeat", Some(body))?;
-    Ok(res
-        .body_mut()
-        .read_json::<DevicesReply>()
-        .map_err(|e| anyhow::anyhow!("账号服务器回的格式不对：{e}"))?
-        .devices)
+    let res = authed("/api/heartbeat", Some(body))?;
+    let reply: DevicesReply = json_of(res)?;
+    Ok(reply.devices)
 }
 
 /// 从列表里删掉一台（那台电脑下次心跳还会回来，除非它也退出账号）
 pub fn forget(id: &str) -> Result<Vec<Device>> {
-    let res = authed("POST", "/api/devices/forget", Some(serde_json::json!({ "id": id })))?;
-    Ok(res
-        .body_mut()
-        .read_json::<DevicesReply>()
-        .map_err(|e| anyhow::anyhow!("账号服务器回的格式不对：{e}"))?
-        .devices)
+    let res = authed("/api/devices/forget", Some(serde_json::json!({ "id": id })))?;
+    let reply: DevicesReply = json_of(res)?;
+    Ok(reply.devices)
 }
 
 /// 现在登录着的话顺手拿一次列表（没登录就是空的）
