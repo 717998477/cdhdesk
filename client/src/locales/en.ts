@@ -150,7 +150,7 @@ const en: Record<MsgKey, Msg> = {
   "security.pairedNone": "No paired devices yet",
   // Account: computers signed in to the same account see each other
   "account.title": "Account",
-  "account.hint": "Sign in and computers on the same account see each other; click one to connect",
+  "account.hint": "Sign in and computers and phones on the same account see each other; click one to connect",
   "account.username": "Username",
   "account.password": "Password",
   "account.signIn": "Sign in",
@@ -162,6 +162,9 @@ const en: Record<MsgKey, Msg> = {
   "account.empty": "No other device on this account yet. Sign in with the same account on another computer and it shows up here",
   "account.offline": "Offline",
   "account.connect": "Connect",
+  "account.askShare": "Click to ask it to share",
+  "account.opening": "Asking it to start sharing…",
+  "account.noShare": "The other side did not start sharing (it has to accept the system's \"Start now\" prompt)",
   "account.server": "Account server",
   "account.serverHint": "The web console's address (self-signed certificates are accepted)",
   "account.current": "Signed in as",

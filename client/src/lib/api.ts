@@ -697,6 +697,8 @@ export interface AccountDevice {
   /** 多少秒前还有心跳 */
   seenAgo: number;
   online: boolean;
+  /** 现在开着共享（能直接连）吗；没开的多半是手机，点一下请它开 */
+  hosting: boolean;
 }
 
 export interface AccountApi {
@@ -710,6 +712,8 @@ export interface AccountApi {
   /** 报一次本机控制码，顺便拿回最新列表 */
   heartbeat(name: string, kind: string, code: string): Promise<AccountDevice[]>;
   forget(id: string): Promise<AccountDevice[]>;
+  /** 请同账号的某台设备打开共享（它下次心跳就会开） */
+  wake(id: string): Promise<AccountDevice[]>;
 }
 
 /** 客户端锁定（见 src-tauri/src/clientlock.rs）：别人碰不了这台电脑上的 Airhand，要密码才能解锁 */

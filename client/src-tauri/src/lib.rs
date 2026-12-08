@@ -783,11 +783,19 @@ fn account_set_url(url: String) -> account::View {
     account::set_url(&url)
 }
 
-/// 账号：登录（`register` 为真时是注册）
+/// 账号：登录（`register` 为真时是注册）。
+/// 网络请求放到别的线程去跑：直接卡在界面线程上，服务器慢一点窗口就"未响应"。
 #[tauri::command]
-fn account_sign_in(username: String, password: String, register: bool) -> Result<account::View, Problem> {
-    account::sign_in_or_up(&username, &password, register)
-        .map_err(|e| Problem::failed(format!("{e:#}")))
+async fn account_sign_in(
+    username: String,
+    password: String,
+    register: bool,
+) -> Result<account::View, Problem> {
+    wait_for(move || {
+        account::sign_in_or_up(&username, &password, register)
+            .map_err(|e| Problem::failed(format!("{e:#}")))
+    })
+    .await
 }
 
 /// 账号：退出登录
@@ -798,20 +806,42 @@ fn account_sign_out() -> account::View {
 
 /// 账号：同账号的设备
 #[tauri::command]
-fn account_devices() -> Result<Vec<account::Device>, Problem> {
-    account::list_result().map_err(|e| Problem::failed(format!("{e:#}")))
+async fn account_devices() -> Result<Vec<account::Device>, Problem> {
+    wait_for(move || account::list_result().map_err(|e| Problem::failed(format!("{e:#}")))).await
 }
 
 /// 账号：报一次本机的控制码（列表靠它更新）
 #[tauri::command]
-fn account_heartbeat(name: String, kind: String, code: String) -> Result<Vec<account::Device>, Problem> {
-    account::heartbeat(&name, &kind, &code).map_err(|e| Problem::failed(format!("{e:#}")))
+async fn account_heartbeat(
+    name: String,
+    kind: String,
+    code: String,
+) -> Result<Vec<account::Device>, Problem> {
+    wait_for(move || account::heartbeat(&name, &kind, &code).map_err(|e| Problem::failed(format!("{e:#}"))))
+        .await
+}
+
+/// 账号：请同账号的某台设备把共享打开（手机没开共享时用）
+#[tauri::command]
+async fn account_wake(id: String) -> Result<Vec<account::Device>, Problem> {
+    wait_for(move || account::wake(&id).map_err(|e| Problem::failed(format!("{e:#}")))).await
 }
 
 /// 账号：从列表里删掉一台
 #[tauri::command]
-fn account_forget(id: String) -> Result<Vec<account::Device>, Problem> {
-    account::forget(&id).map_err(|e| Problem::failed(format!("{e:#}")))
+async fn account_forget(id: String) -> Result<Vec<account::Device>, Problem> {
+    wait_for(move || account::forget(&id).map_err(|e| Problem::failed(format!("{e:#}")))).await
+}
+
+/// 在后台线程上跑一段会等网络的事，等完再把结果交回界面线程
+async fn wait_for<T, F>(work: F) -> Result<T, Problem>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, Problem> + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|e| Problem::failed(format!("账号请求没能跑完：{e}")))?
 }
 
 /// 客户端锁定现在的设置
@@ -1230,6 +1260,7 @@ pub fn run() {
             account_sign_out,
             account_devices,
             account_heartbeat,
+            account_wake,
             account_forget,
             devices_load,
             devices_save,

@@ -120,6 +120,8 @@ interface State {
   accountBusy: boolean;
   /** 账号上一次的错误（登录错、服务器连不上） */
   accountProblem: string | null;
+  /** 点了哪一台、正在等它把共享打开（id） */
+  wakingDevice: string | null;
 }
 
 const MAX_RECENT = 8;
@@ -202,6 +204,7 @@ let state: State = {
   accountDevices: [],
   accountBusy: false,
   accountProblem: null,
+  wakingDevice: null,
 };
 
 const listeners = new Set<() => void>();
@@ -293,6 +296,7 @@ export const store = {
   setAccountDevices: (accountDevices: AccountDevice[]) => set({ accountDevices }),
   setAccountBusy: (accountBusy: boolean) => set({ accountBusy }),
   setAccountProblem: (accountProblem: string | null) => set({ accountProblem }),
+  setWakingDevice: (wakingDevice: string | null) => set({ wakingDevice }),
   setUpdate: (update: UpdateStatus) => set({ update }),
   setDecoders: (decoders: Codec[]) => set({ decoders }),
   setView: (view: View) => {

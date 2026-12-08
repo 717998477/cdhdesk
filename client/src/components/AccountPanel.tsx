@@ -81,6 +81,7 @@ export function AccountDevices() {
   const account = useStore((s) => s.account);
   const devices = useStore((s) => s.accountDevices);
   const busy = useStore((s) => s.accountBusy);
+  const waking = useStore((s) => s.wakingDevice);
   const problem = useStore((s) => s.accountProblem);
   const sessionBusy = useStore((s) => s.draft.busy);
   const decoders = useStore((s) => s.decoders);
@@ -110,6 +111,40 @@ export function AccountDevices() {
 
   const open = (d: AccountDevice) => {
     void openSession(d.code, presetSettings(preset, bestCodec(decoders)));
+  };
+
+  /**
+   * 点一下同账号的一台：开共享的直接连；没开的多半是手机，就先请它开，
+   * 然后等它变成"开着共享"再连（最多等 40 秒，对方要在手机上点一下系统确认）。
+   */
+  const tap = async (d: AccountDevice) => {
+    if (!api.account) return;
+    if (d.hosting && d.code) {
+      open(d);
+      return;
+    }
+    store.setWakingDevice(d.id);
+    store.setAccountProblem(null);
+    try {
+      store.setAccountDevices(await api.account.wake(d.id));
+      const until = Date.now() + 40_000;
+      while (Date.now() < until) {
+        await new Promise((r) => setTimeout(r, 2000));
+        const list = await api.account.devices();
+        store.setAccountDevices(list);
+        const now = list.find((x) => x.id === d.id);
+        if (now?.hosting && now.code) {
+          store.setWakingDevice(null);
+          open(now);
+          return;
+        }
+      }
+      store.setAccountProblem(t("account.noShare"));
+    } catch (e) {
+      store.setAccountProblem(e instanceof Error ? e.message : String(e));
+    } finally {
+      store.setWakingDevice(null);
+    }
   };
 
   if (!account?.signedIn) {
@@ -173,6 +208,23 @@ export function AccountDevices() {
         </h2>
         <span className="section-hint">
           {account.username} · {t("account.sameAccount")}
+          <button
+            className="text-btn account-signout"
+            onClick={() => {
+              if (!api.account) return;
+              store.setAccountBusy(true);
+              void api.account
+                .signOut()
+                .then((v) => {
+                  store.setAccount(v);
+                  store.setAccountDevices([]);
+                  store.setAccountProblem(null);
+                })
+                .finally(() => store.setAccountBusy(false));
+            }}
+          >
+            {t("account.signOut")}
+          </button>
         </span>
       </div>
       {devices.length === 0 ? (
@@ -180,13 +232,13 @@ export function AccountDevices() {
       ) : (
         <div className="device-grid">
           {devices.map((d) => {
-            const can = d.online && !sessionBusy && online;
+            const can = d.online && !sessionBusy && online && waking === null;
             return (
               <button
                 className={`device-item account-item ${can ? "" : "disabled"}`}
                 key={d.id}
                 disabled={!can}
-                onClick={() => can && open(d)}
+                onClick={() => can && void tap(d)}
                 title={d.online ? t("account.connect") : t("account.offline")}
               >
                 <span className="avatar">
@@ -198,7 +250,14 @@ export function AccountDevices() {
                     <span className={`dot ${d.online ? "live" : "offline"}`} />
                     <span className="device-code">{fmtCode(d.code)}</span>
                     <span className="ellipsis">
-                      · {d.online ? t("account.connect") : t("account.offline")}
+                      ·{" "}
+                      {!d.online
+                        ? t("account.offline")
+                        : waking === d.id
+                          ? t("account.opening")
+                          : d.hosting
+                            ? t("account.connect")
+                            : t("account.askShare")}
                     </span>
                   </span>
                 </span>

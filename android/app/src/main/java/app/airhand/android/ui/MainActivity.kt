@@ -1,9 +1,17 @@
 package app.airhand.android.ui
 
+import android.app.Activity
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionManager
+import android.Manifest
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
@@ -38,6 +46,7 @@ import app.airhand.android.R
 import app.airhand.android.controller.RemoteSession
 import app.airhand.android.core.CrashLog
 import app.airhand.android.core.UpdateState
+import app.airhand.android.host.HostService
 import app.airhand.android.host.HostState
 import app.airhand.android.ui.phone.ConnectTab
 import app.airhand.android.ui.phone.SettingsTab
@@ -69,7 +78,11 @@ class MainActivity : ComponentActivity() {
             finish()
             return
         }
-        intent?.let { tab.intValue = it.getIntExtra(EXTRA_TAB, tab.intValue) }
+        intent?.let {
+            tab.intValue = it.getIntExtra(EXTRA_TAB, tab.intValue)
+            // 从"有人想连这台"的通知点进来的：直接把共享打开
+            if (it.action == ACTION_SHARE_REQUEST) (application as AirhandApp).account.askToShare()
+        }
         enableEdgeToEdge()
         setContent {
             AirhandTheme {
@@ -81,6 +94,10 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         if (intent.hasExtra(EXTRA_TAB)) tab.intValue = intent.getIntExtra(EXTRA_TAB, TAB_CONNECT)
+        if (intent.action == ACTION_SHARE_REQUEST) {
+            setIntent(intent)
+            (application as AirhandApp).account.askToShare()
+        }
     }
 
     companion object {
@@ -88,6 +105,8 @@ class MainActivity : ComponentActivity() {
         const val TAB_CONNECT = 0
         const val TAB_SHARE = 1
         const val TAB_SETTINGS = 2
+        /** 通知里"有人在等你连"点进来时带的 action */
+        const val ACTION_SHARE_REQUEST = "app.airhand.android.SHARE_REQUEST"
     }
 }
 
@@ -97,8 +116,42 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
     val ctx = LocalContext.current
     val snackbar = remember { SnackbarHostState() }
     val host by HostState.flow.collectAsState()
+    val pendingShare by app.account.pendingShare.collectAsState()
     val session by app.session.collectAsState()
     val terminal by app.terminal.collectAsState()
+
+    // 同账号的另一台在列表里点了这台："请打开共享"。系统录屏确认框只能由用户点，
+    // 所以这里直接把那个确认框弹出来，点一下"开始共享"对方就接上。
+    val projection = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        val data = r.data
+        if (r.resultCode == Activity.RESULT_OK && data != null) {
+            HostService.start(ctx, r.resultCode, data)
+        } else if (pendingShare > 0L) {
+            app.account.sharedHandled()
+        }
+    }
+    fun askProjection() {
+        val mpm = ctx.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        projection.launch(mpm.createScreenCaptureIntent())
+    }
+    // 通知和录音权限先问一下（声音共享要录音），不管给不给都接着弹录屏确认
+    val runtime = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        askProjection()
+    }
+    LaunchedEffect(pendingShare) {
+        if (pendingShare <= 0L) return@LaunchedEffect
+        if (HostState.value.running) {
+            // 已经开着共享了，对方那边会自己连上来
+            app.account.sharedHandled()
+            return@LaunchedEffect
+        }
+        onTab(MainActivity.TAB_SHARE)
+        val needed = buildList {
+            if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
+            if (Build.VERSION.SDK_INT >= 29) add(Manifest.permission.RECORD_AUDIO)
+        }
+        runtime.launch(needed.toTypedArray())
+    }
 
     // 连上了（或者在等对方上线时对方上线了）：打开远程画面
     LaunchedEffect(session) {

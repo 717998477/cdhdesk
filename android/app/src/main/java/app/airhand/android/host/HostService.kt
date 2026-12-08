@@ -21,7 +21,6 @@ import app.airhand.android.BuildConfig
 import app.airhand.android.R
 import app.airhand.android.controller.ControllerClient
 import app.airhand.android.core.ClipFiles
-import app.airhand.android.core.AccountApi
 import app.airhand.android.core.Code
 import app.airhand.android.core.Native
 import app.airhand.android.core.Problem
@@ -98,26 +97,7 @@ class HostService : Service() {
         capture = ScreenCapture(this, p) { handle }
         // 无障碍服务开关变化：告诉控制端能不能操作
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-        // 账号：登录着就每隔一分钟把本机控制码报给服务器，别的设备才在"同账号的设备"里看得见本机
-        scope?.launch {
-            while (isActive) {
-                val acc = app.account.value
-                val code = HostState.value.code
-                if (acc.token != null && code != null) {
-                    runCatching {
-                        AccountApi.heartbeat(
-                            acc.url,
-                            acc.token,
-                            acc.device,
-                            app.settings.deviceName(),
-                            "phone",
-                            Code.parse(code) ?: code,
-                        )
-                    }.onSuccess { app.account.setDevices(it) }
-                }
-                delay(60_000)
-            }
-        }
+        // 账号心跳不在这里：登录着就由 AirhandApp 一直报（没在共享的手机也要在列表里看得见）
         scope?.launch {
             InputService.connected.collect { on ->
                 val h = handle

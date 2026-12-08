@@ -156,7 +156,7 @@ export default {
   "security.pairedNone": "还没有配对过的设备",
   // 账号（同账号的设备互相看得见）
   "account.title": "账号",
-  "account.hint": "登录后，同账号的电脑互相看得见，点一下就能连",
+  "account.hint": "登录后，同账号的电脑和手机互相看得见，点一下就能连",
   "account.username": "用户名",
   "account.password": "密码",
   "account.signIn": "登录",
@@ -168,6 +168,9 @@ export default {
   "account.empty": "同账号还没有别的设备登录过。在另一台电脑上登录同一个账号，它就会出现在这里",
   "account.offline": "离线",
   "account.connect": "连接",
+  "account.askShare": "点一下请它开共享",
+  "account.opening": "正在请它打开共享…",
+  "account.noShare": "对方没有打开共享（要在那台手机上点一下系统的“开始共享”确认）",
   "account.server": "账号服务器",
   "account.serverHint": "网页控制台的地址（自签名证书也认）",
   "account.current": "当前账号",

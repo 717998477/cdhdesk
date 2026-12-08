@@ -103,6 +103,7 @@ const account: AccountApi = {
   devices: () => invoke<AccountDevice[]>("account_devices"),
   heartbeat: (name, kind, code) => invoke<AccountDevice[]>("account_heartbeat", { name, kind, code }),
   forget: (id) => invoke<AccountDevice[]>("account_forget", { id }),
+  wake: (id) => invoke<AccountDevice[]>("account_wake", { id }),
 };
 
 class DesktopConsole extends ConsoleLink implements Backend {

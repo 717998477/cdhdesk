@@ -41,6 +41,7 @@ import app.airhand.android.AirhandApp
 import app.airhand.android.core.AccountApi
 import app.airhand.android.core.Code
 import app.airhand.android.data.AccountDevice
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -61,6 +62,46 @@ fun AccountCard(modifier: Modifier = Modifier, onConnect: (String) -> Unit) {
     var signingUp by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
+    /** 正在等哪一台把共享打开（点一下那一行之后） */
+    var waking by remember { mutableStateOf<String?>(null) }
+
+    /**
+     * 点一下同账号的一台：
+     * * 它开着共享 → 直接连；
+     * * 没开（比如另一台手机）→ 请它打开共享（对方会弹出系统的"开始共享"确认），这边等它开好再连。
+     */
+    fun tap(d: AccountDevice) {
+        val token = account.token ?: return
+        if (!d.online || waking != null) return
+        val ready = Code.parse(d.code)
+        if (d.hosting && ready != null) {
+            onConnect(ready)
+            return
+        }
+        scope.launch {
+            waking = d.id
+            problem = null
+            runCatching { AccountApi.wake(account.url, token, d.id) }
+                .onSuccess { app.account.setDevices(it) }
+                .onFailure { problem = it.message; waking = null; return@launch }
+            // 等它开好（最多 40 秒；对方要点一下系统那个确认框）
+            val until = System.currentTimeMillis() + 40_000
+            while (System.currentTimeMillis() < until) {
+                delay(2_000)
+                val list = runCatching { AccountApi.devices(account.url, token) }.getOrNull() ?: continue
+                app.account.setDevices(list)
+                val now = list.firstOrNull { it.id == d.id }
+                val code = now?.takeIf { it.hosting }?.let { Code.parse(it.code) }
+                if (code != null) {
+                    waking = null
+                    onConnect(code)
+                    return@launch
+                }
+            }
+            waking = null
+            problem = "对方没有打开共享（要那台手机上点一下系统的\"开始共享\"确认）"
+        }
+    }
 
     // 登录之后（包括换服务器的重新登录）拉一次列表
     LaunchedEffect(account.token) {
@@ -154,7 +195,7 @@ fun AccountCard(modifier: Modifier = Modifier, onConnect: (String) -> Unit) {
                     )
                 } else {
                     devices.forEach { d ->
-                        AccountDeviceRow(d) { onConnect(d.code) }
+                        AccountDeviceRow(d, waiting = waking == d.id) { tap(d) }
                     }
                 }
                 Spacer(Modifier.height(6.dp))
@@ -212,7 +253,7 @@ fun AccountCard(modifier: Modifier = Modifier, onConnect: (String) -> Unit) {
 
 /** 一台同账号的设备：名字、控制码、在不在线；连着就跳过去 */
 @Composable
-private fun AccountDeviceRow(d: AccountDevice, onOpen: () -> Unit) {
+private fun AccountDeviceRow(d: AccountDevice, waiting: Boolean, onOpen: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -232,7 +273,12 @@ private fun AccountDeviceRow(d: AccountDevice, onOpen: () -> Unit) {
         Column(Modifier.weight(1f)) {
             Text(d.name.ifBlank { Code.format(Code.parse(d.code) ?: "000000") }, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
-                "${Code.format(Code.parse(d.code) ?: "")} · ${if (d.online) "在线，点一下连" else "离线"}",
+                when {
+                    !d.online -> "离线"
+                    waiting -> "正在请对方打开共享…"
+                    d.hosting && Code.parse(d.code) != null -> "${Code.format(Code.parse(d.code) ?: "")} · 在线，点一下连"
+                    else -> "在线，点一下请对方打开共享"
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

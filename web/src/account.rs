@@ -69,6 +69,12 @@ pub struct DeviceRecord {
     pub code: String,
     /// 最后一次心跳的时刻（Unix 秒）
     pub seen: u64,
+    /// 现在开着共享（能被连）吗
+    #[serde(default)]
+    pub hosting: bool,
+    /// 有人在同账号列表里点了这台、请它把共享打开：请求的时刻（0 = 没有请求）
+    #[serde(default)]
+    pub wake: u64,
 }
 
 /// 账号库 + 会话令牌
@@ -227,11 +233,16 @@ struct DeviceView {
     /// 多久没心跳了（秒）；负数表示刚报过
     seen_ago: i64,
     online: bool,
+    /// 现在开着共享（能被连）吗
+    hosting: bool,
 }
 
 #[derive(Serialize)]
 struct DevicesReply {
     devices: Vec<DeviceView>,
+    /// 只对发心跳的那台有意义：有人在列表里点了它，请它把共享打开
+    #[serde(default)]
+    wake: bool,
 }
 
 #[derive(Deserialize)]
@@ -241,6 +252,9 @@ struct Heartbeat {
     name: String,
     kind: String,
     code: String,
+    /// 现在开着共享吗（手机没开共享也照样报心跳，好让别人看得见）
+    #[serde(default)]
+    hosting: bool,
 }
 
 #[derive(Deserialize)]
@@ -275,6 +289,8 @@ fn read<T: DeserializeOwned>(body: &Bytes) -> Result<T, Response> {
 
 /// 心跳超过这么久没来就当不在线（电脑每 60 秒报一次）
 const ONLINE_WITHIN: i64 = 150;
+/// "请对方打开共享"的请求活多久（秒）
+const WAKE_WITHIN: i64 = 120;
 
 fn devices_of(inner: &Inner, user: &str) -> Vec<DeviceView> {
     let now = now();
@@ -292,6 +308,7 @@ fn devices_of(inner: &Inner, user: &str) -> Vec<DeviceView> {
                 code: d.code.clone(),
                 seen_ago: ago,
                 online: ago < ONLINE_WITHIN,
+                hosting: d.hosting,
             }
         })
         .collect();
@@ -378,6 +395,7 @@ async fn devices(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
         StatusCode::OK,
         DevicesReply {
             devices: devices_of(&inner, &user),
+            wake: false,
         },
     )
 }
@@ -402,6 +420,7 @@ async fn heartbeat(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes)
     };
     let mut inner = accounts.inner.lock().unwrap();
     let now = now();
+    let mut wake = false;
     match inner.store.devices.iter_mut().find(|d| d.id == h.id) {
         Some(d) => {
             d.user = user.clone();
@@ -409,6 +428,12 @@ async fn heartbeat(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes)
             d.kind = kind;
             d.code = h.code;
             d.seen = now;
+            d.hosting = h.hosting;
+            // 有人的"点一下连接"请求：取走它（过了两分钟就算了）
+            if d.wake > 0 && now >= d.wake && now - d.wake < WAKE_WITHIN as u64 {
+                wake = true;
+            }
+            d.wake = 0;
         }
         None => {
             let mine = inner.store.devices.iter().filter(|d| d.user == user).count();
@@ -420,6 +445,8 @@ async fn heartbeat(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes)
                     kind,
                     code: h.code,
                     seen: now,
+                    hosting: h.hosting,
+                    wake: 0,
                 });
             }
         }
@@ -429,6 +456,7 @@ async fn heartbeat(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes)
         StatusCode::OK,
         DevicesReply {
             devices: devices_of(&inner, &user),
+            wake,
         },
     )
 }
@@ -453,6 +481,45 @@ async fn forget(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) ->
         StatusCode::OK,
         DevicesReply {
             devices: devices_of(&inner, &user),
+            wake: false,
+        },
+    )
+}
+
+/// 在列表里点了同账号的某台设备：请它把共享打开（手机没开共享时，"按一下连接"就靠它）。
+/// 目标那台下次心跳时会拿到 `wake: true`，把共享打开；这边轮询列表等它变成 `hosting`。
+async fn wake(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) -> Response {
+    let d: DeviceId = match read(&body) {
+        Ok(d) => d,
+        Err(r) => return r,
+    };
+    let Some(token) = bearer(&headers) else {
+        return fail(StatusCode::UNAUTHORIZED, "要先登录");
+    };
+    let accounts = &app.accounts;
+    let Some(user) = accounts.user_of(&token) else {
+        return fail(StatusCode::UNAUTHORIZED, "登录过期了，重新登录一下");
+    };
+    let mut inner = accounts.inner.lock().unwrap();
+    let now = now();
+    match inner
+        .store
+        .devices
+        .iter_mut()
+        .find(|r| r.id == d.id && r.user == user)
+    {
+        Some(r) => {
+            r.wake = now;
+            info!(device = %r.name, "wake requested");
+        }
+        None => return fail(StatusCode::NOT_FOUND, "列表里没有这台设备"),
+    }
+    accounts.save(&inner);
+    reply(
+        StatusCode::OK,
+        DevicesReply {
+            devices: devices_of(&inner, &user),
+            wake: false,
         },
     )
 }
@@ -465,6 +532,7 @@ pub fn router() -> Router<Arc<App>> {
         .route("/api/devices", get(devices))
         .route("/api/heartbeat", post(heartbeat))
         .route("/api/devices/forget", post(forget))
+        .route("/api/devices/wake", post(wake))
 }
 
 /// 账号库存在哪里：`AIRHAND_WEB_ACCOUNTS`，默认和证书放在一起（`accounts.json`）

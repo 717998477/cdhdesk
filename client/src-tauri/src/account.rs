@@ -53,6 +53,9 @@ pub struct Device {
     pub name: String,
     pub kind: String,
     pub code: String,
+    /// 现在开着共享（能直接连）吗
+    #[serde(default)]
+    pub hosting: bool,
     #[serde(alias = "seen_ago")]
     pub seen_ago: i64,
     pub online: bool,
@@ -137,15 +140,16 @@ fn token() -> Option<String> {
     STATE.lock().unwrap().token.clone()
 }
 
-/// 设备 id（心跳时用）
+/// 设备 id（心跳时用）。注意：这里只能各锁一次，锁着还去拿同一把锁会直接把界面卡死。
 pub fn device_id() -> String {
-    let mut s = STATE.lock().unwrap();
-    if s.device.is_empty() {
-        s.device = random_id();
-        drop(s);
-        save();
+    let known = STATE.lock().unwrap().device.clone();
+    if !known.is_empty() {
+        return known;
     }
-    STATE.lock().unwrap().device.clone()
+    let fresh = random_id();
+    STATE.lock().unwrap().device = fresh.clone();
+    save();
+    fresh
 }
 
 // ───────────────────────────── 网络 ─────────────────────────────
@@ -300,8 +304,17 @@ fn devices() -> Result<Vec<Device>> {
 /// 报一下本机现在的控制码（列表靠它更新；一分钟一次）
 pub fn heartbeat(name: &str, kind: &str, code: &str) -> Result<Vec<Device>> {
     let id = device_id();
-    let body = serde_json::json!({ "id": id, "name": name, "kind": kind, "code": code });
+    // 桌面版只要有控制码就是开着共享的，别人点一下能直接连
+    let body = serde_json::json!({ "id": id, "name": name, "kind": kind, "code": code, "hosting": true });
     let res = authed("/api/heartbeat", Some(body))?;
+    let reply: DevicesReply = json_of(res)?;
+    Ok(reply.devices)
+}
+
+/// 在列表里点了同账号的一台（它没开共享，多半是手机）：请它把共享打开。
+/// 它下次心跳会拿到 `wake`，自己开共享；这边轮询列表等它变成 `hosting`。
+pub fn wake(id: &str) -> Result<Vec<Device>> {
+    let res = authed("/api/devices/wake", Some(serde_json::json!({ "id": id })))?;
     let reply: DevicesReply = json_of(res)?;
     Ok(reply.devices)
 }

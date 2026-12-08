@@ -92,7 +92,10 @@ object AccountApi {
         parseDevices(reply)
     }
 
-    /** 报一次本机的控制码（列表靠它更新），顺便拿回最新列表 */
+    /**
+     * 报一次本机的状态（列表靠它更新），顺便拿回最新列表。
+     * `hosting` 是现在开没开共享；`wake` 是有人点了这台、请它打开共享。
+     */
     suspend fun heartbeat(
         base: String,
         token: String,
@@ -100,15 +103,26 @@ object AccountApi {
         name: String,
         kind: String,
         code: String,
-    ): List<AccountDevice> = withContext(Dispatchers.IO) {
+        hosting: Boolean,
+    ): Beat = withContext(Dispatchers.IO) {
         val body = JSONObject()
             .put("id", device)
             .put("name", name)
             .put("kind", kind)
             .put("code", code)
+            .put("hosting", hosting)
         val reply = call("${base(base)}/api/heartbeat", "POST", token, body)
+        Beat(parseDevices(reply), reply.optBoolean("wake"))
+    }
+
+    /** 在列表里点了同账号的一台：请它把共享打开（它下次心跳收到 wake 就会自己开） */
+    suspend fun wake(base: String, token: String, id: String): List<AccountDevice> = withContext(Dispatchers.IO) {
+        val reply = call("${base(base)}/api/devices/wake", "POST", token, JSONObject().put("id", id))
         parseDevices(reply)
     }
+
+    /** 心跳的回应：同账号的设备 + 有没有人在点这台 */
+    data class Beat(val devices: List<AccountDevice>, val wake: Boolean)
 
     /** 从列表里删掉一台 */
     suspend fun forget(base: String, token: String, id: String): List<AccountDevice> = withContext(Dispatchers.IO) {

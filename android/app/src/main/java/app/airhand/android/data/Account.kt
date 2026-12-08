@@ -31,6 +31,8 @@ data class AccountDevice(
     val code: String,
     val seenAgo: Long,
     val online: Boolean,
+    /** 现在开着共享（能被直接连）吗 */
+    val hosting: Boolean = false,
 ) {
     companion object {
         fun parse(o: JSONObject) = AccountDevice(
@@ -40,6 +42,7 @@ data class AccountDevice(
             code = o.optString("code"),
             seenAgo = o.optLong("seen_ago"),
             online = o.optBoolean("online"),
+            hosting = o.optBoolean("hosting"),
         )
     }
 }
@@ -52,8 +55,15 @@ class AccountStore(context: Context) {
     val value: AccountState get() = _flow.value
 
     private val _devices = MutableStateFlow<List<AccountDevice>>(emptyList())
+    private val _pendingShare = MutableStateFlow(0L)
     /** 同账号的设备（登录后刷新） */
     val devices: StateFlow<List<AccountDevice>> = _devices.asStateFlow()
+
+    /**
+     * 有人（同账号的另一台）在列表里点了这台手机，"请把共享打开"。
+     * 值是请求的时刻（毫秒），界面处理完把它放回 0。
+     */
+    val pendingShare: StateFlow<Long> = _pendingShare.asStateFlow()
 
     private fun load(): AccountState {
         val text = JsonFile.read(file) ?: return AccountState()
@@ -97,5 +107,14 @@ class AccountStore(context: Context) {
 
     fun setDevices(list: List<AccountDevice>) {
         _devices.value = list
+    }
+
+    /** 收到"请打开共享"的请求（见 [app.airhand.android.host.HostState] 的心跳） */
+    fun askToShare(at: Long = System.currentTimeMillis()) {
+        _pendingShare.value = at
+    }
+
+    fun sharedHandled() {
+        _pendingShare.value = 0
     }
 }

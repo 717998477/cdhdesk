@@ -4,8 +4,14 @@ import android.app.Application
 import android.app.UiModeManager
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
 import android.content.res.Configuration
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
@@ -13,6 +19,8 @@ import androidx.lifecycle.ProcessLifecycleOwner
 import app.airhand.android.controller.ControllerClient
 import app.airhand.android.controller.RemoteSession
 import app.airhand.android.controller.TerminalSession
+import app.airhand.android.core.AccountApi
+import app.airhand.android.core.Code
 import app.airhand.android.core.CrashLog
 import app.airhand.android.core.Native
 import app.airhand.android.core.Updater
@@ -25,6 +33,14 @@ import app.airhand.android.data.Settings
 import app.airhand.android.data.SettingsStore
 import app.airhand.android.data.ShortcutStore
 import app.airhand.android.host.HostService
+import app.airhand.android.host.HostState
+import app.airhand.android.ui.MainActivity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -83,10 +99,79 @@ class AirhandApp : Application() {
         clipboard = Clipboard(this)
         updater = Updater(this, settings)
 
+        // 账号：登录着就一直报心跳（不只是共享的时候），同账号的别的设备才在列表里看得见这台
+        accountScope.launch { accountBeat() }
+
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) = controller.setForeground(true)
             override fun onStop(owner: LifecycleOwner) = controller.setForeground(false)
         })
+    }
+
+    /** 账号心跳和后台杂活（进程活着就一直在） */
+    private val accountScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /**
+     * 登录着就每 15 秒报一次：这台叫什么、控制码是多少、现在开没开共享。
+     * 顺便接住"同账号的另一台点了这台、请它打开共享"的请求。
+     */
+    private suspend fun accountBeat() {
+        while (accountScope.isActive) {
+            val acc = account.value
+            val token = acc.token
+            if (token != null) {
+                val host = HostState.value
+                val code = host.code?.let { Code.parse(it) } ?: ""
+                runCatching {
+                    AccountApi.heartbeat(
+                        acc.url,
+                        token,
+                        acc.device,
+                        settings.deviceName(),
+                        "phone",
+                        code,
+                        host.running,
+                    )
+                }.onSuccess { beat ->
+                    account.setDevices(beat.devices)
+                    // 有人在列表里点了这台，而这台没在共享：请它开共享
+                    if (beat.wake && !HostState.value.running) askToShare()
+                }
+            }
+            delay(if (token != null) 15_000 else 60_000)
+        }
+    }
+
+    /** 收到"请打开共享"：亮个通知，前台的话直接把系统录屏确认框弹出来 */
+    private fun askToShare() {
+        account.askToShare()
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(CHANNEL_CONNECT) == null) {
+            nm.createNotificationChannel(
+                NotificationChannel(CHANNEL_CONNECT, "同账号连接请求", NotificationManager.IMPORTANCE_HIGH).apply {
+                    description = "同账号的另一台设备请求连接到这台手机"
+                },
+            )
+        }
+        val open = PendingIntent.getActivity(
+            this,
+            1,
+            Intent(this, MainActivity::class.java).setAction(MainActivity.ACTION_SHARE_REQUEST),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val n = if (Build.VERSION.SDK_INT >= 26) {
+            Notification.Builder(this, CHANNEL_CONNECT)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+        }
+            .setSmallIcon(R.drawable.ic_stat_airhand)
+            .setContentTitle("有人在同账号的列表里点了这台手机")
+            .setContentText("点一下开始共享，对方就能看这台手机的屏幕")
+            .setAutoCancel(true)
+            .setContentIntent(open)
+            .build()
+        runCatching { nm.notify(NOTIFY_SHARE_REQUEST, n) }
     }
 
     /**
@@ -151,6 +236,9 @@ class AirhandApp : Application() {
     companion object {
         lateinit var instance: AirhandApp
             private set
+
+        private const val CHANNEL_CONNECT = "airhand.connect"
+        private const val NOTIFY_SHARE_REQUEST = 41
 
         /** 是不是电视（Android TV / Google TV / 电视盒子） */
         fun isTv(context: Context): Boolean {
