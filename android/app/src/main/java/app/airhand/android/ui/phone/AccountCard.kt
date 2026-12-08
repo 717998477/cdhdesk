@@ -1,0 +1,243 @@
+package app.airhand.android.ui.phone
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import app.airhand.android.AirhandApp
+import app.airhand.android.core.AccountApi
+import app.airhand.android.core.Code
+import app.airhand.android.data.AccountDevice
+import kotlinx.coroutines.launch
+
+/**
+ * 账号（同账号的设备互相看得见）：没登录时是登录 / 注册表单，登录后是同账号的设备列表，点一下直接连。
+ * 接口见 core/AccountApi.kt；不登录照样能输控制码。
+ */
+@Composable
+fun AccountCard(modifier: Modifier = Modifier, onConnect: (String) -> Unit) {
+    val app = AirhandApp.instance
+    val scope = rememberCoroutineScope()
+    val account by app.account.flow.collectAsState()
+    val devices by app.account.devices.collectAsState()
+    val ctx = LocalContext.current
+
+    var user by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var url by remember { mutableStateOf(account.url) }
+    var editingUrl by remember { mutableStateOf(false) }
+    var signingUp by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var problem by remember { mutableStateOf<String?>(null) }
+
+    // 登录之后（包括换服务器的重新登录）拉一次列表
+    LaunchedEffect(account.token) {
+        val token = account.token ?: return@LaunchedEffect
+        runCatching { AccountApi.devices(account.url, token) }
+            .onSuccess { app.account.setDevices(it) }
+            .onFailure { problem = it.message }
+    }
+
+    fun submit() {
+        if (busy) return
+        scope.launch {
+            busy = true
+            problem = null
+            try {
+                val (token, name) = AccountApi.signIn(url.trim().ifBlank { account.url }, user.trim(), password, signingUp)
+                app.account.setUrl(url.trim().ifBlank { account.url })
+                app.account.signedIn(token, name)
+                password = ""
+                app.account.setDevices(AccountApi.devices(url.trim().ifBlank { account.url }, token))
+            } catch (e: Exception) {
+                problem = e.message ?: ctx.getString(android.R.string.unknownError)
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    Card(
+        modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        shape = RoundedCornerShape(24.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+    ) {
+        Column(Modifier.padding(20.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("账号", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                if (account.signedIn) {
+                    Text(
+                        account.username ?: "",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                if (account.signedIn) "同账号的设备，点一下就连" else "登录后，同账号的电脑和手机互相看得见",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(12.dp))
+
+            if (!account.signedIn) {
+                OutlinedTextField(
+                    value = user,
+                    onValueChange = { user = it },
+                    label = { Text("用户名") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    label = { Text("密码") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(10.dp))
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { submit() },
+                        enabled = !busy && user.isNotBlank() && password.isNotEmpty(),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        if (busy) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                        else Text(if (signingUp) "注册" else "登录")
+                    }
+                    TextButton(onClick = { signingUp = !signingUp; problem = null }) {
+                        Text(if (signingUp) "去登录" else "注册一个")
+                    }
+                }
+            } else {
+                if (devices.isEmpty()) {
+                    Text(
+                        "同账号还没有别的设备登录过。在另一台电脑上登录同一个账号，它就会出现在这里。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    devices.forEach { d ->
+                        AccountDeviceRow(d) { onConnect(d.code) }
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                TextButton(
+                    onClick = {
+                        scope.launch {
+                            runCatching { AccountApi.devices(account.url, account.token!!) }
+                                .onSuccess { app.account.setDevices(it) }
+                                .onFailure { problem = it.message }
+                        }
+                    },
+                ) { Text("刷新") }
+                TextButton(onClick = { app.account.signOut() }) { Text("退出登录") }
+            }
+
+            problem?.let {
+                Spacer(Modifier.height(6.dp))
+                Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            }
+
+            Spacer(Modifier.height(4.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "账号服务器",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.width(8.dp))
+                if (editingUrl) {
+                    OutlinedTextField(
+                        value = url,
+                        onValueChange = { url = it },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = {
+                        app.account.setUrl(url)
+                        editingUrl = false
+                        problem = null
+                    }) { Text("保存") }
+                } else {
+                    Text(
+                        account.url,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = { url = account.url; editingUrl = true }) { Text("改") }
+                }
+            }
+        }
+    }
+}
+
+/** 一台同账号的设备：名字、控制码、在不在线；连着就跳过去 */
+@Composable
+private fun AccountDeviceRow(d: AccountDevice, onOpen: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable(enabled = d.online, onClick = onOpen)
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier
+                .size(8.dp)
+                .background(
+                    if (d.online) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                    CircleShape,
+                ),
+        )
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(d.name.ifBlank { Code.format(Code.parse(d.code) ?: "000000") }, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                "${Code.format(Code.parse(d.code) ?: "")} · ${if (d.online) "在线，点一下连" else "离线"}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}

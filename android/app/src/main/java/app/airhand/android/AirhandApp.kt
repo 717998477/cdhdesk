@@ -16,6 +16,7 @@ import app.airhand.android.controller.TerminalSession
 import app.airhand.android.core.CrashLog
 import app.airhand.android.core.Native
 import app.airhand.android.core.Updater
+import app.airhand.android.data.AccountStore
 import app.airhand.android.data.DeviceStore
 import app.airhand.android.data.GameStore
 import app.airhand.android.data.HostCodeStore
@@ -32,6 +33,9 @@ class AirhandApp : Application() {
     lateinit var settings: SettingsStore
         private set
     lateinit var devices: DeviceStore
+        private set
+    /** 账号：登录同一个账号的手机和电脑互相看得见（见 data/Account.kt） */
+    lateinit var account: AccountStore
         private set
     lateinit var hostCodes: HostCodeStore
         private set
@@ -70,6 +74,7 @@ class AirhandApp : Application() {
         Native.init(if (BuildConfig.DEBUG) "debug,quinn=info,rustls=info" else "info,quinn=warn")
         settings = SettingsStore(this)
         devices = DeviceStore(this)
+        account = AccountStore(this)
         hostCodes = HostCodeStore(this)
         pairing = PairingStore(this)
         games = GameStore(this)

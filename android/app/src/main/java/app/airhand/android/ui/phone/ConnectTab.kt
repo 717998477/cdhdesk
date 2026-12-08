@@ -223,6 +223,9 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
             }
         }
 
+        // 账号：同账号的设备互相看得见（见 AccountCard.kt）
+        item { AccountCard(onConnect = { go(it) }) }
+
         item {
             Card(
                 Modifier
