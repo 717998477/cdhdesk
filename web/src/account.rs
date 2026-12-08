@@ -14,11 +14,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use axum::body::Bytes;
 use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::Router;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tracing::{info, warn};
@@ -252,7 +254,23 @@ struct ErrorBody {
 }
 
 fn fail(code: StatusCode, msg: impl Into<String>) -> Response {
-    (code, Json(ErrorBody { error: msg.into() })).into_response()
+    reply(code, ErrorBody { error: msg.into() })
+}
+
+/// 回一段 JSON（web 的 axum 没打开 `json` 特性，自己来）
+fn reply<T: Serialize>(code: StatusCode, body: T) -> Response {
+    match serde_json::to_vec(&body) {
+        Ok(bytes) => (code, [(header::CONTENT_TYPE, "application/json")], bytes).into_response(),
+        Err(e) => {
+            warn!("can't serialize the reply: {e}");
+            (StatusCode::INTERNAL_SERVER_ERROR, "{}").into_response()
+        }
+    }
+}
+
+/// 读请求里的 JSON
+fn read<T: DeserializeOwned>(body: &Bytes) -> Result<T, Response> {
+    serde_json::from_slice(body).map_err(|e| fail(StatusCode::BAD_REQUEST, format!("请求格式不对：{e}")))
 }
 
 /// 心跳超过这么久没来就当不在线（电脑每 60 秒报一次）
@@ -285,10 +303,11 @@ fn devices_of(inner: &Inner, user: &str) -> Vec<DeviceView> {
 // ───────────────────────────── 接口 ─────────────────────────────
 
 /// 注册（用户名 + 口令），成功就直接登录
-async fn register(
-    State(app): State<Arc<App>>,
-    Json(c): Json<Credentials>,
-) -> Response {
+async fn register(State(app): State<Arc<App>>, body: Bytes) -> Response {
+    let c: Credentials = match read(&body) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
     let name = c.username.trim().to_string();
     if name.chars().count() < 2 || name.chars().count() > NAME_MAX {
         return fail(StatusCode::BAD_REQUEST, "用户名要 2–24 个字符");
@@ -317,10 +336,14 @@ async fn register(
     inner.sessions.insert(token.clone(), (user.id.clone(), now() + 30 * 24 * 3600));
     accounts.save(&inner);
     info!(user = %name, "account registered");
-    Json(SignedIn { token, username: name }).into_response()
+    reply(StatusCode::OK, SignedIn { token, username: name })
 }
 
-async fn login(State(app): State<Arc<App>>, Json(c): Json<Credentials>) -> Response {
+async fn login(State(app): State<Arc<App>>, body: Bytes) -> Response {
+    let c: Credentials = match read(&body) {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
     let key = c.username.trim().to_lowercase();
     let accounts = &app.accounts;
     let mut inner = accounts.inner.lock().unwrap();
@@ -333,11 +356,13 @@ async fn login(State(app): State<Arc<App>>, Json(c): Json<Credentials>) -> Respo
     let token = random_id();
     inner.sessions.insert(token.clone(), (user.id.clone(), now() + 30 * 24 * 3600));
     info!(user = %user.name, "account signed in");
-    Json(SignedIn {
-        token,
-        username: user.name,
-    })
-    .into_response()
+    reply(
+        StatusCode::OK,
+        SignedIn {
+            token,
+            username: user.name,
+        },
+    )
 }
 
 async fn devices(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
@@ -349,14 +374,20 @@ async fn devices(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
         return fail(StatusCode::UNAUTHORIZED, "登录过期了，重新登录一下");
     };
     let inner = accounts.inner.lock().unwrap();
-    Json(DevicesReply {
-        devices: devices_of(&inner, &user),
-    })
-    .into_response()
+    reply(
+        StatusCode::OK,
+        DevicesReply {
+            devices: devices_of(&inner, &user),
+        },
+    )
 }
 
 /// 电脑（被控端）登录之后，每隔一会儿报一次自己的控制码
-async fn heartbeat(State(app): State<Arc<App>>, headers: HeaderMap, Json(h): Json<Heartbeat>) -> Response {
+async fn heartbeat(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) -> Response {
+    let h: Heartbeat = match read(&body) {
+        Ok(h) => h,
+        Err(r) => return r,
+    };
     let Some(token) = bearer(&headers) else {
         return fail(StatusCode::UNAUTHORIZED, "要先登录");
     };
@@ -394,14 +425,20 @@ async fn heartbeat(State(app): State<Arc<App>>, headers: HeaderMap, Json(h): Jso
         }
     }
     accounts.save(&inner);
-    Json(DevicesReply {
-        devices: devices_of(&inner, &user),
-    })
-    .into_response()
+    reply(
+        StatusCode::OK,
+        DevicesReply {
+            devices: devices_of(&inner, &user),
+        },
+    )
 }
 
 /// 从列表里删掉一台（设备自己也会在下次心跳时回来，除非它也退出了账号）
-async fn forget(State(app): State<Arc<App>>, headers: HeaderMap, Json(d): Json<DeviceId>) -> Response {
+async fn forget(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) -> Response {
+    let d: DeviceId = match read(&body) {
+        Ok(d) => d,
+        Err(r) => return r,
+    };
     let Some(token) = bearer(&headers) else {
         return fail(StatusCode::UNAUTHORIZED, "要先登录");
     };
@@ -412,10 +449,12 @@ async fn forget(State(app): State<Arc<App>>, headers: HeaderMap, Json(d): Json<D
     let mut inner = accounts.inner.lock().unwrap();
     inner.store.devices.retain(|r| !(r.id == d.id && r.user == user));
     accounts.save(&inner);
-    Json(DevicesReply {
-        devices: devices_of(&inner, &user),
-    })
-    .into_response()
+    reply(
+        StatusCode::OK,
+        DevicesReply {
+            devices: devices_of(&inner, &user),
+        },
+    )
 }
 
 /// `/api` 下的路由（不经过网页的访问密码：账号自己就是凭据）

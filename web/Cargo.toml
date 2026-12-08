@@ -12,7 +12,7 @@ license = "MIT"
 airhand-link = { path = "../crates/airhand-link", features = ["console"] }
 airhand-proto = { path = "../crates/airhand-proto" }
 anyhow = "1"
-axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "ws"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws"] }
 base64 = "0.22"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 hyper = { version = "1", features = ["server", "http1"] }
