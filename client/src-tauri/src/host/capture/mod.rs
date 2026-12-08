@@ -21,6 +21,8 @@
 
 #[cfg(windows)]
 mod dxgi;
+#[cfg(windows)]
+mod gdi;
 // macOS 由系统画光标，用不到；Linux 只用彩色的（黑白、带掩码的是 Windows 的格式）
 #[cfg_attr(not(windows), allow(dead_code))]
 mod overlay;
@@ -671,7 +673,15 @@ pub(crate) fn wire_detail(e: &anyhow::Error) -> String {
 /// `cursor`：让系统把光标画进采集到的画面里（macOS，见模块说明）；别的平台总是 false
 #[cfg(windows)]
 fn open(index: u8, _fps: u8, _max_short: u16, _cursor: bool) -> anyhow::Result<Box<dyn Capturer>> {
-    Ok(Box::new(dxgi::DxgiCapturer::open(index)?))
+    // 桌面复制要求会话里挂着显示器、桌面在合成：无头虚拟机、断开之后没人接回来的远程桌面会话都不满足。
+    // 打不开就退回 GDI 截图，控制端至少能看到画面，不会一直黑屏
+    match dxgi::DxgiCapturer::open(index) {
+        Ok(c) => Ok(Box::new(c)),
+        Err(e) => {
+            warn!(screen = index, "desktop duplication unavailable, using GDI capture: {e:#}");
+            Ok(Box::new(gdi::GdiCapturer::open(index)?))
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -695,7 +705,14 @@ fn open(_index: u8, _fps: u8, _max_short: u16, _cursor: bool) -> anyhow::Result<
 pub fn displays() -> Vec<DisplayInfo> {
     #[cfg(windows)]
     {
-        super::dpi_aware(|| dxgi::displays().unwrap_or_default())
+        super::dpi_aware(|| {
+            let mut list = dxgi::displays().unwrap_or_default();
+            // 一块都列不出来（没有显示器）：把整块桌面当成一块显示器，控制端才有东西可连
+            if list.is_empty() {
+                list = gdi::displays();
+            }
+            list
+        })
     }
     #[cfg(target_os = "linux")]
     {
