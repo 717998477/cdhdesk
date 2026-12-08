@@ -9,6 +9,8 @@
 //!
 //! 被控端监视服务进程，服务进程意外退出时它也退出，不会留下没人管的被控端。
 
+use std::os::windows::process::CommandExt;
+use std::process::Command;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -273,9 +275,27 @@ fn supervise(stop: &Owned, session_changed: &Owned) {
     let mut agent: Option<Agent> = None;
     let mut backoff = Duration::from_secs(1);
     let mut next_try = Instant::now();
+    let mut next_handover = Instant::now();
     loop {
         // 0xFFFFFFFF：正在切换会话；会话 0 不能显示界面
         let console = host_session();
+        // 远程桌面断开之后，Windows 把那块"屏"从会话上撤走：桌面不再合成，截出来的画面是全黑。
+        // 把会话接到控制台（等价 `tscon <id> /dest:console`）就好了：控制台那块基本显示适配器一直在，
+        // 桌面接着画，采集也就有画面了（UU 远程的"超级屏"就是这么干的）。控制台有登录着的用户时不动，
+        // 免得把人挤下线；刚交接完等一会儿再试，免得死循环
+        if Instant::now() >= next_handover && console != NO_SESSION && console != 0 {
+            let list = sessions();
+            let console_id = unsafe { WTSGetActiveConsoleSessionId() };
+            let console_active = console_id != NO_SESSION
+                && list.iter().any(|&(s, st)| s == console_id && st.0 == 0);
+            let state = list.iter().find(|&&(s, _)| s == console).map(|&(_, st)| st.0);
+            if !console_active && console != console_id && state == Some(4) {
+                next_handover = Instant::now() + Duration::from_secs(20);
+                if hand_over_to_console(console) {
+                    info!(session = console, "handed the session over to the console");
+                }
+            }
+        }
         if let Some(a) = &agent {
             if a.exited() {
                 let ran = a.started.elapsed();
@@ -324,6 +344,31 @@ fn supervise(stop: &Owned, session_changed: &Owned) {
     if let Some(a) = agent {
         info!("stopping the host");
         a.stop();
+    }
+}
+
+/// 把 `session` 接到控制台：`tscon <session> /dest:console`（服务是 SYSTEM，权限够）
+fn hand_over_to_console(session: u32) -> bool {
+    match Command::new("tscon.exe")
+        .arg(session.to_string())
+        .arg("/dest:console")
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .output()
+    {
+        Ok(out) if out.status.success() => true,
+        Ok(out) => {
+            warn!(
+                session,
+                code = out.status.code(),
+                "tscon failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+            false
+        }
+        Err(e) => {
+            warn!(session, "can't run tscon: {e}");
+            false
+        }
     }
 }
 
