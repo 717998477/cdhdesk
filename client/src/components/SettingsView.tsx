@@ -959,7 +959,7 @@ function CustomCodeRow({
               spellCheck={false}
               autoComplete="off"
               autoFocus
-              inputMode="numeric"
+              inputMode="text"
               onChange={(e) => setInput(codeChars(e.target.value))}
             />
           </div>

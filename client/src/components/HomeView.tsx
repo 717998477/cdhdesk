@@ -423,7 +423,9 @@ function ConnectCard() {
               onChange={(e) => {
                 const v = e.target.value;
                 if (v.length > 1) return setFrom(i, v);
-                if (/^\d$/.test(v)) setFrom(i, v);
+                // 控制码是字母 + 数字，按码表过滤（小写自动转大写）
+                const only = codeChars(v);
+                if (only) setFrom(i, only);
               }}
               onKeyDown={(e) => {
                 if (e.key === "Backspace") {

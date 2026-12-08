@@ -750,7 +750,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
                   <input
                     className="pairing-input"
                     value={pairing}
-                    inputMode="numeric"
+                    inputMode="text"
                     autoComplete="off"
                     placeholder="000 000"
                     aria-label={t("connect.pairing")}
