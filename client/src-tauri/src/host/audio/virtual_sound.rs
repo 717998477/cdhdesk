@@ -20,6 +20,20 @@ use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 /// 装好之后等设备出来最多这么久（音频服务枚举它还要一会儿）
 const APPEAR_WAIT: Duration = Duration::from_secs(20);
 
+/// 设置里允许使用虚拟声卡（启动时按 config.toml，设置里切换时马上改）。关着时采集端不会自动装
+static ALLOWED: std::sync::LazyLock<std::sync::atomic::AtomicBool> = std::sync::LazyLock::new(|| {
+    std::sync::atomic::AtomicBool::new(crate::config::settings().virtual_sound)
+});
+
+/// 设置里允许使用虚拟声卡
+pub fn allowed() -> bool {
+    ALLOWED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn set_allowed(on: bool) {
+    ALLOWED.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// 安装目录里的 `audio\`：Scream 的驱动和 devcon
 fn bundled() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
@@ -51,6 +65,104 @@ pub fn ensure() -> Result<()> {
         std::thread::sleep(Duration::from_millis(500));
     }
     bail!("the virtual audio device didn't show up within {}s", APPEAR_WAIT.as_secs())
+}
+
+/// 设置里打开了"使用虚拟声卡"：装（或者本来就有）。没有管理员权限（仅为当前用户安装）时弹 UAC 让用户确认，
+/// 由提升权限的 `airhand.exe --install-audio` 去装——Windows 可能顺便弹出"要安装这个设备的软件吗"
+pub fn switch_on() -> Result<()> {
+    set_allowed(true);
+    if has_output() {
+        // 已经有输出设备（真声卡，或者装过虚拟声卡）：不用再做
+        return Ok(());
+    }
+    if elevated() {
+        return ensure();
+    }
+    request("--install-audio")
+}
+
+/// 设置里关掉了"使用虚拟声卡"：把装过的虚拟声卡删掉（要管理员权限，没有的话弹 UAC，由 `--uninstall-audio` 去做）
+pub fn switch_off() -> Result<()> {
+    set_allowed(false);
+    if elevated() {
+        return remove();
+    }
+    request("--uninstall-audio")
+}
+
+/// 删掉虚拟声卡设备（驱动留着，再打开时不用重新装）
+pub fn remove() -> Result<()> {
+    let Some(dir) = bundled() else {
+        info!("the virtual audio driver isn't bundled, nothing to remove");
+        return Ok(());
+    };
+    let devcon = dir.join("devcon-x64.exe");
+    ensure!(devcon.is_file(), "{} is missing", devcon.display());
+    let out = Command::new(&devcon)
+        .current_dir(&dir)
+        .args(["remove", "*Scream"])
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .output()
+        .with_context(|| format!("running {}", devcon.display()))?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let err = String::from_utf8_lossy(&out.stderr);
+    // 没装过时 devcon 也返回 0：输出里说没有匹配的设备
+    if !out.status.success() {
+        warn!(code = out.status.code(), %text, %err, "devcon remove failed");
+    }
+    info!(%text, "the virtual audio device is removed");
+    Ok(())
+}
+
+/// 本进程有管理员权限（服务里是 SYSTEM）
+fn elevated() -> bool {
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::Security::{
+        GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
+    };
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    unsafe {
+        let mut token = HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+            return false;
+        }
+        let mut e = TOKEN_ELEVATION::default();
+        let mut len = 0u32;
+        let ok = GetTokenInformation(
+            token,
+            TokenElevation,
+            Some(&mut e as *mut _ as *mut core::ffi::c_void),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut len,
+        )
+        .is_ok();
+        let _ = CloseHandle(token);
+        ok && e.TokenIsElevated != 0
+    }
+}
+
+/// 没有管理员权限：用 `runas` 重新运行自己（弹 UAC），在提升后的进程里做（`--install-audio` / `--uninstall-audio`）
+fn request(arg: &str) -> Result<()> {
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    use windows::core::{HSTRING, w};
+    let exe = std::env::current_exe().context("finding airhand.exe")?;
+    info!(?exe, arg, "asking for administrator rights to set up the virtual audio device");
+    let r = unsafe {
+        ShellExecuteW(
+            None,
+            w!("runas"),
+            &HSTRING::from(exe.as_os_str()),
+            &HSTRING::from(arg),
+            None,
+            SW_SHOWNORMAL,
+        )
+    };
+    // 返回值大于 32 表示成功（UAC 被拒绝时是 ERROR_CANCELLED 之类的小值），不算错误：只是没做
+    if r.0 as usize <= 32 {
+        bail!("asking for administrator rights failed ({:?})", r);
+    }
+    Ok(())
 }
 
 /// 装上（升级）虚拟声卡驱动并启用这个设备。`dir`：安装目录里的 `audio\`

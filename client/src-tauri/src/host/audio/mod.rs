@@ -387,7 +387,7 @@ fn capture_loop(shared: Arc<Shared>) {
                     // 一台机器一块输出设备都没有（虚拟机最常见）：装一块虚拟声卡，之后就能采到声音了。
                     // 装驱动要好几秒，不在这里等它
                     #[cfg(windows)]
-                    if failures == 1 && !virtual_sound::has_output() {
+                    if failures == 1 && virtual_sound::allowed() && !virtual_sound::has_output() {
                         std::thread::spawn(|| {
                             if let Err(e) = virtual_sound::ensure() {
                                 warn!("can't install the virtual audio driver: {e:#}");

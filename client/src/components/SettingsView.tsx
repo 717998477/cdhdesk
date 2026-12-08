@@ -341,6 +341,7 @@ function HostPage({ host }: { host: HostState }) {
 
       {(host.lockOnEnd !== null ||
         host.alwaysVirtual !== null ||
+        host.virtualSound !== null ||
         host.remoteTerminal !== null ||
         host.preventSleep !== null ||
         awdl) && (
@@ -359,6 +360,14 @@ function HostPage({ host }: { host: HostState }) {
               desc={t("alwaysVirtual.hint")}
               checked={host.alwaysVirtual}
               onChange={(on) => hostAction({ cmd: "setAlwaysVirtual", on })}
+            />
+          )}
+          {host.virtualSound !== null && (
+            <ToggleRow
+              title={t("virtualSound.title")}
+              desc={t("virtualSound.hint")}
+              checked={host.virtualSound}
+              onChange={(on) => hostAction({ cmd: "setVirtualSound", on })}
             />
           )}
           {host.remoteTerminal !== null && (

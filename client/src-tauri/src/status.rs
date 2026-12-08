@@ -62,6 +62,9 @@ pub struct HostStatus {
     /// （macOS、Linux）、被控端还没启动
     #[serde(default)]
     pub always_virtual: Option<bool>,
+    /// 使用虚拟声卡（设置里切换，见 `host::audio::virtual_sound`）。`None`：这个平台没有
+    #[serde(default)]
+    pub virtual_sound: Option<bool>,
 }
 
 impl Default for HostStatus {
@@ -77,6 +80,7 @@ impl Default for HostStatus {
             prevent_sleep: None,
             remote_terminal: None,
             always_virtual: None,
+            virtual_sound: None,
         }
     }
 }
@@ -139,6 +143,8 @@ pub struct HostView {
     pub prevent_sleep: Option<bool>,
     /// Windows：总是使用 Airhand 的虚拟显示器
     pub always_virtual: Option<bool>,
+    /// Windows：使用虚拟声卡
+    pub virtual_sound: Option<bool>,
     /// macOS：远程控制时暂停隔空投送
     pub pause_awdl: Option<AwdlView>,
     /// macOS：还没授予的权限（都授予了、不是 macOS 时为 `None`）
@@ -231,6 +237,7 @@ impl HostView {
             remote_terminal: h.remote_terminal,
             prevent_sleep: h.prevent_sleep,
             always_virtual: h.always_virtual,
+            virtual_sound: h.virtual_sound,
             pause_awdl: awdl(),
             permissions: permissions(hosting),
             windows_to_go: windows_to_go(),

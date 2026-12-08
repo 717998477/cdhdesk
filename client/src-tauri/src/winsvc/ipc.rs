@@ -119,6 +119,11 @@ pub enum ToAgent {
     SetAlwaysVirtual {
         on: bool,
     },
+    /// 设置里的"使用虚拟声卡"（见 `crate::host::audio::virtual_sound`）：写进 config.toml，
+    /// 开着时装上、关掉时删掉
+    SetVirtualSound {
+        on: bool,
+    },
     /// 托盘菜单、控制台里选的更新通道和要不要自动检查更新（见 `crate::update`）：写进 config.toml。
     /// 检查和安装由托盘做，服务里的被控端只管记下来
     SetUpdate {
@@ -341,6 +346,13 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) {
             let hub = hub.clone();
             let _ =
                 tokio::task::spawn_blocking(move || crate::host::set_lock_on_end(&hub, on)).await;
+        }
+        ToAgent::SetVirtualSound { on } => {
+            let hub = hub.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                crate::host::set_virtual_sound(&hub, on)
+            })
+            .await;
         }
         ToAgent::SetAlwaysVirtual { on } => {
             let hub = hub.clone();

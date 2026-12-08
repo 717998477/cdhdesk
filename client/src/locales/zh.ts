@@ -121,6 +121,8 @@ export default {
   "autostart.notInstalled": "先把 Airhand 拖进“应用程序”文件夹",
   "autostart.needsApproval": "要在系统设置里允许：点开关打开系统设置",
   "settings.remote": "被远程控制时",
+  "virtualSound.title": "使用虚拟声卡",
+  "virtualSound.hint": "这台电脑没有声音输出设备（虚拟机最常见）时装一块 Scream 虚拟声卡，控制端就能听到系统声音；关掉会把它删掉。第一次打开时 Windows 会问你两次：一次是管理员权限，一次是安装 Scream 的设备软件（选安装）",
   "alwaysVirtual.title": "总是使用 Airhand 的虚拟显示器",
   "alwaysVirtual.hint": "桌面上只留 Airhand 的虚拟显示器，本机的显示器撤下桌面；没有显示器、显示器关了电源、虚拟机这种没有真实屏幕的机器，远程也有画面。没有控制端连着时也留着",
   "lockOnEnd.title": "结束远程后锁屏",

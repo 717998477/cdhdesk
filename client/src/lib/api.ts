@@ -196,6 +196,7 @@ export interface HostState {
   autostart: { on: boolean; enabled: boolean; note: "notInstalled" | "needsApproval" | null } | null;
   lockOnEnd: boolean | null;
   alwaysVirtual: boolean | null;
+  virtualSound: boolean | null;
   remoteTerminal: boolean | null;
   /** macOS：不自动睡眠 */
   preventSleep: boolean | null;
@@ -223,6 +224,7 @@ export type HostAction =
   | { cmd: "setRemoteTerminal"; on: boolean }
   | { cmd: "setPreventSleep"; on: boolean }
   | { cmd: "setAlwaysVirtual"; on: boolean }
+  | { cmd: "setVirtualSound"; on: boolean }
   | { cmd: "setAutostart"; on: boolean }
   | { cmd: "startService" }
   | { cmd: "setPauseAwdl"; on: boolean }

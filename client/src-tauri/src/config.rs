@@ -187,6 +187,10 @@ pub struct Settings {
     /// 开着时桌面上只留虚拟显示器（本机的显示器撤下桌面），没有会话时也留着。模板里没有它：在设置里切换时写入
     /// （[`save_always_virtual`]）
     pub always_virtual: bool,
+    /// 使用虚拟声卡（`virtual_sound`，Windows 被控端，见 `host::audio::virtual_sound`）。开着时这台机器没有输出设备
+    /// （虚拟机最常见）就装一块虚拟声卡；关掉就不再自动装、把装过的删掉。模板里没有它：在设置里切换时写入
+    /// （[`save_virtual_sound`]）
+    pub virtual_sound: bool,
     /// 服务器分配的控制码和加密过的密钥（`[code]`），用 [`Settings::code`] 解开
     saved_code: Option<(i64, String)>,
 }
@@ -213,6 +217,7 @@ impl Default for Settings {
             vaapi_device: None,
             custom_code: None,
             always_virtual: false,
+            virtual_sound: true,
             saved_code: None,
         }
     }
@@ -339,6 +344,9 @@ fn parse(text: &str) -> Result<Settings> {
     }
     if let Some(v) = doc.get("always_virtual").and_then(|v| v.as_bool()) {
         s.always_virtual = v;
+    }
+    if let Some(v) = doc.get("virtual_sound").and_then(|v| v.as_bool()) {
+        s.virtual_sound = v;
     }
     if let Some(v) = doc.get("pause_awdl").and_then(|v| v.as_bool()) {
         s.pause_awdl = v;
@@ -858,6 +866,9 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     if let Some(on) = old.get("always_virtual").and_then(Item::as_bool) {
         put_always_virtual(&mut doc, on);
     }
+    if let Some(on) = old.get("virtual_sound").and_then(Item::as_bool) {
+        put_virtual_sound(&mut doc, on);
+    }
     if let Some(on) = old.get("pause_awdl").and_then(Item::as_bool) {
         put_pause_awdl(&mut doc, on);
     }
@@ -1222,6 +1233,32 @@ fn always_virtual_note() -> String {
     tr!(
         "# 总是使用 Airhand 的虚拟显示器：桌面上只留它，本机的显示器撤下桌面（没有显示器、显示器关了电源的机器也能远程），没有会话时也留着。在设置 → 本机里切换时记下\n",
         "# Always use Airhand's virtual display: it is the only display on the desktop (the computer's own displays are taken off it), so a machine without a monitor, or with its monitor switched off, can still be controlled, and it stays while there are no sessions. Saved when you switch it in Settings → This device\n"
+    )
+}
+
+/// 保存"使用虚拟声卡"（主窗口的设置里切换的）
+pub fn save_virtual_sound(on: bool) -> Result<()> {
+    edit(|doc| {
+        put_virtual_sound(doc, on);
+        Ok(())
+    })
+}
+
+/// 写入 `virtual_sound`（模板里没有：默认开。加上时带一段说明）
+fn put_virtual_sound(doc: &mut DocumentMut, on: bool) {
+    put_setting(
+        doc,
+        "virtual_sound",
+        toml_edit::value(on),
+        virtual_sound_note,
+    );
+}
+
+/// `virtual_sound` 前面的说明
+fn virtual_sound_note() -> String {
+    tr!(
+        "# 使用虚拟声卡：这台机器没有声音输出设备（虚拟机最常见）时装一块 Scream 虚拟声卡，控制端就能听到声音；关掉就不装，装过的删掉。在设置 → 本机里切换时记下\n",
+        "# Use a virtual sound card: when this computer has no audio output device (a virtual machine usually doesn't), install a Scream virtual sound card so controllers can hear it; turning it off installs nothing and removes what was installed. Saved when you switch it in Settings → This device\n"
     )
 }
 

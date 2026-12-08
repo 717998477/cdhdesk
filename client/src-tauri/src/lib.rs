@@ -151,6 +151,20 @@ impl Hosting {
         }
     }
 
+    /// 设置里切换"使用虚拟声卡"（Windows，见 `host::audio::virtual_sound`）。
+    /// `hub`：本进程里的被控端用的状态（就是托盘的）
+    fn set_virtual_sound(&self, hub: &StatusHub, on: bool) {
+        match self {
+            Hosting::InProcess(_) => {
+                let hub = hub.clone();
+                // 要写配置文件、装驱动，不在主线程上做
+                std::thread::spawn(move || host::set_virtual_sound(&hub, on));
+            }
+            #[cfg(windows)]
+            Hosting::Service(link) => link.send(winsvc::ipc::ToAgent::SetVirtualSound { on }),
+        }
+    }
+
     /// 设置里切换"总是使用 Airhand 的虚拟显示器"（Windows，见 `host::virtual_display`）。
     /// `hub`：本进程里的被控端用的状态（就是托盘的）
     fn set_always_virtual(&self, hub: &StatusHub, on: bool) {
@@ -509,6 +523,10 @@ enum Action {
     SetAlwaysVirtual {
         on: bool,
     },
+    /// Windows：使用虚拟声卡
+    SetVirtualSound {
+        on: bool,
+    },
     /// 开机 / 登录时自动启动（Windows、macOS）
     SetAutostart {
         on: bool,
@@ -587,6 +605,11 @@ fn do_action(app: &AppHandle, action: Action) {
         Action::SetPreventSleep { on } => {
             if let Some(h) = &state.services.lock().unwrap().host {
                 h.set_prevent_sleep(&state.hub, on);
+            }
+        }
+        Action::SetVirtualSound { on } => {
+            if let Some(h) = &state.services.lock().unwrap().host {
+                h.set_virtual_sound(&state.hub, on);
             }
         }
         Action::SetAlwaysVirtual { on } => {

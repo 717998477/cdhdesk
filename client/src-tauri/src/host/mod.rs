@@ -126,6 +126,31 @@ pub(crate) fn set_lock_on_end(hub: &StatusHub, on: bool) {
 }
 
 /// 菜单栏图标的菜单里切换"不自动睡眠"（macOS，见 [`power`]）：写进 config.toml，马上生效，菜单里跟着变。
+/// 设置里切换"使用虚拟声卡"（见 `audio::virtual_sound`）。开着时装（没有权限时弹 UAC），关掉时删掉。
+/// 写不进去就不改
+pub(crate) fn set_virtual_sound(hub: &StatusHub, on: bool) {
+    if !cfg!(windows) {
+        return;
+    }
+    match config::save_virtual_sound(on) {
+        Ok(()) => {
+            hub.send_modify(|s| s.host.virtual_sound = Some(on));
+            // 装驱动、删设备都慢，不在这里等
+            std::thread::spawn(move || {
+                let r = if on {
+                    audio::virtual_sound::switch_on()
+                } else {
+                    audio::virtual_sound::switch_off()
+                };
+                if let Err(e) = r {
+                    warn!("virtual sound card: {e:#}");
+                }
+            });
+        }
+        Err(e) => warn!("can't change using the virtual sound card: {e:#}"),
+    }
+}
+
 /// 设置里切换"总是使用 Airhand 的虚拟显示器"（见 `host::virtual_display`）。写不进去就不改
 pub(crate) fn set_always_virtual(hub: &StatusHub, on: bool) {
     if !cfg!(windows) {
@@ -221,15 +246,19 @@ impl HostService {
         let remote_terminal = Some(terminal::allowed());
         // 总是使用虚拟显示器（Windows 才有虚拟显示器）；别的平台没有这一项，设置里不显示
         let always_virtual = cfg!(windows).then(virtual_display::always_virtual);
+        // 使用虚拟声卡（同上，只有 Windows 有）
+        let virtual_sound = cfg!(windows).then(|| crate::config::settings().virtual_sound);
         hub.send_if_modified(|s| {
             let changed = s.host.lock_on_end != lock_on_end
                 || s.host.prevent_sleep != prevent_sleep
                 || s.host.remote_terminal != remote_terminal
-                || s.host.always_virtual != always_virtual;
+                || s.host.always_virtual != always_virtual
+                || s.host.virtual_sound != virtual_sound;
             s.host.lock_on_end = lock_on_end;
             s.host.prevent_sleep = prevent_sleep;
             s.host.remote_terminal = remote_terminal;
             s.host.always_virtual = always_virtual;
+            s.host.virtual_sound = virtual_sound;
             changed
         });
         let gate = DesktopGate::load(hub.clone());
