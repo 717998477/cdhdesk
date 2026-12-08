@@ -3,6 +3,8 @@
 // 和对方无关，存在 WebView / 浏览器的 localStorage 里；其余只在控制台打开期间有效。
 import { useCallback, useSyncExternalStore } from "react";
 import type {
+  AccountDevice,
+  AccountView,
   AppInfo,
   ClientLockView,
   Codec,
@@ -110,6 +112,14 @@ interface State {
   lock: ClientLockView | null;
   /** 现在锁着（界面盖住，要密码） */
   locked: boolean;
+  /** 账号（桌面版）：地址、登录状态；见 src-tauri/src/account.rs */
+  account: AccountView | null;
+  /** 同账号的设备 */
+  accountDevices: AccountDevice[];
+  /** 账号列表正在刷新 */
+  accountBusy: boolean;
+  /** 账号上一次的错误（登录错、服务器连不上） */
+  accountProblem: string | null;
 }
 
 const MAX_RECENT = 8;
@@ -188,6 +198,10 @@ let state: State = {
   scrollStyle: loadScrollStyle(),
   lock: null,
   locked: false,
+  account: null,
+  accountDevices: [],
+  accountBusy: false,
+  accountProblem: null,
 };
 
 const listeners = new Set<() => void>();
@@ -275,6 +289,10 @@ export const store = {
     else set({ lock });
   },
   setLocked: (locked: boolean) => set({ locked }),
+  setAccount: (account: AccountView | null) => set({ account }),
+  setAccountDevices: (accountDevices: AccountDevice[]) => set({ accountDevices }),
+  setAccountBusy: (accountBusy: boolean) => set({ accountBusy }),
+  setAccountProblem: (accountProblem: string | null) => set({ accountProblem }),
   setUpdate: (update: UpdateStatus) => set({ update }),
   setDecoders: (decoders: Codec[]) => set({ decoders }),
   setView: (view: View) => {

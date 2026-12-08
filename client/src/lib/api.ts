@@ -676,6 +676,40 @@ export interface Backend {
   readonly host?: LocalHost;
   /** 客户端锁定（只有桌面版） */
   readonly lock?: ClientLockApi;
+  /** 账号（只有桌面版；网页版本来就是账号服务器，不需要） */
+  readonly account?: AccountApi;
+}
+
+/** 账号（见 src-tauri/src/account.rs，接口在网页控制台那边） */
+export interface AccountView {
+  url: string;
+  signedIn: boolean;
+  username: string | null;
+}
+
+/** 同账号的一台设备 */
+export interface AccountDevice {
+  id: string;
+  name: string;
+  kind: string;
+  /** 控制码，6 个字母数字（显示时三位三位分开） */
+  code: string;
+  /** 多少秒前还有心跳 */
+  seenAgo: number;
+  online: boolean;
+}
+
+export interface AccountApi {
+  state(): Promise<AccountView>;
+  /** 换账号服务器（换了就退出登录） */
+  setUrl(url: string): Promise<AccountView>;
+  /** 登录；`register` 为真时是注册 */
+  signIn(username: string, password: string, register: boolean): Promise<AccountView>;
+  signOut(): Promise<AccountView>;
+  devices(): Promise<AccountDevice[]>;
+  /** 报一次本机控制码，顺便拿回最新列表 */
+  heartbeat(name: string, kind: string, code: string): Promise<AccountDevice[]>;
+  forget(id: string): Promise<AccountDevice[]>;
 }
 
 /** 客户端锁定（见 src-tauri/src/clientlock.rs）：别人碰不了这台电脑上的 Airhand，要密码才能解锁 */

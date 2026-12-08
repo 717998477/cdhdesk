@@ -1,3 +1,4 @@
+import { AccountSettings } from "./AccountPanel";
 import { LockSettings } from "./ClientLockSettings";
 import { codeChars, codeToNumber } from "../lib/code";
 // 设置：齿轮按钮打开，占满窗口（不是弹出层），左边是各部分，右边是内容。Esc 或"返回"回到原来的页面。
@@ -463,6 +464,8 @@ function HostPage({ host }: { host: HostState }) {
 
       {/* 客户端锁定（仿 UU 的界面锁）：只有桌面版有 */}
       <LockSettings />
+      {/* 账号（同账号的设备互相看得见）：只有桌面版有 */}
+      <AccountSettings />
     </>
   );
 }

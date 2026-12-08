@@ -20,6 +20,7 @@ import {
   resetDraft,
   restoreDevice,
 } from "../lib/actions";
+import { AccountDevices } from "./AccountPanel";
 import { bestCodec } from "../lib/codec";
 import { deviceTitle, matchDevice, relativeTime } from "../lib/devices";
 import { getLang, useT, type MsgKey } from "../lib/i18n";
@@ -54,6 +55,8 @@ export function HomeView() {
           {showHost && <ThisDevice host={host} />}
           <ConnectCard />
         </div>
+        {/* 同账号的设备：登录了才显示（桌面版） */}
+        <AccountDevices />
         <MyDevices />
       </div>
     </div>

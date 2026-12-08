@@ -1,0 +1,319 @@
+//! 账号（桌面客户端）：登录同一个账号的电脑互相看得见，列表里点一下就直接连，不用抄控制码。
+//!
+//! 账号接口在网页控制台那边（`web/src/account.rs`）：注册、登录、同账号设备列表、心跳。这台电脑登录之后
+//! 每隔一分钟报一次自己的控制码（见前端的 `useHeartbeat`），别人（或者你在另一台电脑上）就能在列表里看到它。
+//!
+//! 登录不是必须的：不登录照样能输控制码连。令牌和用户名存在当前用户的应用数据目录（`account.json`）。
+
+use std::path::PathBuf;
+use std::sync::{LazyLock, Mutex};
+use std::time::Duration;
+
+use anyhow::{Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+
+/// 默认的账号服务器：网页控制台的地址（NAS 上的那个）
+const DEFAULT_URL: &str = "https://192.168.88.2:6688";
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct Saved {
+    pub url: String,
+    pub token: Option<String>,
+    pub username: Option<String>,
+    /// 这台电脑自己的设备 id（每次装上都不一样，换机器就是新的一台）
+    pub device: String,
+}
+
+impl Default for Saved {
+    fn default() -> Self {
+        Self {
+            url: DEFAULT_URL.to_string(),
+            token: None,
+            username: None,
+            device: String::new(),
+        }
+    }
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct View {
+    pub url: String,
+    pub signed_in: bool,
+    pub username: Option<String>,
+}
+
+/// 同账号的一台设备
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Device {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub code: String,
+    #[serde(alias = "seen_ago")]
+    pub seen_ago: i64,
+    pub online: bool,
+}
+
+static PATH: LazyLock<Mutex<Option<PathBuf>>> = LazyLock::new(|| Mutex::new(None));
+static STATE: LazyLock<Mutex<Saved>> = LazyLock::new(|| Mutex::new(Saved::default()));
+
+fn now() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0)
+}
+
+fn random_id() -> String {
+    use rand::Rng;
+    let mut bytes = [0u8; 16];
+    rand::rng().fill(&mut bytes);
+    let mut s = String::with_capacity(32);
+    for b in bytes {
+        s.push_str(&format!("{b:02x}"));
+    }
+    s
+}
+
+/// 应用数据目录里的 `account.json`
+pub fn attach(dir: PathBuf) {
+    let path = dir.join("account.json");
+    if let Some(parent) = path.parent() {
+        if let Err(e) = std::fs::create_dir_all(parent) {
+            tracing::warn!("can't create {}: {e}", parent.display());
+        }
+    }
+    if let Ok(text) = std::fs::read_to_string(&path) {
+        match serde_json::from_str::<Saved>(&text) {
+            Ok(mut s) => {
+                if s.url.trim().is_empty() {
+                    s.url = DEFAULT_URL.to_string();
+                }
+                if s.device.is_empty() {
+                    s.device = random_id();
+                }
+                *STATE.lock().unwrap() = s;
+            }
+            Err(e) => tracing::warn!("can't read {}: {e}", path.display()),
+        }
+    } else {
+        let mut s = STATE.lock().unwrap();
+        s.device = random_id();
+    }
+    *PATH.lock().unwrap() = Some(path);
+    save();
+}
+
+fn save() {
+    let path = PATH.lock().unwrap().clone();
+    let Some(path) = path else { return };
+    let state = STATE.lock().unwrap().clone();
+    if let Ok(text) = serde_json::to_string_pretty(&state) {
+        if let Err(e) = std::fs::write(&path, text) {
+            tracing::warn!("can't save {}: {e}", path.display());
+        }
+    }
+}
+
+pub fn view() -> View {
+    let s = STATE.lock().unwrap();
+    View {
+        url: s.url.clone(),
+        signed_in: s.token.is_some(),
+        username: s.username.clone(),
+    }
+}
+
+fn base() -> String {
+    let url = STATE.lock().unwrap().url.clone();
+    url.trim().trim_end_matches('/').to_string()
+}
+
+fn token() -> Option<String> {
+    STATE.lock().unwrap().token.clone()
+}
+
+/// 设备 id（心跳时用）
+pub fn device_id() -> String {
+    let mut s = STATE.lock().unwrap();
+    if s.device.is_empty() {
+        s.device = random_id();
+        drop(s);
+        save();
+    }
+    STATE.lock().unwrap().device.clone()
+}
+
+// ───────────────────────────── 网络 ─────────────────────────────
+
+/// 连账号服务器用的 HTTP 客户端。账号服务器往往是自签名证书（自家 NAS），所以不校验证书；
+/// 登录时传的是口令，走 HTTPS 至少不会被旁路看到明文。
+fn agent() -> ureq::Agent {
+    use ureq::tls::TlsConfig;
+    ureq::Agent::config_builder()
+        .user_agent(format!("Airhand/{} ({})", crate::config::VERSION, std::env::consts::OS))
+        .timeout_connect(Some(Duration::from_secs(15)))
+        .timeout_recv_response(Some(Duration::from_secs(20)))
+        .http_status_as_error(false)
+        .tls_config(TlsConfig::builder().disable_verification(true).build())
+        .build()
+        .new_agent()
+}
+
+#[derive(Deserialize)]
+struct SignedIn {
+    token: String,
+    username: String,
+}
+
+#[derive(Deserialize)]
+struct DevicesReply {
+    devices: Vec<Device>,
+}
+
+#[derive(Deserialize)]
+struct ErrorBody {
+    error: String,
+}
+
+/// 服务器回的错误（4xx/5xx）里带的中文说明
+fn problem_of(res: ureq::Response) -> String {
+    let text = res.body_mut().read_to_string().unwrap_or_default();
+    match serde_json::from_str::<ErrorBody>(&text) {
+        Ok(b) => b.error,
+        Err(_) => format!("账号服务器返回 {}", res.status()),
+    }
+}
+
+// ───────────────────────────── 对外 ─────────────────────────────
+
+pub fn set_url(url: &str) -> View {
+    let url = url.trim().to_string();
+    let url = if url.is_empty() { DEFAULT_URL.to_string() } else { url };
+    {
+        let mut s = STATE.lock().unwrap();
+        s.url = url;
+        // 换了服务器，原来的令牌用不上了
+        s.token = None;
+        s.username = None;
+    }
+    save();
+    view()
+}
+
+/// 登录（`register` 为假）或注册（`register` 为真）
+pub fn sign_in_or_up(username: &str, password: &str, register: bool) -> Result<View> {
+    let name = username.trim();
+    ensure!(!name.is_empty(), "用户名不能为空");
+    ensure!(!password.is_empty(), "密码不能为空");
+    let url = base();
+    let agent = agent();
+    let path = if register { "register" } else { "login" };
+    let payload = serde_json::json!({ "username": name, "password": password });
+    let res = agent
+        .post(&format!("{url}/api/{path}"))
+        .header("content-type", "application/json")
+        .send_json(&payload)?;
+    if !res.status().is_success() {
+        bail!("{}", problem_of(res));
+    }
+    let signed = res
+        .body_mut()
+        .read_json::<SignedIn>()
+        .map_err(|e| anyhow::anyhow!("账号服务器回的格式不对：{e}"))?;
+    {
+        let mut s = STATE.lock().unwrap();
+        s.token = Some(signed.token);
+        s.username = Some(signed.username);
+    }
+    save();
+    Ok(view())
+}
+
+pub fn sign_out() -> View {
+    {
+        let mut s = STATE.lock().unwrap();
+        s.token = None;
+        s.username = None;
+    }
+    save();
+    view()
+}
+
+fn authed(method: &str, path: &str, body: Option<serde_json::Value>) -> Result<ureq::Response> {
+    let url = base();
+    let tok = token().ok_or_else(|| anyhow::anyhow!("还没登录"))?;
+    let agent = agent();
+    let full = format!("{url}{path}");
+    let req = if method == "GET" {
+        agent.get(&full)
+    } else {
+        agent.post(&full)
+    };
+    let req = req.header("authorization", &format!("Bearer {tok}"));
+    let res = match body {
+        Some(body) => req
+            .header("content-type", "application/json")
+            .send_json(&body),
+        None => req.call(),
+    };
+    let res = res?;
+    if res.status() == 401 {
+        // 令牌过期了（服务重启也会这样）：回到没登录
+        {
+            let mut s = STATE.lock().unwrap();
+            s.token = None;
+            s.username = None;
+        }
+        save();
+        bail!("登录过期了，重新登录一下");
+    }
+    if !res.status().is_success() {
+        bail!("{}", problem_of(res));
+    }
+    Ok(res)
+}
+
+fn devices() -> Result<Vec<Device>> {
+    let res = authed("GET", "/api/devices", None)?;
+    Ok(res
+        .body_mut()
+        .read_json::<DevicesReply>()
+        .map_err(|e| anyhow::anyhow!("账号服务器回的格式不对：{e}"))?
+        .devices)
+}
+
+/// 报一下本机现在的控制码（列表靠它更新；一分钟一次）
+pub fn heartbeat(name: &str, kind: &str, code: &str) -> Result<Vec<Device>> {
+    let id = device_id();
+    let body = serde_json::json!({ "id": id, "name": name, "kind": kind, "code": code });
+    let res = authed("POST", "/api/heartbeat", Some(body))?;
+    Ok(res
+        .body_mut()
+        .read_json::<DevicesReply>()
+        .map_err(|e| anyhow::anyhow!("账号服务器回的格式不对：{e}"))?
+        .devices)
+}
+
+/// 从列表里删掉一台（那台电脑下次心跳还会回来，除非它也退出账号）
+pub fn forget(id: &str) -> Result<Vec<Device>> {
+    let res = authed("POST", "/api/devices/forget", Some(serde_json::json!({ "id": id })))?;
+    Ok(res
+        .body_mut()
+        .read_json::<DevicesReply>()
+        .map_err(|e| anyhow::anyhow!("账号服务器回的格式不对：{e}"))?
+        .devices)
+}
+
+/// 现在登录着的话顺手拿一次列表（没登录就是空的）
+pub fn list() -> Vec<Device> {
+    devices().unwrap_or_default()
+}
+
+/// 列表；没登录就报"要先登录"（界面据此提示去登录）
+pub fn list_result() -> Result<Vec<Device>> {
+    devices()
+}

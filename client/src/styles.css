@@ -3178,3 +3178,75 @@ label.row-title {
   vertical-align: -2px;
   color: var(--text-2);
 }
+
+/* ───────── 账号（同账号的设备） ───────── */
+.account-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
+}
+.account-form input {
+  flex: 1 1 160px;
+  min-width: 140px;
+  padding: 8px 11px;
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+  color: var(--text);
+  background: var(--sunken);
+  font-size: 13px;
+  outline: none;
+}
+.account-form input:focus {
+  border-color: var(--accent);
+}
+.account-form .primary {
+  height: 34px;
+}
+.account-foot {
+  margin-top: 8px;
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.account-server {
+  margin-left: 6px;
+  font-size: 11px;
+  color: var(--text-2);
+  opacity: 0.8;
+}
+.account-problem {
+  margin-top: 8px;
+  color: var(--bad);
+  font-size: 12px;
+}
+.account-item .dot.offline {
+  background: var(--text-2);
+  opacity: 0.5;
+}
+.account-item.disabled {
+  cursor: default;
+  opacity: 0.75;
+}
+.row-input {
+  width: 260px;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+  color: var(--text);
+  background: var(--sunken);
+  font-size: 12px;
+  outline: none;
+}
+.row-input:focus {
+  border-color: var(--accent);
+}
+.row-hint {
+  color: var(--text-2);
+  font-size: 12px;
+}

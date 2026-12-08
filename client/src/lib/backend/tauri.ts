@@ -7,6 +7,9 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type {
+  AccountApi,
+  AccountDevice,
+  AccountView,
   Backend,
   ClientLockApi,
   ClientLockView,
@@ -91,6 +94,17 @@ const lock: ClientLockApi = {
   clear: () => invoke<ClientLockView>("client_lock_clear"),
 };
 
+const account: AccountApi = {
+  state: () => invoke<AccountView>("account_state"),
+  setUrl: (url) => invoke<AccountView>("account_set_url", { url }),
+  signIn: (username, password, register) =>
+    invoke<AccountView>("account_sign_in", { username, password, register }),
+  signOut: () => invoke<AccountView>("account_sign_out"),
+  devices: () => invoke<AccountDevice[]>("account_devices"),
+  heartbeat: (name, kind, code) => invoke<AccountDevice[]>("account_heartbeat", { name, kind, code }),
+  forget: (id) => invoke<AccountDevice[]>("account_forget", { id }),
+};
+
 class DesktopConsole extends ConsoleLink implements Backend {
   readonly kind = "desktop" as const;
   readonly frame = windowFrame();
@@ -99,6 +113,7 @@ class DesktopConsole extends ConsoleLink implements Backend {
   readonly serverSettings = serverSettings;
   readonly host = host;
   readonly lock = lock;
+  readonly account = account;
 
   constructor() {
     super(() => invoke<string>("console_url"));

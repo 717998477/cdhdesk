@@ -21,6 +21,7 @@
 mod i18n;
 #[cfg(target_os = "macos")]
 mod awdl;
+mod account;
 mod clientlock;
 mod clipboard;
 mod clipfiles;
@@ -770,6 +771,49 @@ fn app_info() -> AppInfo {
     }
 }
 
+/// 账号：现在的状态（地址、登录没登录、用户名）
+#[tauri::command]
+fn account_state() -> account::View {
+    account::view()
+}
+
+/// 账号：换服务器地址（换了就退出登录）
+#[tauri::command]
+fn account_set_url(url: String) -> account::View {
+    account::set_url(&url)
+}
+
+/// 账号：登录（`register` 为真时是注册）
+#[tauri::command]
+fn account_sign_in(username: String, password: String, register: bool) -> Result<account::View, Problem> {
+    account::sign_in_or_up(&username, &password, register)
+        .map_err(|e| Problem::failed(format!("{e:#}")))
+}
+
+/// 账号：退出登录
+#[tauri::command]
+fn account_sign_out() -> account::View {
+    account::sign_out()
+}
+
+/// 账号：同账号的设备
+#[tauri::command]
+fn account_devices() -> Result<Vec<account::Device>, Problem> {
+    account::list_result().map_err(|e| Problem::failed(format!("{e:#}")))
+}
+
+/// 账号：报一次本机的控制码（列表靠它更新）
+#[tauri::command]
+fn account_heartbeat(name: String, kind: String, code: String) -> Result<Vec<account::Device>, Problem> {
+    account::heartbeat(&name, &kind, &code).map_err(|e| Problem::failed(format!("{e:#}")))
+}
+
+/// 账号：从列表里删掉一台
+#[tauri::command]
+fn account_forget(id: String) -> Result<Vec<account::Device>, Problem> {
+    account::forget(&id).map_err(|e| Problem::failed(format!("{e:#}")))
+}
+
 /// 客户端锁定现在的设置
 #[tauri::command]
 fn client_lock() -> clientlock::View {
@@ -1180,6 +1224,13 @@ pub fn run() {
             client_lock_password,
             client_lock_verify,
             client_lock_clear,
+            account_state,
+            account_set_url,
+            account_sign_in,
+            account_sign_out,
+            account_devices,
+            account_heartbeat,
+            account_forget,
             devices_load,
             devices_save,
             server_config,
@@ -1193,9 +1244,12 @@ pub fn run() {
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
-            // 客户端锁定的设置（见 src-tauri/src/clientlock.rs）
+            // 客户端锁定和账号的设置（见 src-tauri/src/clientlock.rs、account.rs）
             match app.path().app_data_dir() {
-                Ok(dir) => clientlock::attach(dir),
+                Ok(dir) => {
+                    clientlock::attach(dir.clone());
+                    account::attach(dir);
+                }
                 Err(e) => warn!("can't find the app data directory: {e}"),
             }
             // macOS：第一次从"应用程序"文件夹运行（在 login_item_startup 记下 autostart 之前看）
