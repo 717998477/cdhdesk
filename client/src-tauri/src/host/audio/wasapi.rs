@@ -27,7 +27,8 @@ const SPEAKER_FRONT_RIGHT: u32 = 0x2;
 pub fn has_output() -> bool {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let enumerator: Result<IMMDeviceEnumerator> =
+        // 这里的 Result 是 anyhow 的，CoCreateInstance 返回的是 windows 的
+        let enumerator: std::result::Result<IMMDeviceEnumerator, windows::core::Error> =
             CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL);
         let Ok(enumerator) = enumerator else {
             return false;
