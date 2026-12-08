@@ -3042,3 +3042,139 @@ label.row-title {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* ───────── 客户端锁定 ───────── */
+.client-lock {
+  position: fixed;
+  inset: 0;
+  z-index: 4000;
+  display: grid;
+  place-items: center;
+  background: var(--backdrop);
+  backdrop-filter: blur(10px);
+}
+.client-lock-card {
+  width: min(360px, calc(100% - 48px));
+  padding: 26px 24px 22px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-xl);
+  background: var(--surface);
+  box-shadow: var(--shadow-lg);
+  text-align: center;
+}
+.client-lock-icon {
+  width: 52px;
+  height: 52px;
+  margin-bottom: 4px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  color: var(--text);
+  background: var(--sunken);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+.client-lock-card h2 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+}
+.client-lock-card p {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.client-lock-card form {
+  width: 100%;
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.client-lock-card input {
+  width: 100%;
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  color: var(--text);
+  background: var(--sunken);
+  font-size: 14px;
+  outline: none;
+}
+.client-lock-card input:focus {
+  border-color: var(--accent);
+}
+.client-lock-card input.invalid {
+  border-color: var(--bad);
+}
+.client-lock-error {
+  margin-top: -4px;
+  color: var(--bad);
+  font-size: 12px;
+  text-align: left;
+}
+
+/* 设置里的"安全密码"对话框 */
+.lock-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 3000;
+  display: grid;
+  place-items: center;
+  background: var(--backdrop);
+}
+.lock-dialog {
+  width: min(360px, calc(100% - 48px));
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-xl);
+  background: var(--surface);
+  box-shadow: var(--shadow-lg);
+}
+.lock-dialog h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+.lock-dialog label {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  color: var(--text-2);
+  font-size: 12px;
+}
+.lock-dialog input {
+  padding: 8px 11px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  color: var(--text);
+  background: var(--sunken);
+  font-size: 14px;
+  outline: none;
+}
+.lock-dialog input:focus {
+  border-color: var(--accent);
+}
+.lock-dialog-error {
+  color: var(--bad);
+  font-size: 12px;
+}
+.lock-dialog-actions {
+  margin-top: 4px;
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.row-title-icon {
+  margin-right: 6px;
+  display: inline-flex;
+  vertical-align: -2px;
+  color: var(--text-2);
+}

@@ -8,6 +8,7 @@
 // 空白处靠 Tauri 的 data-tauri-drag-region="deep" 拖动窗口：按钮、标签（role="tab"）不会触发拖动。
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { api } from "../lib/api";
+import { lockOnMinimize } from "./ClientLock";
 import { closeTab, fmtCode } from "../lib/actions";
 import { useT } from "../lib/i18n";
 import { sessionStateText } from "../lib/messages";
@@ -318,7 +319,11 @@ function WindowButtons() {
   }, [frame]);
   return (
     <div className="win-buttons">
-      <button className="win-btn" title={t("window.minimize")} onMouseDown={keepFocus} onClick={() => void frame.minimize()}>
+      <button className="win-btn" title={t("window.minimize")} onMouseDown={keepFocus} onClick={() => {
+          // 设置里要求"最小化时锁定"的话，缩下去就锁上（见 ClientLock.tsx）
+          lockOnMinimize();
+          void frame.minimize();
+        }}>
         <IconWinMinimize />
       </button>
       <button

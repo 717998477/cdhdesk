@@ -2,7 +2,17 @@
 // "我的设备"保存在 config.toml 里（见 actions.ts 的 saveDevices）；画面增强、本地光标、滚屏方式是这台电脑自己显示的偏好，
 // 和对方无关，存在 WebView / 浏览器的 localStorage 里；其余只在控制台打开期间有效。
 import { useCallback, useSyncExternalStore } from "react";
-import type { AppInfo, Codec, HostState, Problem, QualitySettings, SavedDevice, ServerState, UpdateStatus } from "./api";
+import type {
+  AppInfo,
+  ClientLockView,
+  Codec,
+  HostState,
+  Problem,
+  QualitySettings,
+  SavedDevice,
+  ServerState,
+  UpdateStatus,
+} from "./api";
 import { fmtCode } from "./devices";
 import { ENHANCE_LEVELS, type EnhanceLevel } from "./enhance";
 import { SCROLL_STYLES, type ScrollStyle } from "./scroll-style";
@@ -96,6 +106,10 @@ interface State {
   localCursor: boolean;
   /** 原始大小显示、画面比窗口大时画面怎么跟着指针移动（所有会话通用，见 scroll-style.ts） */
   scrollStyle: ScrollStyle;
+  /** 客户端锁定的设置（桌面版；见 src-tauri/src/clientlock.rs） */
+  lock: ClientLockView | null;
+  /** 现在锁着（界面盖住，要密码） */
+  locked: boolean;
 }
 
 const MAX_RECENT = 8;
@@ -172,6 +186,8 @@ let state: State = {
   enhance: loadEnhance(),
   localCursor: loadLocalCursor(),
   scrollStyle: loadScrollStyle(),
+  lock: null,
+  locked: false,
 };
 
 const listeners = new Set<() => void>();
@@ -253,6 +269,12 @@ export const store = {
   },
   setApp: (app: AppInfo) => set({ app }),
   setHost: (host: HostState) => set({ host }),
+  setLock: (lock: ClientLockView | null) => {
+    // 关掉锁定、清掉密码时界面也解开
+    if (lock === null || !lock.enabled || !lock.hasPassword) set({ lock, locked: false });
+    else set({ lock });
+  },
+  setLocked: (locked: boolean) => set({ locked }),
   setUpdate: (update: UpdateStatus) => set({ update }),
   setDecoders: (decoders: Codec[]) => set({ decoders }),
   setView: (view: View) => {

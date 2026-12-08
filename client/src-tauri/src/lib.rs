@@ -21,6 +21,7 @@
 mod i18n;
 #[cfg(target_os = "macos")]
 mod awdl;
+mod clientlock;
 mod clipboard;
 mod clipfiles;
 mod config;
@@ -769,6 +770,46 @@ fn app_info() -> AppInfo {
     }
 }
 
+/// 客户端锁定现在的设置
+#[tauri::command]
+fn client_lock() -> clientlock::View {
+    clientlock::view()
+}
+
+/// 改客户端锁定的几项（见 src-tauri/src/clientlock.rs）
+#[tauri::command]
+fn client_lock_set(changes: clientlock::Changes) -> Result<clientlock::View, Problem> {
+    clientlock::set(
+        changes.enabled,
+        changes.during_remote,
+        changes.at_startup,
+        changes.on_minimize,
+    )
+    .map_err(|e| Problem::failed(format!("{e:#}"))
+}
+
+/// 设置 / 修改锁定密码（旧密码不对时不改）
+#[tauri::command]
+fn client_lock_password(
+    old_password: Option<String>,
+    new_password: String,
+) -> Result<clientlock::View, Problem> {
+    clientlock::set_password(old_password.as_deref(), &new_password)
+        .map_err(|e| Problem::failed(format!("{e:#}"))
+}
+
+/// 解锁时核对密码
+#[tauri::command]
+fn client_lock_verify(password: String) -> bool {
+    clientlock::verify(&password)
+}
+
+/// 清掉锁定密码（锁定随之关掉）
+#[tauri::command]
+fn client_lock_clear() -> clientlock::View {
+    clientlock::clear_password()
+}
+
 /// 我的设备（配置文件里本账户的）
 #[tauri::command]
 async fn devices_load() -> Vec<devices::Device> {
@@ -1132,6 +1173,11 @@ pub fn run() {
             popout_fullscreen,
             popout_focus,
             popout_close,
+            client_lock,
+            client_lock_set,
+            client_lock_password,
+            client_lock_verify,
+            client_lock_clear,
             devices_load,
             devices_save,
             server_config,
@@ -1145,6 +1191,11 @@ pub fn run() {
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
+            // 客户端锁定的设置（见 src-tauri/src/clientlock.rs）
+            match app.path().app_data_dir() {
+                Ok(dir) => clientlock::attach(dir),
+                Err(e) => warn!("can't find the app data directory: {e}"),
+            }
             // macOS：第一次从"应用程序"文件夹运行（在 login_item_startup 记下 autostart 之前看）
             #[cfg(target_os = "macos")]
             let first_run = config::autostart_default_pending();

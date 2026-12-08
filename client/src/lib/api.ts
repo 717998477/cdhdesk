@@ -674,6 +674,28 @@ export interface Backend {
   readonly serverSettings?: ServerSettings;
   /** 本机的被控端（只有桌面版；网页版的控制端不能被控制） */
   readonly host?: LocalHost;
+  /** 客户端锁定（只有桌面版） */
+  readonly lock?: ClientLockApi;
+}
+
+/** 客户端锁定（见 src-tauri/src/clientlock.rs）：别人碰不了这台电脑上的 Airhand，要密码才能解锁 */
+export interface ClientLockView {
+  enabled: boolean;
+  hasPassword: boolean;
+  duringRemote: boolean;
+  atStartup: boolean;
+  onMinimize: boolean;
+}
+
+export interface ClientLockApi {
+  state(): Promise<ClientLockView>;
+  set(changes: Partial<Omit<ClientLockView, "hasPassword">>): Promise<ClientLockView>;
+  /** 设置或修改密码（已有密码时要给旧的） */
+  password(oldPassword: string | null, newPassword: string): Promise<ClientLockView>;
+  /** 解锁：密码对不对 */
+  verify(password: string): Promise<boolean>;
+  /** 清掉密码（锁定随之关掉） */
+  clear(): Promise<ClientLockView>;
 }
 
 /** 无边框窗口的操作。拖动和双击最大化由 Tauri 按 data-tauri-drag-region 处理 */

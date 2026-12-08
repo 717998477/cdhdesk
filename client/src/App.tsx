@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useRef } from "react";
+import { ClientLockOverlay, useClientLock } from "./components/ClientLock";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { GridView } from "./components/GridView";
 import { HomeView } from "./components/HomeView";
@@ -55,6 +56,8 @@ function shortcut(e: KeyboardEvent): boolean {
 
 function Main() {
   const view = useStore((s) => s.view);
+  // 客户端锁定：启动时、远程协助期间自动锁（桌面版）
+  useClientLock();
   const sessions = useStore((s) => s.sessions);
   const immersive = useStore((s) => s.immersive);
 
@@ -149,6 +152,8 @@ function Main() {
       <ConfirmDialog />
       {/* 放在单独窗口里的显示器：界面渲染到那些窗口里（portal） */}
       <Popouts />
+      {/* 客户端锁定：盖住上面的一切，要密码才能继续（见 ClientLock.tsx） */}
+      <ClientLockOverlay />
     </div>
   );
 }
