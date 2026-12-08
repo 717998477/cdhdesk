@@ -23,7 +23,8 @@ const HEARTBEAT_MS = 60_000;
 export function useAccountHeartbeat() {
   const signedIn = useStore((s) => s.account?.signedIn ?? false);
   const code = useStore((s) => s.host?.code ?? null);
-  const name = useStore((s) => s.host?.name ?? "");
+  // 设备名：桌面版就是计算机名（见 AppInfo.hostname）
+  const name = useStore((s) => s.app?.hostname ?? "");
 
   useEffect(() => {
     const link = api.account;
