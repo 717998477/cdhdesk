@@ -23,8 +23,7 @@ use windows::Win32::Security::{
     TOKEN_DUPLICATE, TOKEN_QUERY, TokenPrimary, TokenSessionId,
 };
 use windows::Win32::System::RemoteDesktop::{
-    WTS_CONNECTSTATE_CLASS, WTS_CURRENT_SERVER_HANDLE, WTS_CONNECTSTATE_CLASS_WTSActive,
-    WTS_CONNECTSTATE_CLASS_WTSDisconnected,
+    WTS_CONNECTSTATE_CLASS, WTS_CURRENT_SERVER_HANDLE,
     WTSEnumerateSessionsW, WTSFreeMemory, WTSGetActiveConsoleSessionId, WTS_SESSION_INFOW,
 };
 use windows::Win32::System::Services::{
@@ -217,7 +216,7 @@ fn sessions() -> Vec<(u32, WTS_CONNECTSTATE_CLASS)> {
     unsafe {
         let mut info: *mut WTS_SESSION_INFOW = std::ptr::null_mut();
         let mut count = 0u32;
-        if WTSEnumerateSessionsW(WTS_CURRENT_SERVER_HANDLE, 0, 1, &mut info, &mut count).is_err() {
+        if WTSEnumerateSessionsW(Some(WTS_CURRENT_SERVER_HANDLE), 0, 1, &mut info, &mut count).is_err() {
             return out;
         }
         if !info.is_null() {
@@ -236,10 +235,8 @@ fn sessions() -> Vec<(u32, WTS_CONNECTSTATE_CLASS)> {
 fn host_session() -> u32 {
     let console = unsafe { WTSGetActiveConsoleSessionId() };
     let list = sessions();
-    let active = |id: u32| {
-        list.iter()
-            .any(|&(s, st)| s == id && st == WTS_CONNECTSTATE_CLASS_WTSActive)
-    };
+    // WTSActive = 0、WTSDisconnected = 4（见 WTS_CONNECTSTATE_CLASS）
+    let active = |id: u32| list.iter().any(|&(s, st)| s == id && st.0 == 0);
     if console != NO_SESSION && console != 0 && active(console) {
         return console;
     }
@@ -250,7 +247,7 @@ fn host_session() -> u32 {
         if id == 0 || id == NO_SESSION {
             continue;
         }
-        if st == WTS_CONNECTSTATE_CLASS_WTSActive {
+        if st.0 == 0 {
             best = id;
         }
     }
@@ -262,7 +259,7 @@ fn host_session() -> u32 {
         if id == 0 || id == NO_SESSION {
             continue;
         }
-        if st == WTS_CONNECTSTATE_CLASS_WTSDisconnected {
+        if st.0 == 4 {
             disconnected = id;
         }
     }
