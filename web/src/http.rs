@@ -30,12 +30,15 @@ use tower::ServiceExt;
 use tower_http::services::ServeDir;
 use tracing::{debug, warn};
 
+use crate::account;
 use crate::auth::{self, Auth};
 use crate::console;
 
 pub struct App {
     pub link: Arc<LinkConfig>,
     pub auth: Option<Auth>,
+    /// 账号与"我的设备"（见 [`crate::account`]）
+    pub accounts: Arc<account::Accounts>,
     /// 网页控制台的身份（端到端加密，见 [`crate::identity`]）：所有标签页共用，配对过的电脑靠它认出这个控制台
     pub identity: airhand_link::secure::Identity,
 }
@@ -53,10 +56,13 @@ const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsa
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub fn router(app: Arc<App>, root: &Path) -> Router {
-    Router::new()
+    // 账号接口不经过网页的访问密码（见 `crate::account`）：它自己用 Bearer 令牌
+    let api: Router<Arc<App>> = account::router();
+    let console: Router<Arc<App>> = Router::new()
         .route("/ws", get(console::upgrade))
         .fallback_service(ServeDir::new(root))
-        .layer(middleware::from_fn_with_state(app.clone(), auth::check))
+        .layer(middleware::from_fn_with_state(app.clone(), auth::check));
+    api.merge(console)
         .layer(middleware::from_fn(headers))
         .with_state(app)
 }

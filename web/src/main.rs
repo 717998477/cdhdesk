@@ -18,10 +18,13 @@
 //! * `AIRHAND_WEB_CERT` / `AIRHAND_WEB_KEY`
 //!   HTTPS 证书和私钥（PEM）。文件不存在时生成一张自签名证书写到这里；不设置则每次启动临时生成
 //! * `AIRHAND_WEB_CERT_NAMES`  自动生成证书时写入的域名 / IP，逗号分隔，默认 `localhost`
+//! * `AIRHAND_WEB_ACCOUNTS`     账号和"我的设备"存在这个文件里（JSON），默认放在 `AIRHAND_WEB_CERT` 所在的目录
+//!   （`accounts.json`）；不设置时为 `AIRHAND_WEB_DATA/accounts.json`，都没有时只在内存里（重启就没了）
 //! * `AIRHAND_WEB_ROOT`        控制台网页所在的目录（`client/` 里 `npm run build` 的输出），默认 `../client/dist`
 //!   （在 `web/` 里 `cargo run` 时正好是它；Docker 镜像里另有设置）
 //! * `RUST_LOG`                日志级别，默认 `info`
 
+mod account;
 mod auth;
 mod console;
 mod http;
@@ -113,9 +116,15 @@ async fn main() -> Result<()> {
         env("AIRHAND_WEB_CERT")
             .and_then(|c| Some(Path::new(&c).parent()?.join("controller-key.txt")))
     });
+    let data = env("AIRHAND_WEB_DATA").map(PathBuf::from);
+    let accounts = account::Accounts::load(account::store_path(
+        env("AIRHAND_WEB_CERT").as_deref().map(Path::new),
+        data.as_deref(),
+    ));
     let app = Arc::new(http::App {
         link: Arc::new(link),
         auth: password.map(auth::Auth::new),
+        accounts,
         identity: identity::load(identity_file.as_deref()),
     });
     let router = http::router(app.clone(), &root);

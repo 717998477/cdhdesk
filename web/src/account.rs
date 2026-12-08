@@ -1,0 +1,440 @@
+//! 账号与"我的设备"：同一个账号下登录过的电脑互相看得见（就是 UU 远程那种设备列表）。
+//!
+//! 存在一个 JSON 文件里（`AIRHAND_WEB_ACCOUNTS`，默认 `data/accounts.json`）：
+//! * 用户：用户名（不分大小写）、盐、口令的哈希（`sha256` 迭代 [`PASSWORD_ROUNDS`] 次）；不存明文；
+//! * 设备：属于哪个用户、设备名、类型（`pc` / `phone` / `web`）、控制码、最后一次心跳的时刻。
+//!   电脑登录后每隔一会儿报一次自己的控制码（`/api/heartbeat`），列表就是这样攒出来的；
+//! * 会话令牌：只在内存里（服务重启后要重新登录一次）。
+//!
+//! 接口都用 JSON，Bearer 令牌（`Authorization: Bearer ...`）。没有账号的人照样能输控制码直连：
+//! 账号只影响"看不看得见同账号的设备"。
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use tracing::{info, warn};
+
+use crate::http::App;
+
+/// 口令哈希迭代次数（个人自用够用，拖慢暴力破解）
+const PASSWORD_ROUNDS: u32 = 2000;
+/// 用户名长度（字符）
+const NAME_MAX: usize = 24;
+/// 口令长度（字符）
+const PASSWORD_MIN: usize = 6;
+const PASSWORD_MAX: usize = 64;
+/// 每个账号最多记多少台设备
+const DEVICES_MAX: usize = 64;
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct Store {
+    #[serde(default)]
+    pub users: Vec<User>,
+    #[serde(default)]
+    pub devices: Vec<DeviceRecord>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct User {
+    pub id: String,
+    /// 显示用的用户名（注册时输入的）
+    pub name: String,
+    /// 小写后的用户名，查重用
+    pub key: String,
+    pub salt: String,
+    pub hash: String,
+    pub created: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeviceRecord {
+    pub id: String,
+    /// 属于哪个用户（`User::id`）
+    pub user: String,
+    pub name: String,
+    /// `pc` / `phone` / `web`
+    pub kind: String,
+    /// 控制码（6 位字母数字）
+    pub code: String,
+    /// 最后一次心跳的时刻（Unix 秒）
+    pub seen: u64,
+}
+
+/// 账号库 + 会话令牌
+pub struct Accounts {
+    path: Option<PathBuf>,
+    inner: Mutex<Inner>,
+}
+
+#[derive(Default)]
+struct Inner {
+    store: Store,
+    /// 令牌 → (用户 id, 过期时刻)
+    sessions: HashMap<String, (String, u64)>,
+}
+
+impl Accounts {
+    /// `path`：存到哪里（`None`：只在内存里，重启就没了）
+    pub fn load(path: Option<PathBuf>) -> Arc<Self> {
+        let store = match &path {
+            Some(p) => match std::fs::read_to_string(p) {
+                Ok(text) => serde_json::from_str(&text).unwrap_or_else(|e| {
+                    warn!("can't read {}: {e}; starting with no accounts", p.display());
+                    Store::default()
+                }),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Store::default(),
+                Err(e) => {
+                    warn!("can't read {}: {e}; starting with no accounts", p.display());
+                    Store::default()
+                }
+            },
+            None => Store::default(),
+        };
+        info!(
+            users = store.users.len(),
+            devices = store.devices.len(),
+            "accounts loaded"
+        );
+        Arc::new(Self {
+            path,
+            inner: Mutex::new(Inner {
+                store,
+                sessions: HashMap::new(),
+            }),
+        })
+    }
+
+    fn save(&self, inner: &Inner) {
+        let Some(path) = &self.path else {
+            return;
+        };
+        if let Some(dir) = path.parent()
+            && let Err(e) = std::fs::create_dir_all(dir)
+        {
+            warn!("can't create {}: {e}", dir.display());
+            return;
+        }
+        match serde_json::to_string_pretty(&inner.store) {
+            Ok(text) => {
+                let tmp = path.with_extension("json.tmp");
+                if let Err(e) = std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, path))
+                {
+                    warn!("can't save {}: {e}", path.display());
+                }
+            }
+            Err(e) => warn!("can't serialize the accounts: {e}"),
+        }
+    }
+
+    /// 令牌对应的用户（没登录、过期了返回 `None`）
+    fn user_of(&self, token: &str) -> Option<String> {
+        let now = now();
+        let mut inner = self.inner.lock().unwrap();
+        match inner.sessions.get(token) {
+            Some((user, until)) if *until > now => Some(user.clone()),
+            Some(_) => {
+                inner.sessions.remove(token);
+                None
+            }
+            None => None,
+        }
+    }
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        s.push_str(&format!("{b:02x}"));
+    }
+    s
+}
+
+/// 随机 id：进程随机的哈希种子 + 时间 + 计数器，再 sha256
+fn random_id() -> String {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let mut h = RandomState::new().build_hasher();
+    h.write_u64(now());
+    h.write_u64(COUNTER.fetch_add(1, Ordering::Relaxed));
+    let seed = h.finish();
+    hex(&Sha256::digest(seed.to_le_bytes()))
+}
+
+fn hash_password(salt: &str, password: &str) -> String {
+    let mut h = Sha256::digest(format!("airhand\0{salt}\0{password}").as_bytes()).to_vec();
+    for _ in 1..PASSWORD_ROUNDS {
+        h = Sha256::digest(&h).to_vec();
+    }
+    hex(&h)
+}
+
+fn same(a: &str, b: &str) -> bool {
+    // 长度不同也照样比较，时间上不泄露
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    let mut diff = a.len() ^ b.len();
+    for i in 0..a.len().max(b.len()) {
+        diff |= (*a.get(i).unwrap_or(&0) ^ *b.get(i).unwrap_or(&0)) as usize;
+    }
+    diff == 0
+}
+
+fn bearer(headers: &HeaderMap) -> Option<String> {
+    let value = headers.get(axum::http::header::AUTHORIZATION)?.to_str().ok()?;
+    let (scheme, token) = value.trim().split_once(' ')?;
+    scheme.eq_ignore_ascii_case("bearer").then(|| token.trim().to_string())
+}
+
+// ───────────────────────────── 请求 / 响应 ─────────────────────────────
+
+#[derive(Deserialize)]
+struct Credentials {
+    username: String,
+    password: String,
+}
+
+#[derive(Serialize)]
+struct SignedIn {
+    token: String,
+    username: String,
+}
+
+#[derive(Serialize)]
+struct DeviceView {
+    id: String,
+    name: String,
+    kind: String,
+    code: String,
+    /// 多久没心跳了（秒）；负数表示刚报过
+    seen_ago: i64,
+    online: bool,
+}
+
+#[derive(Serialize)]
+struct DevicesReply {
+    devices: Vec<DeviceView>,
+}
+
+#[derive(Deserialize)]
+struct Heartbeat {
+    /// 设备自己的 id（每台电脑固定一个，存本地）
+    id: String,
+    name: String,
+    kind: String,
+    code: String,
+}
+
+#[derive(Deserialize)]
+struct DeviceId {
+    id: String,
+}
+
+#[derive(Serialize)]
+struct ErrorBody {
+    error: String,
+}
+
+fn fail(code: StatusCode, msg: impl Into<String>) -> Response {
+    (code, Json(ErrorBody { error: msg.into() })).into_response()
+}
+
+/// 心跳超过这么久没来就当不在线（电脑每 60 秒报一次）
+const ONLINE_WITHIN: i64 = 150;
+
+fn devices_of(inner: &Inner, user: &str) -> Vec<DeviceView> {
+    let now = now();
+    let mut list: Vec<DeviceView> = inner
+        .store
+        .devices
+        .iter()
+        .filter(|d| d.user == user)
+        .map(|d| {
+            let ago = now as i64 - d.seen as i64;
+            DeviceView {
+                id: d.id.clone(),
+                name: d.name.clone(),
+                kind: d.kind.clone(),
+                code: d.code.clone(),
+                seen_ago: ago,
+                online: ago < ONLINE_WITHIN,
+            }
+        })
+        .collect();
+    // 在线的排前面，然后近的在前
+    list.sort_by_key(|d| (!d.online, d.seen_ago));
+    list
+}
+
+// ───────────────────────────── 接口 ─────────────────────────────
+
+/// 注册（用户名 + 口令），成功就直接登录
+async fn register(
+    State(app): State<Arc<App>>,
+    Json(c): Json<Credentials>,
+) -> Response {
+    let name = c.username.trim().to_string();
+    if name.chars().count() < 2 || name.chars().count() > NAME_MAX {
+        return fail(StatusCode::BAD_REQUEST, "用户名要 2–24 个字符");
+    }
+    if c.password.chars().count() < PASSWORD_MIN || c.password.chars().count() > PASSWORD_MAX {
+        return fail(StatusCode::BAD_REQUEST, "口令要 6–64 个字符");
+    }
+    let key = name.to_lowercase();
+    let accounts = &app.accounts;
+    let mut inner = accounts.inner.lock().unwrap();
+    if inner.store.users.iter().any(|u| u.key == key) {
+        return fail(StatusCode::CONFLICT, "这个用户名已经有人用了");
+    }
+    let salt = random_id();
+    let user = User {
+        id: random_id(),
+        name: name.clone(),
+        key,
+        hash: hash_password(&salt, &c.password),
+        salt,
+        created: now(),
+    };
+    inner.store.users.push(user.clone());
+    let token = random_id();
+    // 30 天
+    inner.sessions.insert(token.clone(), (user.id.clone(), now() + 30 * 24 * 3600));
+    accounts.save(&inner);
+    info!(user = %name, "account registered");
+    Json(SignedIn { token, username: name }).into_response()
+}
+
+async fn login(State(app): State<Arc<App>>, Json(c): Json<Credentials>) -> Response {
+    let key = c.username.trim().to_lowercase();
+    let accounts = &app.accounts;
+    let mut inner = accounts.inner.lock().unwrap();
+    let Some(user) = inner.store.users.iter().find(|u| u.key == key).cloned() else {
+        return fail(StatusCode::UNAUTHORIZED, "用户名或口令不对");
+    };
+    if !same(&hash_password(&user.salt, &c.password), &user.hash) {
+        return fail(StatusCode::UNAUTHORIZED, "用户名或口令不对");
+    }
+    let token = random_id();
+    inner.sessions.insert(token.clone(), (user.id.clone(), now() + 30 * 24 * 3600));
+    info!(user = %user.name, "account signed in");
+    Json(SignedIn {
+        token,
+        username: user.name,
+    })
+    .into_response()
+}
+
+async fn devices(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    let Some(token) = bearer(&headers) else {
+        return fail(StatusCode::UNAUTHORIZED, "要先登录");
+    };
+    let accounts = &app.accounts;
+    let Some(user) = accounts.user_of(&token) else {
+        return fail(StatusCode::UNAUTHORIZED, "登录过期了，重新登录一下");
+    };
+    let inner = accounts.inner.lock().unwrap();
+    Json(DevicesReply {
+        devices: devices_of(&inner, &user),
+    })
+    .into_response()
+}
+
+/// 电脑（被控端）登录之后，每隔一会儿报一次自己的控制码
+async fn heartbeat(State(app): State<Arc<App>>, headers: HeaderMap, Json(h): Json<Heartbeat>) -> Response {
+    let Some(token) = bearer(&headers) else {
+        return fail(StatusCode::UNAUTHORIZED, "要先登录");
+    };
+    let accounts = &app.accounts;
+    let Some(user) = accounts.user_of(&token) else {
+        return fail(StatusCode::UNAUTHORIZED, "登录过期了，重新登录一下");
+    };
+    let name = h.name.trim().to_string();
+    let kind = match h.kind.as_str() {
+        "phone" | "web" | "pc" => h.kind.clone(),
+        _ => "pc".to_string(),
+    };
+    let mut inner = accounts.inner.lock().unwrap();
+    let now = now();
+    match inner.store.devices.iter_mut().find(|d| d.id == h.id) {
+        Some(d) => {
+            d.user = user;
+            d.name = name;
+            d.kind = kind;
+            d.code = h.code;
+            d.seen = now;
+        }
+        None => {
+            let mine = inner.store.devices.iter().filter(|d| d.user == user).count();
+            if mine < DEVICES_MAX {
+                inner.store.devices.push(DeviceRecord {
+                    id: h.id,
+                    user,
+                    name,
+                    kind,
+                    code: h.code,
+                    seen: now,
+                });
+            }
+        }
+    }
+    accounts.save(&inner);
+    Json(DevicesReply {
+        devices: devices_of(&inner, &user),
+    })
+    .into_response()
+}
+
+/// 从列表里删掉一台（设备自己也会在下次心跳时回来，除非它也退出了账号）
+async fn forget(State(app): State<Arc<App>>, headers: HeaderMap, Json(d): Json<DeviceId>) -> Response {
+    let Some(token) = bearer(&headers) else {
+        return fail(StatusCode::UNAUTHORIZED, "要先登录");
+    };
+    let accounts = &app.accounts;
+    let Some(user) = accounts.user_of(&token) else {
+        return fail(StatusCode::UNAUTHORIZED, "登录过期了，重新登录一下");
+    };
+    let mut inner = accounts.inner.lock().unwrap();
+    inner.store.devices.retain(|r| !(r.id == d.id && r.user == user));
+    accounts.save(&inner);
+    Json(DevicesReply {
+        devices: devices_of(&inner, &user),
+    })
+    .into_response()
+}
+
+/// `/api` 下的路由（不经过网页的访问密码：账号自己就是凭据）
+pub fn router() -> Router<Arc<App>> {
+    Router::new()
+        .route("/api/register", post(register))
+        .route("/api/login", post(login))
+        .route("/api/devices", get(devices))
+        .route("/api/heartbeat", post(heartbeat))
+        .route("/api/devices/forget", post(forget))
+}
+
+/// 账号库存在哪里：`AIRHAND_WEB_ACCOUNTS`，默认和证书放在一起（`accounts.json`）
+pub fn store_path(cert: Option<&Path>, data: Option<&Path>) -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("AIRHAND_WEB_ACCOUNTS") {
+        return Some(PathBuf::from(p));
+    }
+    if let Some(dir) = data {
+        return Some(dir.join("accounts.json"));
+    }
+    cert.and_then(|c| Some(c.parent()?.join("accounts.json")))
+}
