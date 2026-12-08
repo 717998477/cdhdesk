@@ -12,6 +12,8 @@ pub(crate) mod pulse;
 #[cfg(target_os = "macos")]
 pub(crate) mod sck;
 #[cfg(windows)]
+pub(crate) mod virtual_sound;
+#[cfg(windows)]
 pub(crate) mod wasapi;
 
 #[cfg(target_os = "linux")]
@@ -382,6 +384,16 @@ fn capture_loop(shared: Arc<Shared>) {
                 Err(e) => {
                     failures += 1;
                     set_failure(&shared, failure_detail(&e));
+                    // 一台机器一块输出设备都没有（虚拟机最常见）：装一块虚拟声卡，之后就能采到声音了。
+                    // 装驱动要好几秒，不在这里等它
+                    #[cfg(windows)]
+                    if failures == 1 && !virtual_sound::has_output() {
+                        std::thread::spawn(|| {
+                            if let Err(e) = virtual_sound::ensure() {
+                                warn!("can't install the virtual audio driver: {e:#}");
+                            }
+                        });
+                    }
                     if failures == 1 || failures.is_multiple_of(30) {
                         if super::missing_permission(&e) || e.chain().any(|c| c.is::<NoDisplay>()) {
                             warn!("can't open audio capture: {e:#}");

@@ -23,6 +23,19 @@ const SUBTYPE_IEEE_FLOAT: GUID = GUID::from_u128(0x00000003_0000_0010_8000_00aa0
 const SPEAKER_FRONT_LEFT: u32 = 0x1;
 const SPEAKER_FRONT_RIGHT: u32 = 0x2;
 
+/// 这台机器有默认的输出设备吗（没有的话环回打不开，控制端就听不到声音，见 [`super::virtual_sound`]）
+pub fn has_output() -> bool {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let enumerator: Result<IMMDeviceEnumerator> =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL);
+        let Ok(enumerator) = enumerator else {
+            return false;
+        };
+        enumerator.GetDefaultAudioEndpoint(eRender, eConsole).is_ok()
+    }
+}
+
 pub struct Loopback {
     enumerator: IMMDeviceEnumerator,
     device_id: String,

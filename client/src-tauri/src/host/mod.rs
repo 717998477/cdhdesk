@@ -126,6 +126,19 @@ pub(crate) fn set_lock_on_end(hub: &StatusHub, on: bool) {
 }
 
 /// 菜单栏图标的菜单里切换"不自动睡眠"（macOS，见 [`power`]）：写进 config.toml，马上生效，菜单里跟着变。
+/// 设置里切换"总是使用 Airhand 的虚拟显示器"（见 `host::virtual_display`）。写不进去就不改
+pub(crate) fn set_always_virtual(hub: &StatusHub, on: bool) {
+    if !cfg!(windows) {
+        return;
+    }
+    match config::save_always_virtual(on) {
+        Ok(()) => virtual_display::set_always_virtual(on),
+        Err(e) => warn!("can't change always using the virtual display: {e:#}"),
+    }
+    let on = virtual_display::always_virtual();
+    hub.send_modify(|s| s.host.always_virtual = Some(on));
+}
+
 /// 写不进去就不改（理由同 [`set_lock_on_end`]）。要写文件：不在主线程、异步任务里调用
 pub(crate) fn set_prevent_sleep(hub: &StatusHub, on: bool) {
     match config::save_prevent_sleep(on) {
@@ -206,13 +219,17 @@ impl HostService {
         // 不自动睡眠只有 macOS 有（菜单里只在知道现在的设置时显示）
         let prevent_sleep = cfg!(target_os = "macos").then(power::prevent_sleep);
         let remote_terminal = Some(terminal::allowed());
+        // 总是使用虚拟显示器（Windows 才有虚拟显示器）；别的平台没有这一项，设置里不显示
+        let always_virtual = cfg!(windows).then(virtual_display::always_virtual);
         hub.send_if_modified(|s| {
             let changed = s.host.lock_on_end != lock_on_end
                 || s.host.prevent_sleep != prevent_sleep
-                || s.host.remote_terminal != remote_terminal;
+                || s.host.remote_terminal != remote_terminal
+                || s.host.always_virtual != always_virtual;
             s.host.lock_on_end = lock_on_end;
             s.host.prevent_sleep = prevent_sleep;
             s.host.remote_terminal = remote_terminal;
+            s.host.always_virtual = always_virtual;
             changed
         });
         let gate = DesktopGate::load(hub.clone());

@@ -60,6 +60,7 @@ fn run() {
             let wants = Wants {
                 privacy: w.privacy(now),
                 sessions: w.sessions(now),
+                always: w.always,
             };
             (wants, w.stopping)
         };

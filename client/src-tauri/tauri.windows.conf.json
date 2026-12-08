@@ -9,6 +9,11 @@
       "windows/vdd/mttvdd.cat": "vdd/mttvdd.cat",
       "windows/vdd/MttVDD.dll": "vdd/MttVDD.dll",
       "windows/vdd/LICENSE.txt": "vdd/LICENSE.txt",
+      "windows/audio/Scream.inf": "audio/Scream.inf",
+      "windows/audio/Scream.sys": "audio/Scream.sys",
+      "windows/audio/scream.cat": "audio/scream.cat",
+      "windows/audio/devcon-x64.exe": "audio/devcon-x64.exe",
+      "windows/audio/LICENSE.txt": "audio/LICENSE.txt",
       "windows/usbip/LICENSE.txt": "usbip/LICENSE.txt"
     }
   }

@@ -339,7 +339,11 @@ function HostPage({ host }: { host: HostState }) {
         </Group>
       )}
 
-      {(host.lockOnEnd !== null || host.remoteTerminal !== null || host.preventSleep !== null || awdl) && (
+      {(host.lockOnEnd !== null ||
+        host.alwaysVirtual !== null ||
+        host.remoteTerminal !== null ||
+        host.preventSleep !== null ||
+        awdl) && (
         <Group title={t("settings.remote")}>
           {host.lockOnEnd !== null && (
             <ToggleRow
@@ -347,6 +351,14 @@ function HostPage({ host }: { host: HostState }) {
               desc={t("lockOnEnd.hint")}
               checked={host.lockOnEnd}
               onChange={(on) => hostAction({ cmd: "setLockOnEnd", on })}
+            />
+          )}
+          {host.alwaysVirtual !== null && (
+            <ToggleRow
+              title={t("alwaysVirtual.title")}
+              desc={t("alwaysVirtual.hint")}
+              checked={host.alwaysVirtual}
+              onChange={(on) => hostAction({ cmd: "setAlwaysVirtual", on })}
             />
           )}
           {host.remoteTerminal !== null && (

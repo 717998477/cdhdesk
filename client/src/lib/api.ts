@@ -195,6 +195,7 @@ export interface HostState {
   /** 开机 / 登录时自动启动。note（macOS）：notInstalled = 先拖进"应用程序"文件夹，needsApproval = 要在系统设置里允许 */
   autostart: { on: boolean; enabled: boolean; note: "notInstalled" | "needsApproval" | null } | null;
   lockOnEnd: boolean | null;
+  alwaysVirtual: boolean | null;
   remoteTerminal: boolean | null;
   /** macOS：不自动睡眠 */
   preventSleep: boolean | null;

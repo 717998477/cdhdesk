@@ -58,6 +58,10 @@ pub struct HostStatus {
     /// 被控端、服务里的被控端是旧版本），托盘里不显示这一项
     #[serde(default)]
     pub remote_terminal: Option<bool>,
+    /// 总是使用 Airhand 的虚拟显示器（设置里切换，见 `host::virtual_display`）。`None`：这个平台没有虚拟显示器
+    /// （macOS、Linux）、被控端还没启动
+    #[serde(default)]
+    pub always_virtual: Option<bool>,
 }
 
 impl Default for HostStatus {
@@ -72,6 +76,7 @@ impl Default for HostStatus {
             lock_on_end: None,
             prevent_sleep: None,
             remote_terminal: None,
+            always_virtual: None,
         }
     }
 }
@@ -132,6 +137,8 @@ pub struct HostView {
     pub lock_on_end: Option<bool>,
     pub remote_terminal: Option<bool>,
     pub prevent_sleep: Option<bool>,
+    /// Windows：总是使用 Airhand 的虚拟显示器
+    pub always_virtual: Option<bool>,
     /// macOS：远程控制时暂停隔空投送
     pub pause_awdl: Option<AwdlView>,
     /// macOS：还没授予的权限（都授予了、不是 macOS 时为 `None`）
@@ -223,6 +230,7 @@ impl HostView {
             lock_on_end: h.lock_on_end,
             remote_terminal: h.remote_terminal,
             prevent_sleep: h.prevent_sleep,
+            always_virtual: h.always_virtual,
             pause_awdl: awdl(),
             permissions: permissions(hosting),
             windows_to_go: windows_to_go(),

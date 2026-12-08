@@ -115,6 +115,8 @@ const en: Record<MsgKey, Msg> = {
   "autostart.notInstalled": "Move Airhand to the Applications folder first",
   "autostart.needsApproval": "Needs to be allowed in System Settings: click the switch to open it",
   "settings.remote": "While being controlled",
+  "alwaysVirtual.title": "Always use Airhand's virtual display",
+  "alwaysVirtual.hint": "Keeps only Airhand's virtual display on the desktop and takes this computer's own displays off it, so a machine without a monitor, with its monitor switched off, or a headless virtual machine still has a picture to control. It stays while no controller is connected",
   "lockOnEnd.title": "Lock the screen when remote control ends",
   "lockOnEnd.hint": "Locks this computer after the controller disconnects (if it dropped, after 30 seconds for it to reconnect), which also ends privacy mode",
   "remoteTerminal.title": "Allow remote terminal",

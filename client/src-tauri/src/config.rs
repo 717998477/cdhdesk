@@ -183,6 +183,10 @@ pub struct Settings {
     /// 本机用户自定义的控制码（`[code] custom`，码表 6 位字符对应的码值）。模板里没有它：在设置里填写时写入（[`save_custom_code`]）。
     /// `None`：让服务器随机分配。改完要重新注册才生效（见 `host::HostService::set_custom_code`）
     pub custom_code: Option<u32>,
+    /// 总是使用 Airhand 的虚拟显示器（`always_virtual`，Windows 被控端，见 `host::virtual_display`）。
+    /// 开着时桌面上只留虚拟显示器（本机的显示器撤下桌面），没有会话时也留着。模板里没有它：在设置里切换时写入
+    /// （[`save_always_virtual`]）
+    pub always_virtual: bool,
     /// 服务器分配的控制码和加密过的密钥（`[code]`），用 [`Settings::code`] 解开
     saved_code: Option<(i64, String)>,
 }
@@ -208,6 +212,7 @@ impl Default for Settings {
             #[cfg(target_os = "linux")]
             vaapi_device: None,
             custom_code: None,
+            always_virtual: false,
             saved_code: None,
         }
     }
@@ -331,6 +336,9 @@ fn parse(text: &str) -> Result<Settings> {
     }
     if let Some(v) = doc.get("prevent_sleep").and_then(|v| v.as_bool()) {
         s.prevent_sleep = v;
+    }
+    if let Some(v) = doc.get("always_virtual").and_then(|v| v.as_bool()) {
+        s.always_virtual = v;
     }
     if let Some(v) = doc.get("pause_awdl").and_then(|v| v.as_bool()) {
         s.pause_awdl = v;
@@ -847,6 +855,9 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     if let Some(on) = old.get("prevent_sleep").and_then(Item::as_bool) {
         put_prevent_sleep(&mut doc, on);
     }
+    if let Some(on) = old.get("always_virtual").and_then(Item::as_bool) {
+        put_always_virtual(&mut doc, on);
+    }
     if let Some(on) = old.get("pause_awdl").and_then(Item::as_bool) {
         put_pause_awdl(&mut doc, on);
     }
@@ -1185,6 +1196,32 @@ fn lock_on_end_note() -> String {
     tr!(
         "# 远程控制结束后锁屏（控制端断开；断线的话等它重连 30 秒），防窥模式也随之退出。在主窗口的设置 → 本机里切换时记下\n",
         "# Lock the screen when the remote control ends (the controller disconnects; if it dropped, after 30 seconds for it to reconnect), which also ends privacy mode. Saved when you switch it in the main window's Settings → This device\n"
+    )
+}
+
+/// 保存"总是使用 Airhand 虚拟显示器"（主窗口的设置里切换的）
+pub fn save_always_virtual(on: bool) -> Result<()> {
+    edit(|doc| {
+        put_always_virtual(doc, on);
+        Ok(())
+    })
+}
+
+/// 写入 `always_virtual`（模板里没有：默认按需补屏。加上时带一段说明）
+fn put_always_virtual(doc: &mut DocumentMut, on: bool) {
+    put_setting(
+        doc,
+        "always_virtual",
+        toml_edit::value(on),
+        always_virtual_note,
+    );
+}
+
+/// `always_virtual` 前面的说明
+fn always_virtual_note() -> String {
+    tr!(
+        "# 总是使用 Airhand 的虚拟显示器：桌面上只留它，本机的显示器撤下桌面（没有显示器、显示器关了电源的机器也能远程），没有会话时也留着。在设置 → 本机里切换时记下\n",
+        "# Always use Airhand's virtual display: it is the only display on the desktop (the computer's own displays are taken off it), so a machine without a monitor, or with its monitor switched off, can still be controlled, and it stays while there are no sessions. Saved when you switch it in Settings → This device\n"
     )
 }
 

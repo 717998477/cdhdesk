@@ -121,6 +121,8 @@ export default {
   "autostart.notInstalled": "先把 Airhand 拖进“应用程序”文件夹",
   "autostart.needsApproval": "要在系统设置里允许：点开关打开系统设置",
   "settings.remote": "被远程控制时",
+  "alwaysVirtual.title": "总是使用 Airhand 的虚拟显示器",
+  "alwaysVirtual.hint": "桌面上只留 Airhand 的虚拟显示器，本机的显示器撤下桌面；没有显示器、显示器关了电源、虚拟机这种没有真实屏幕的机器，远程也有画面。没有控制端连着时也留着",
   "lockOnEnd.title": "结束远程后锁屏",
   "lockOnEnd.hint": "控制端断开后锁定这台电脑（断线的话等它重连 30 秒），防窥模式也随之退出",
   "remoteTerminal.title": "允许远程终端",

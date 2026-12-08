@@ -49,6 +49,8 @@ pub(super) struct Wants {
     pub privacy: bool,
     /// 有会话（或者最后一个会话刚结束不久）：要有显示器可看
     pub sessions: bool,
+    /// 总是使用虚拟显示器：桌面上只留它，没有会话也留着（见模块说明的"总是使用"）
+    pub always: bool,
 }
 
 /// 下一步
@@ -133,7 +135,33 @@ impl Plan {
         }
     }
 
+    /// 总是使用虚拟显示器（设置里开着）：启用着、Windows 认出来了、桌面上只有它，就一直不动
+    fn always(&mut self, f: &Facts) -> Step {
+        self.headless = None;
+        self.probing = None;
+        self.plugged_since = None;
+        if !f.enabled {
+            self.retry_at = None;
+            self.isolated = false;
+            return Step::Enable;
+        }
+        if !f.virtual_connected {
+            return Step::Wait;
+        }
+        if !f.virtual_active || f.physical_active {
+            self.isolated = true;
+            return Step::Isolate;
+        }
+        if f.physical_stale {
+            return Step::Idle;
+        }
+        Step::Idle
+    }
+
     pub fn step(&mut self, wants: Wants, f: &Facts, now: Instant) -> Step {
+        if wants.always && !wants.privacy {
+            return self.always(f);
+        }
         if f.physical_stale && !f.physical_active {
             let since = *self.stale_since.get_or_insert(now);
             // 刚看到拔掉：等它稳定下来（防窥、撤下过本机显示器的照常处理）
@@ -263,18 +291,38 @@ mod tests {
         }
     }
 
+    const ALWAYS: Wants = Wants {
+        privacy: false,
+        sessions: false,
+        always: true,
+    };
+
     const SESSION: Wants = Wants {
         privacy: false,
         sessions: true,
+        always: false,
     };
     const PRIVACY: Wants = Wants {
         privacy: true,
         sessions: true,
+        always: false,
     };
     const NOBODY: Wants = Wants {
         privacy: false,
         sessions: false,
+        always: false,
     };
+
+    /// 总是使用虚拟显示器：没有会话也启用，桌面上有本机的显示器就撤下来
+    #[test]
+    fn always_keeps_the_virtual_display() {
+        let mut p = Plan::default();
+        let t0 = Instant::now();
+        assert_eq!(p.step(ALWAYS, &facts(false, false, true), t0), Step::Enable);
+        assert_eq!(p.step(ALWAYS, &facts(true, false, true), t0), Step::Wait);
+        assert_eq!(p.step(ALWAYS, &facts(true, true, true), t0), Step::Isolate);
+        assert_eq!(p.step(ALWAYS, &facts(true, true, false), t0), Step::Idle);
+    }
 
     /// 显示器开着：什么也不做；关了电源（从桌面上没了）：补一个，开回来一会儿之后停用
     #[test]

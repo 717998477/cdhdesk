@@ -114,6 +114,8 @@ struct Wanted {
     linger: Option<Instant>,
     /// 最后一个会话结束的时刻
     idle_since: Option<Instant>,
+    /// 总是使用虚拟显示器（设置里的开关，见 [`set_always_virtual`]）
+    always: bool,
     /// 被控端在运行、开着"不自动睡眠"（macOS）：没有会话也预备着虚拟显示器（见 `set_ready`）
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     ready: bool,
@@ -160,7 +162,10 @@ impl Wanted {
 }
 
 static HUB: LazyLock<Hub> = LazyLock::new(|| Hub {
-    wants: Mutex::default(),
+    wants: Mutex::new(Wanted {
+        always: crate::config::settings().always_virtual,
+        ..Wanted::default()
+    }),
     wake: Condvar::new(),
     privacy: watch::Sender::new(Privacy {
         state: PrivacyState::Unavailable,
@@ -314,6 +319,31 @@ impl Drop for Lease {
         publish(&w);
         w.poke();
     }
+}
+
+/// 设置里的"总是使用 Airhand 的虚拟显示器"现在开着
+pub fn always_virtual() -> bool {
+    HUB.wants.lock().unwrap().always
+}
+
+/// 设置里的"总是使用 Airhand 的虚拟显示器"改了（保存进 config.toml 的是调用的一方，见 `host::set_always_virtual`）：
+/// 马上生效。开着时没有会话也要有虚拟显示器，所以管理线程没在跑的话现在跑起来
+pub fn set_always_virtual(on: bool) {
+    let mut w = HUB.wants.lock().unwrap();
+    if w.always == on {
+        return;
+    }
+    w.always = on;
+    tracing::info!(on, "always using the virtual display: changed");
+    #[cfg(windows)]
+    if on && !w.running && device::usable() {
+        w.usable = true;
+        w.running = true;
+        w.stopping = false;
+        manager::spawn();
+    }
+    w.poked = true;
+    HUB.wake.notify_all();
 }
 
 /// 远程控制结束了（或者打开防窥的控制端走了、不会回来了，见 `host::ending`）：打开防窥的会话都不在的话，

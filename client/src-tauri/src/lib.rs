@@ -151,6 +151,20 @@ impl Hosting {
         }
     }
 
+    /// 设置里切换"总是使用 Airhand 的虚拟显示器"（Windows，见 `host::virtual_display`）。
+    /// `hub`：本进程里的被控端用的状态（就是托盘的）
+    fn set_always_virtual(&self, hub: &StatusHub, on: bool) {
+        match self {
+            Hosting::InProcess(_) => {
+                let hub = hub.clone();
+                // 要写配置文件，不在主线程上做
+                std::thread::spawn(move || host::set_always_virtual(&hub, on));
+            }
+            #[cfg(windows)]
+            Hosting::Service(link) => link.send(winsvc::ipc::ToAgent::SetAlwaysVirtual { on }),
+        }
+    }
+
     /// 菜单里切换"不自动睡眠"（macOS，见 `host::power`）。`hub`：本进程里的被控端用的状态（就是托盘的）
     fn set_prevent_sleep(&self, hub: &StatusHub, on: bool) {
         match self {
@@ -491,6 +505,10 @@ enum Action {
     SetPreventSleep {
         on: bool,
     },
+    /// Windows：总是使用 Airhand 的虚拟显示器
+    SetAlwaysVirtual {
+        on: bool,
+    },
     /// 开机 / 登录时自动启动（Windows、macOS）
     SetAutostart {
         on: bool,
@@ -569,6 +587,11 @@ fn do_action(app: &AppHandle, action: Action) {
         Action::SetPreventSleep { on } => {
             if let Some(h) = &state.services.lock().unwrap().host {
                 h.set_prevent_sleep(&state.hub, on);
+            }
+        }
+        Action::SetAlwaysVirtual { on } => {
+            if let Some(h) = &state.services.lock().unwrap().host {
+                h.set_always_virtual(&state.hub, on);
             }
         }
         Action::SetAutostart { on } => set_autostart(app, on),
