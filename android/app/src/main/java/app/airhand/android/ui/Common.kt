@@ -162,7 +162,7 @@ fun CodeInput(
         value = tfv,
         onValueChange = { v ->
             // 码表里的字符：数字 + 去掉 I/L/O/U 的字母，小写自动转大写
-            val digits = v.text.map { Code.normalize(it) }.filter { it in Code.ALPHABET }.take(6)
+            val digits = v.text.map { Code.normalize(it) }.filter { it in Code.ALPHABET }.take(6).joinToString("")
             // 和输入框自己的上一个值比（`value` 要等重组才更新）：同一个值只通知一次
             val old = tfv.text
             tfv = TextFieldValue(digits, TextRange(digits.length))
