@@ -274,11 +274,20 @@ object Code {
     /** 码表：6 位字符，和 `airhand_proto::CODE_ALPHABET` 同一张表（数字 + 去掉 I/L/O/U 的字母） */
     const val ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
+    /** 容易看错的字母归一到码表里（码表没有 I/L/O/U）：I/L→1，O→0，U→V */
+    fun normalize(ch: Char): Char = when (ch.uppercaseChar()) {
+        'I', 'L' -> '1'
+        'O' -> '0'
+        'U' -> 'V'
+        else -> ch.uppercaseChar()
+    }
+
     /** 用户输入的控制码 / 配对码 → 6 位码表字符（允许空格 / 短横线，大小写都行），不合法返回 null */
     fun parse(input: String): String? {
         val chars = input
             .filter { !it.isWhitespace() && it != '-' }
-            .uppercase()
+            .map { normalize(it) }
+            .joinToString("")
         if (chars.length != 6 || !chars.all { it in ALPHABET }) return null
         return chars
     }
@@ -289,7 +298,7 @@ object Code {
         val clean = text.uppercase()
         val m = Regex("([A-Z0-9]{3})[\\s-]?([A-Z0-9]{3})").findAll(clean)
         for (hit in m) {
-            val code = hit.groupValues[1] + hit.groupValues[2]
+            val code = (hit.groupValues[1] + hit.groupValues[2]).map { normalize(it) }.joinToString("")
             if (code.all { it in ALPHABET }) return code
         }
         return null

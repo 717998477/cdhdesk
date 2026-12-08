@@ -7,19 +7,23 @@ const CODE_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 /** 用户输入的码表字符 → 服务器认的码值（不合法的字符跳过） */
 export function codeToNumber(input: string): number {
   let v = 0;
-  for (const ch of input.toUpperCase().replace(/[^0-9A-Z]/g, "").slice(0, 6)) {
+  for (const ch of codeChars(input)) {
     const i = CODE_ALPHABET.indexOf(ch);
     v = (v << 5) | (i < 0 ? 0 : i);
   }
   return v;
 }
 
-/** 只保留码表里的字符（输入框里用），大写 */
+/** 容易看错的字母归一到码表里（码表没有 I/L/O/U）：I/L→1，O→0，U→V */
+const CONFUSABLE: Record<string, string> = { I: "1", L: "1", O: "0", U: "V" };
+
+/** 只保留码表里的字符（输入框里用），大写，看错的字母自动纠正 */
 export function codeChars(text: string): string {
   return text
     .toUpperCase()
     .replace(/[^0-9A-Z]/g, "")
     .split("")
+    .map((c) => CONFUSABLE[c] ?? c)
     .filter((c) => CODE_ALPHABET.includes(c))
     .join("")
     .slice(0, 6);

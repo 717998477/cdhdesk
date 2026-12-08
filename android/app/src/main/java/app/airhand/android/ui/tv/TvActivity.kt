@@ -172,7 +172,7 @@ private fun TvHome(onSettings: () -> Unit) {
 
     fun type(d: Char) {
         val ch = d.uppercaseChar()
-        if (busy || code.length >= 6 || ch !in Code.ALPHABET) return
+        if (busy || code.length >= 6 || Code.normalize(ch) !in Code.ALPHABET) return
         error = null
         code += ch
         if (code.length == 6) connect(code)

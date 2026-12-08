@@ -668,7 +668,7 @@ private fun CodeInputDialog(
                 Spacer(Modifier.height(12.dp))
                 OutlinedTextField(
                     value = text,
-                    onValueChange = { v -> text = v.uppercase().filter { it in Code.ALPHABET }.take(6) },
+                    onValueChange = { v -> text = v.map { Code.normalize(it) }.filter { it in Code.ALPHABET }.take(6) },
                     singleLine = true,
                     placeholder = { Text("ABC123") },
                 )
