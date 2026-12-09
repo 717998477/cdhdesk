@@ -271,10 +271,17 @@ function hideWindow() {
   void api.frame?.hide();
 }
 
-/** 用户确认之后关闭窗口 */
+/** 用户确认之后关闭窗口（有会话时问过之后的这条） */
 export async function closeWindow() {
   store.setConfirm(null);
   await devicesSaved();
+  if (tray) {
+    // 有托盘：先断开所有会话，再把窗口藏起来。窗口不销毁，下次从托盘打开就不用重建 WebView
+    // （之前这里是 destroy，所以在断开远程桌面再打开时会白屏几秒）
+    for (const s of store.get().sessions) store.remove(s.id);
+    hideWindow();
+    return;
+  }
   await api.frame?.destroy();
 }
 

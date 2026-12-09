@@ -44,10 +44,23 @@ use tracing::{error, info, warn};
 use crate::i18n::Lang;
 
 /// 编译进程序的中转服务器地址 `host:port`（UDP），`config.toml` 里没有设置时使用。
-pub const DEFAULT_SERVER: &str = match option_env!("AIRHAND_SERVER") {
-    Some(v) => v,
-    None => "127.0.0.1:4433",
-};
+pub const DEFAULT_SERVER: &str = default_server();
+
+/// 编译时定死的地址；`AIRHAND_SERVER` 没设或者是空的（CI 里变量配错就会是空的）时用这个
+const FALLBACK_SERVER: &str = "cdhwan.pw:6677";
+
+const fn default_server() -> &'static str {
+    match option_env!("AIRHAND_SERVER") {
+        Some(v) => {
+            if v.len() == 0 {
+                FALLBACK_SERVER
+            } else {
+                v
+            }
+        }
+        None => FALLBACK_SERVER,
+    }
+}
 
 /// 编译进程序的服务器证书 SHA-256 指纹（64 位十六进制，允许用 `:` 或空白分隔），`config.toml` 里没有设置时使用。
 ///

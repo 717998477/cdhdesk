@@ -30,7 +30,7 @@ fun setting(prop: String, env: String): String? =
         ?: System.getenv(env)?.takeIf { it.isNotBlank() }
 
 // 中转服务器地址和证书指纹的默认值编译进程序（和桌面版一样），装好之后可以在"设置"里改
-val defaultServer = setting("airhand.server", "AIRHAND_SERVER") ?: "127.0.0.1:4433"
+val defaultServer = (setting("airhand.server", "AIRHAND_SERVER") ?: "").ifEmpty { "cdhwan.pw:6677" }
 val defaultFingerprint = setting("airhand.serverFp", "AIRHAND_SERVER_FP") ?: ""
 run {
     // 指纹写错了在构建时就报错（规则与 airhand_link::net::parse_fingerprint 相同）
