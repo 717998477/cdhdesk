@@ -198,7 +198,7 @@ fn beat_once() -> Beat {
         return Beat::Skip;
     };
     let name = crate::config::self_name();
-    let pairing = settings.pairing.code.clone();
+    let pairing = crate::config::host_security().pairing.code;
     match heartbeat(&name, "pc", &code, pairing.as_deref()) {
         Ok(_list) => Beat::Sent,
         Err(e) => {
