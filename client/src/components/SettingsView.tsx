@@ -253,16 +253,24 @@ function NameField({ current, fallback }: { current: string; fallback: string })
   const [value, setValue] = useState(current);
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => setValue(current), [current]);
 
   const apply = async () => {
     if (!api.device || busy) return;
     setBusy(true);
+    setError(null);
     try {
       await api.device.setSelfName(value.trim());
+      // 名字是在后端（服务 / 主窗口）保存的，界面上的那份是启动时读的：改完重新取一次，
+      // 不然切到别的页面再回来又显示旧名字（见 config::self_name）
+      const info = await api.appInfo();
+      store.setApp(info);
       setSaved(true);
       window.setTimeout(() => setSaved(false), 1500);
+    } catch (e) {
+      setError(problemText(toProblem(e)));
     } finally {
       setBusy(false);
     }
@@ -283,6 +291,7 @@ function NameField({ current, fallback }: { current: string; fallback: string })
       <button className="primary small" disabled={busy} onClick={() => void apply()}>
         {saved ? t("common.saved") : t("common.save")}
       </button>
+      {error && <span className="field-error">{error}</span>}
     </div>
   );
 }

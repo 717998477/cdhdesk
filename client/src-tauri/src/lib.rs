@@ -1338,6 +1338,8 @@ pub fn run() {
                 }
                 Err(e) => warn!("can't find the app data directory: {e}"),
             }
+            // 账号心跳放在后台（不在网页里）：关掉主窗口、只剩托盘时也要保持在线
+            account::start_heartbeat();
             // macOS：第一次从"应用程序"文件夹运行（在 login_item_startup 记下 autostart 之前看）
             #[cfg(target_os = "macos")]
             let first_run = config::autostart_default_pending();

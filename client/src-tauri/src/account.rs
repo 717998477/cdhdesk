@@ -1,7 +1,8 @@
 //! 账号（桌面客户端）：登录同一个账号的电脑互相看得见，列表里点一下就直接连，不用抄控制码。
 //!
 //! 账号接口在网页控制台那边（`web/src/account.rs`）：注册、登录、同账号设备列表、心跳。这台电脑登录之后
-//! 每隔一分钟报一次自己的控制码（见前端的 `useHeartbeat`），别人（或者你在另一台电脑上）就能在列表里看到它。
+//! 每隔一分钟报一次自己的控制码（见 [`start_heartbeat`]），别人（或者你在另一台电脑上）就能在列表里看到它。
+//! 心跳放在后台线程里：关掉主窗口、只剩托盘（或者窗口最小化到托盘）时照样要报，不然别的设备看到的是"离线"。
 //!
 //! 登录不是必须的：不登录照样能输控制码连。令牌和用户名存在当前用户的应用数据目录（`account.json`）。
 
@@ -153,6 +154,58 @@ pub fn device_id() -> String {
     STATE.lock().unwrap().device = fresh.clone();
     save();
     fresh
+}
+
+// ───────────────────────────── 心跳（后台线程） ─────────────────────────────
+
+/// 没有本机控制码时（还没连上服务器）多久检查一次
+const HEARTBEAT_IDLE: Duration = Duration::from_secs(15);
+/// 报了心跳之后隔多久再报（和前端一样一分钟一次，别人最多一两分钟看不到）
+const HEARTBEAT_EVERY: Duration = Duration::from_secs(60);
+
+/// 开始后台报心跳：进程里只调一次（见 `lib.rs` 的 setup）。关掉窗口不影响它。
+pub fn start_heartbeat() {
+    std::thread::Builder::new()
+        .name("account-heartbeat".into())
+        .spawn(|| {
+            loop {
+                let wait = match beat_once() {
+                    Beat::Skip => HEARTBEAT_IDLE,
+                    Beat::Sent => HEARTBEAT_EVERY,
+                    // 出错（服务器连不上、没登录）：也按一分钟重试，日志里能看到
+                    Beat::Failed => HEARTBEAT_EVERY,
+                };
+                std::thread::sleep(wait);
+            }
+        })
+        .ok();
+}
+
+enum Beat {
+    /// 没登录 / 没有控制码：不用报
+    Skip,
+    Sent,
+    Failed,
+}
+
+fn beat_once() -> Beat {
+    if token().is_none() {
+        return Beat::Skip;
+    }
+    // 每次都读配置文件：控制码 / 配对码 / 本机名可能刚被改过（见 `config::settings_now`）
+    let settings = crate::config::settings_now();
+    let Some(code) = settings.code().map(|r| airhand_proto::code_chars(r.code)) else {
+        return Beat::Skip;
+    };
+    let name = crate::config::self_name();
+    let pairing = settings.pairing.code.clone();
+    match heartbeat(&name, "pc", &code, pairing.as_deref()) {
+        Ok(_list) => Beat::Sent,
+        Err(e) => {
+            tracing::debug!("account heartbeat failed: {e:#}");
+            Beat::Failed
+        }
+    }
 }
 
 // ───────────────────────────── 网络 ─────────────────────────────

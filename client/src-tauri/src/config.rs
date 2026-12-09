@@ -315,6 +315,23 @@ pub fn settings() -> &'static Settings {
     &SETTINGS
 }
 
+/// 现在的配置：**每次都重新读文件**。
+///
+/// [`settings`] 是进程启动时的快照，别的进程（系统服务里的被控端、主窗口）改过配置之后，
+/// 用那份快照会一直看到旧值（改名后切个页面又变回去，就是这么来的）。
+pub fn settings_now() -> Settings {
+    let Some(path) = path() else {
+        return settings().clone();
+    };
+    match std::fs::read_to_string(&path) {
+        Ok(text) => parse(&text).unwrap_or_else(|e| {
+            warn!("{}: {e:#}; using the startup settings", path.display());
+            settings().clone()
+        }),
+        Err(_) => settings().clone(),
+    }
+}
+
 fn parse(text: &str) -> Result<Settings> {
     let doc: DocumentMut = text.parse()?;
     let mut s = Settings::default();
@@ -1332,9 +1349,10 @@ static SELF_NAME: std::sync::LazyLock<std::sync::Mutex<Option<String>>> =
 
 /// 别人看到的本机名字：自定义的名字优先，空着就是计算机名
 pub fn self_name() -> String {
-    let custom = match SELF_NAME.lock().unwrap().clone() {
+    // 文件里写了就用文件里的（可能是服务 / 主窗口刚改的，甚至是有意清空）；文件读不出来才用运行中记下的
+    let custom = match raw_self_name() {
         Some(n) => n,
-        None => settings().self_name.clone(),
+        None => SELF_NAME.lock().unwrap().clone().unwrap_or_default(),
     };
     let custom = custom.trim().to_string();
     if custom.is_empty() {
@@ -1342,6 +1360,14 @@ pub fn self_name() -> String {
     } else {
         custom
     }
+}
+
+/// 配置文件里写的本机名（读不出来 / 没有这一项时是 `None`）
+fn raw_self_name() -> Option<String> {
+    let path = path()?;
+    let text = std::fs::read_to_string(path).ok()?;
+    let doc: DocumentMut = text.parse().ok()?;
+    Some(doc.get("self_name").and_then(|v| v.as_str()).unwrap_or("").to_string())
 }
 
 /// 保存本机自定义的设备名称（空 = 恢复计算机名）

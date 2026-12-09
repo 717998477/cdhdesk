@@ -100,7 +100,8 @@ function hostStatus(h: HostState | null): { tone: Tone; label: MsgKey } {
 function ThisDevice({ host }: { host: HostState | null }) {
   const t = useT();
   const app = useStore((s) => s.app);
-  const name = app?.hostname || t("common.thisComputer");
+  // 设置里改过名字就显示那个（和别处看到的一致），没改过才是计算机名
+  const name = (app?.selfName || "").trim() || app?.hostname || t("common.thisComputer");
   const status = hostStatus(host);
   const running = host?.runtime === "running";
   return (
