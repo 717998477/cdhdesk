@@ -198,8 +198,10 @@ fn beat_once() -> Beat {
         return Beat::Skip;
     };
     let name = crate::config::self_name();
-    let pairing = crate::config::host_security().pairing.code;
-    match heartbeat(&name, "pc", &code, pairing.as_deref()) {
+    // 配对码是明文的状态（没解出来时是空的）
+    let pairing_text = crate::config::host_security().pairing.code;
+    let pairing = (!pairing_text.trim().is_empty()).then_some(pairing_text.as_str());
+    match heartbeat(&name, "pc", &code, pairing) {
         Ok(_list) => Beat::Sent,
         Err(e) => {
             tracing::debug!("account heartbeat failed: {e:#}");
