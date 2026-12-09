@@ -1014,10 +1014,17 @@ fn edit_at(path: &Path, f: impl FnOnce(&mut DocumentMut) -> Result<()>) -> Resul
         return Ok(());
     }
     let mut doc = match read_config(path) {
-        // 用户写坏了的文件不覆盖：这次就不保存了
-        Ok(text) => text.parse::<DocumentMut>().map_err(|e| {
-            anyhow::anyhow!("{} isn't valid TOML, leaving it alone: {e}", path.display())
-        })?,
+        // 实在读不出来（被写成全 0、截断）又没有备份：按默认配置重建一份，
+        // 不然这个文件永远保存不了（服务器地址、虚拟声卡这些改一次报一次错）
+        Ok(text) => match text.parse::<DocumentMut>() {
+            Ok(doc) => doc,
+            Err(e) => {
+                warn!("{} can't be parsed ({e}), rebuilding it", path.display());
+                let fresh = regenerate(last.as_deref())?;
+                write(path, &fresh.to_string())?;
+                fresh
+            }
+        },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => regenerate(last.as_deref())?,
         Err(e) => return Err(e.into()),
     };
