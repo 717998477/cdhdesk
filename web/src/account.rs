@@ -582,6 +582,93 @@ async fn rename(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) ->
     )
 }
 
+
+/// 改账号的用户名（同账号的设备列表里显示的名字跟着换）。查重不分大小写
+async fn account_rename(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) -> Response {
+    #[derive(Deserialize)]
+    struct Rename {
+        name: String,
+    }
+    let r: Rename = match read(&body) {
+        Ok(r) => r,
+        Err(x) => return x,
+    };
+    let Some(token) = bearer(&headers) else {
+        return fail(StatusCode::UNAUTHORIZED, "要先登录");
+    };
+    let accounts = &app.accounts;
+    let Some(user) = accounts.user_of(&token) else {
+        return fail(StatusCode::UNAUTHORIZED, "登录过期了，重新登录一下");
+    };
+    let name = r.name.trim().to_string();
+    if name.chars().count() < 2 || name.chars().count() > NAME_MAX {
+        return fail(StatusCode::BAD_REQUEST, "用户名要 2–24 个字符");
+    }
+    let key = name.to_lowercase();
+    let mut inner = accounts.inner.lock().unwrap();
+    match inner.store.users.iter_mut().find(|u| u.id == user) {
+        Some(u) => {
+            if u.key != key {
+                if inner.store.users.iter().any(|o| o.key == key && o.id != user) {
+                    return fail(StatusCode::CONFLICT, "这个用户名已经有人用了");
+                }
+                u.key = key;
+            }
+            u.name = name.clone();
+        }
+        None => return fail(StatusCode::UNAUTHORIZED, "登录过期了，重新登录一下"),
+    }
+    accounts.save(&inner);
+    info!(user = %name, "account renamed");
+    reply(
+        StatusCode::OK,
+        SignedIn {
+            token,
+            username: name,
+        },
+    )
+}
+
+/// 改口令：要先给现在的口令。改完其它地方的登录不受影响（令牌还在）
+async fn account_password(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) -> Response {
+    #[derive(Deserialize)]
+    struct Change {
+        current: String,
+        #[serde(rename = "next")]
+        next: String,
+    }
+    let c: Change = match read(&body) {
+        Ok(c) => c,
+        Err(x) => return x,
+    };
+    let Some(token) = bearer(&headers) else {
+        return fail(StatusCode::UNAUTHORIZED, "要先登录");
+    };
+    let accounts = &app.accounts;
+    let Some(user) = accounts.user_of(&token) else {
+        return fail(StatusCode::UNAUTHORIZED, "登录过期了，重新登录一下");
+    };
+    if c.next.chars().count() < PASSWORD_MIN || c.next.chars().count() > PASSWORD_MAX {
+        return fail(StatusCode::BAD_REQUEST, "口令要 6–64 个字符");
+    }
+    let mut inner = accounts.inner.lock().unwrap();
+    let name = match inner.store.users.iter_mut().find(|u| u.id == user) {
+        Some(u) => {
+            if !same(&hash_password(&u.salt, &c.current), &u.hash) {
+                return fail(StatusCode::UNAUTHORIZED, "现在的口令不对");
+            }
+            let salt = random_id();
+            u.hash = hash_password(&salt, &c.next);
+            u.salt = salt;
+            u.name.clone()
+        }
+        None => return fail(StatusCode::UNAUTHORIZED, "登录过期了，重新登录一下"),
+    };
+    accounts.save(&inner);
+    info!(user = %name, "account password changed");
+    reply(StatusCode::OK, SignedIn { token, username: name })
+}
+
 /// `/api` 下的路由（不经过网页的访问密码：账号自己就是凭据）
 pub fn router() -> Router<Arc<App>> {
     Router::new()
@@ -592,6 +679,8 @@ pub fn router() -> Router<Arc<App>> {
         .route("/api/devices/forget", post(forget))
         .route("/api/devices/wake", post(wake))
         .route("/api/devices/rename", post(rename))
+        .route("/api/account/rename", post(account_rename))
+        .route("/api/account/password", post(account_password))
 }
 
 /// 账号库存在哪里：`AIRHAND_WEB_ACCOUNTS`，默认和证书放在一起（`accounts.json`）

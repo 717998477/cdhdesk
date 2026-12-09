@@ -730,6 +730,10 @@ export interface AccountApi {
   rename(id: string, name: string): Promise<AccountDevice[]>;
   /** 请同账号的某台设备打开共享（它下次心跳就会开） */
   wake(id: string): Promise<AccountDevice[]>;
+  /** 改账号的用户名（同账号的设备列表里跟着换） */
+  renameAccount(name: string): Promise<AccountView>;
+  /** 改口令（要先给现在的口令） */
+  changePassword(current: string, next: string): Promise<AccountView>;
 }
 
 /** 客户端锁定（见 src-tauri/src/clientlock.rs）：别人碰不了这台电脑上的 Airhand，要密码才能解锁 */

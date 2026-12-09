@@ -858,6 +858,22 @@ async fn account_forget(id: String) -> Result<Vec<account::Device>, Problem> {
     wait_for(move || account::forget(&id).map_err(|e| Problem::failed(format!("{e:#}")))).await
 }
 
+/// 账号：改用户名
+#[tauri::command]
+async fn account_rename_self(name: String) -> Result<account::View, Problem> {
+    wait_for(move || account::rename_account(&name).map_err(|e| Problem::failed(format!("{e:#}"))))
+        .await
+}
+
+/// 账号：改口令（要先给现在的口令）
+#[tauri::command]
+async fn account_change_password(current: String, next: String) -> Result<account::View, Problem> {
+    wait_for(move || {
+        account::change_password(&current, &next).map_err(|e| Problem::failed(format!("{e:#}")))
+    })
+    .await
+}
+
 /// 在后台线程上跑一段会等网络的事，等完再把结果交回界面线程
 async fn wait_for<T, F>(work: F) -> Result<T, Problem>
 where
@@ -998,6 +1014,16 @@ async fn set_server_config(
             tokio::time::timeout(Duration::from_secs(5), applied).await,
             Ok(Ok(_))
         ) {
+            // 回执没及时到（比如被控端正忙着换连接）：直接看配置文件里写进去的是什么，
+            // 写好了就让控制台也用新设置，不要因为一个慢了的状态回执报"没生效"
+            let want = choice.clone();
+            let saved = tauri::async_runtime::spawn_blocking(config::saved_server)
+                .await
+                .map_err(Problem::failed)?;
+            if saved.server == want.server && saved.fingerprint == want.fingerprint {
+                config::apply_server(&want);
+                return server_config().await;
+            }
             return Err(Problem::failed(
                 "the Airhand service didn't apply the new server settings (see its log)",
             ));
@@ -1289,6 +1315,8 @@ pub fn run() {
             account_wake,
             account_rename,
             account_forget,
+            account_rename_self,
+            account_change_password,
             devices_load,
             devices_save,
             server_config,

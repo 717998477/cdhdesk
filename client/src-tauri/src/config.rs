@@ -463,13 +463,13 @@ impl ServerChoice {
     /// 检查、整理用户填的：地址去掉两头的空白（规则见 [`check_server`]）；
     /// 指纹可以带 `:` 和空白、大小写都行，整理成 64 位小写十六进制
     pub fn new(server: &str, fingerprint: &str) -> Result<Self> {
-        let server = server.trim();
-        check_server(server)?;
+        let server = normalize_server(server);
+        check_server(&server)?;
         let fingerprint = parse_fingerprint(fingerprint)?
             .map(|fp| format_fingerprint(&fp))
             .unwrap_or_default();
         Ok(Self {
-            server: server.to_string(),
+            server,
             fingerprint,
         })
     }
@@ -484,6 +484,31 @@ impl ServerChoice {
             },
         }
     }
+}
+
+/// 把用户填的地址整理成 `host:port`：去掉 `http://` / `https://` 前缀（控制台的地址常带着它一起抄过来）、
+/// 末尾的斜杠和路径、两头空白，顺手把中文输入法的全角符号换成半角
+fn normalize_server(s: &str) -> String {
+    let fixed: String = s
+        .trim()
+        .chars()
+        .map(|c| match c {
+            '：' => ':',
+            '／' => '/',
+            '。' => '.',
+            '　' => ' ',
+            _ => c,
+        })
+        .collect();
+    let mut t = fixed.trim();
+    for scheme in ["http://", "https://"] {
+        if let Some(rest) = t.strip_prefix(scheme) {
+            t = rest;
+            break;
+        }
+    }
+    let t = t.split('/').next().unwrap_or(t);
+    t.trim().to_string()
 }
 
 /// 服务器地址要写成 `host:port`：端口 1~65535，主机名里不能有空白，IPv6 地址写在方括号里
@@ -521,6 +546,30 @@ pub struct ServerConfig {
     /// 编译进程序的地址和指纹（"恢复默认"用）
     pub default_server: String,
     pub default_fingerprint: String,
+}
+
+/// 配置文件里记着的服务器设置（托盘自己写不了配置文件时，用它核对"服务那边写没写进去"）
+pub fn saved_server() -> ServerChoice {
+    let mut out = ServerChoice {
+        server: DEFAULT_SERVER.trim().to_string(),
+        fingerprint: default_fingerprint(),
+    };
+    let Some(path) = path() else {
+        return out;
+    };
+    let Ok(text) = read_config(&path) else {
+        return out;
+    };
+    let Ok(doc) = text.parse::<DocumentMut>() else {
+        return out;
+    };
+    if let Some(s) = doc.get("server").and_then(|v| v.as_str()) {
+        out.server = s.trim().to_string();
+    }
+    if let Some(fp) = doc.get("server_fp").and_then(|v| v.as_str()) {
+        out.fingerprint = fp.trim().to_lowercase();
+    }
+    out
 }
 
 /// 现在的服务器设置（要读配置文件里记住的证书：不在主线程、异步任务里调用）
@@ -964,7 +1013,7 @@ fn edit_at(path: &Path, f: impl FnOnce(&mut DocumentMut) -> Result<()>) -> Resul
     if FROZEN.load(std::sync::atomic::Ordering::Acquire) {
         return Ok(());
     }
-    let mut doc = match std::fs::read_to_string(path) {
+    let mut doc = match read_config(path) {
         // 用户写坏了的文件不覆盖：这次就不保存了
         Ok(text) => text.parse::<DocumentMut>().map_err(|e| {
             anyhow::anyhow!("{} isn't valid TOML, leaving it alone: {e}", path.display())
@@ -1011,9 +1060,51 @@ fn write(path: &Path, text: &str) -> Result<()> {
         f.sync_all()?;
     }
     #[cfg(not(unix))]
-    std::fs::write(&tmp, text)?;
+    {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&tmp)?;
+        f.write_all(text.as_bytes())?;
+        // 落到盘上再改名：虚拟机掉电 / 被挂起时不会留下一个全是 0 的文件
+        f.sync_all()?;
+    }
+    // 同时留一份上一版：文件被写成空/全 0（虚拟机掉电、杀毒软件截断）时能恢复（见 [`read_config`]）
+    let bak = path.with_extension("toml.bak");
+    let _ = std::fs::copy(&tmp, &bak);
     std::fs::rename(&tmp, path)?;
     Ok(())
+}
+
+/// 文件内容像不像一份配置（空的、全是 0 字节的、不是 TOML 的都不算）
+fn sane(text: &str) -> bool {
+    !text.trim().is_empty() && text.parse::<DocumentMut>().is_ok()
+}
+
+/// 读配置文件；读到的内容坏了（被写成全 0、截断、不是 TOML）时用 `.bak` 里上一版恢复。
+/// 坏文件读出来的东西会让整个配置"看起来没了"（控制码、服务器地址都得重新分配），所以宁可退回上一版
+fn read_config(path: &Path) -> std::io::Result<String> {
+    let text = std::fs::read_to_string(path)?;
+    if sane(&text) {
+        return Ok(text);
+    }
+    let bak = path.with_extension("toml.bak");
+    if let Ok(old) = std::fs::read_to_string(&bak)
+        && sane(&old)
+    {
+        warn!(
+            "{} is damaged, restoring it from {}",
+            path.display(),
+            bak.display()
+        );
+        if let Err(e) = write(path, &old) {
+            warn!("can't restore {}: {e:#}", path.display());
+        }
+        return Ok(old);
+    }
+    Ok(text)
 }
 
 /// 配置文件不存在时按默认配置新建，存在时记下它的内容（见 [`keep_file`]）。
@@ -1022,9 +1113,14 @@ pub fn ensure_file() -> Result<()> {
     let Some(path) = path() else {
         return Ok(());
     };
-    match std::fs::read_to_string(&path) {
+    match read_config(&path) {
         Ok(text) => {
             if text.parse::<DocumentMut>().is_ok() {
+                // 还没有备份（老版本升级上来的）就先留一份
+                let bak = path.with_extension("toml.bak");
+                if !bak.exists() {
+                    let _ = std::fs::copy(&path, &bak);
+                }
                 *last() = Some(text);
             }
             Ok(())

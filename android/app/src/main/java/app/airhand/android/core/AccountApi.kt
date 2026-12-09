@@ -135,6 +135,23 @@ object AccountApi {
         parseDevices(reply)
     }
 
+    /** 改账号的用户名（同账号的设备列表里跟着换）：回新的用户名 */
+    suspend fun renameAccount(base: String, token: String, name: String): String = withContext(Dispatchers.IO) {
+        val reply = call("${base(base)}/api/account/rename", "POST", token, JSONObject().put("name", name))
+        reply.optString("username")
+    }
+
+    /** 改口令（要先给现在的口令） */
+    suspend fun changePassword(base: String, token: String, current: String, next: String) =
+        withContext(Dispatchers.IO) {
+            call(
+                "${base(base)}/api/account/password",
+                "POST",
+                token,
+                JSONObject().put("current", current).put("next", next),
+            )
+        }
+
     /** 心跳的回应：同账号的设备 + 有没有人在点这台 */
     data class Beat(val devices: List<AccountDevice>, val wake: Boolean)
 

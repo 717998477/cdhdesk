@@ -107,6 +107,9 @@ const account: AccountApi = {
   forget: (id) => invoke<AccountDevice[]>("account_forget", { id }),
   rename: (id, name) => invoke<AccountDevice[]>("account_rename", { id, name }),
   wake: (id) => invoke<AccountDevice[]>("account_wake", { id }),
+  renameAccount: (name) => invoke<AccountView>("account_rename_self", { name }),
+  changePassword: (current, next) =>
+    invoke<AccountView>("account_change_password", { current, next }),
 };
 
 /** 本机设置（桌面版） */

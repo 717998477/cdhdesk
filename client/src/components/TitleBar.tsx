@@ -146,7 +146,7 @@ function TabStrip() {
         onMouseDown={keepFocus}
       >
         <span className="tab-icon">{busy ? <span className="spinner tiny" /> : <Logo size={17} />}</span>
-        <span className="tab-title">{sessions.length > 0 ? t("tabs.home") : "Airhand"}</span>
+        <span className="tab-title">{sessions.length > 0 ? t("tabs.home") : "CDHDesk"}</span>
       </div>
       {grid && (
         <div

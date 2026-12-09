@@ -344,6 +344,27 @@ pub fn forget(id: &str) -> Result<Vec<Device>> {
     Ok(reply.devices)
 }
 
+
+/// 改账号的用户名（同账号的设备列表里跟着换）
+pub fn rename_account(name: &str) -> Result<View> {
+    let body = serde_json::json!({ "name": name.trim() });
+    let res = authed("/api/account/rename", Some(body))?;
+    let reply: SignedIn = json_of(res)?;
+    let mut s = STATE.lock().unwrap();
+    s.username = Some(reply.username);
+    drop(s);
+    save();
+    Ok(view())
+}
+
+/// 改口令（要先给现在的口令）
+pub fn change_password(current: &str, next: &str) -> Result<View> {
+    let body = serde_json::json!({ "current": current, "next": next });
+    let res = authed("/api/account/password", Some(body))?;
+    let _: SignedIn = json_of(res)?;
+    Ok(view())
+}
+
 /// 现在登录着的话顺手拿一次列表（没登录就是空的）
 pub fn list() -> Vec<Device> {
     devices().unwrap_or_default()

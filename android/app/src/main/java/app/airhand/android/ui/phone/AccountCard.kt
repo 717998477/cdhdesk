@@ -66,6 +66,10 @@ fun AccountCard(modifier: Modifier = Modifier, onConnect: (String, String?) -> U
     var waking by remember { mutableStateOf<String?>(null) }
     /** 正在改名的设备（null = 没在改） */
     var renaming by remember { mutableStateOf<AccountDevice?>(null) }
+    /** 正在确认删除的设备（null = 没在删） */
+    var deleting by remember { mutableStateOf<AccountDevice?>(null) }
+    /** 账号设置（改用户名 / 改密码）开着吗 */
+    var profile by remember { mutableStateOf(false) }
 
     /**
      * 点一下同账号的一台：
@@ -147,6 +151,10 @@ fun AccountCard(modifier: Modifier = Modifier, onConnect: (String, String?) -> U
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    Spacer(Modifier.width(4.dp))
+                    TextButton(onClick = { profile = true }, modifier = Modifier.height(32.dp)) {
+                        Text("账号设置", style = MaterialTheme.typography.labelSmall)
+                    }
                 }
             }
             Spacer(Modifier.height(4.dp))
@@ -203,6 +211,7 @@ fun AccountCard(modifier: Modifier = Modifier, onConnect: (String, String?) -> U
                             waiting = waking == d.id,
                             onOpen = { tap(d) },
                             onRename = { renaming = d },
+                            onDelete = { deleting = d },
                         )
                     }
                 }
@@ -246,6 +255,98 @@ fun AccountCard(modifier: Modifier = Modifier, onConnect: (String, String?) -> U
                         }) { Text("保存") }
                     },
                     dismissButton = { TextButton(onClick = { renaming = null }) { Text("取消") } },
+                )
+            }
+
+            deleting?.let { d ->
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { deleting = null },
+                    title = { Text("从列表里删掉这台设备？") },
+                    text = { Text("它下次心跳还会回来（除非那台也退出登录）。") },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            val token = account.token
+                            deleting = null
+                            if (token != null) {
+                                scope.launch {
+                                    runCatching { AccountApi.forget(account.url, token, d.id) }
+                                        .onSuccess { app.account.setDevices(it) }
+                                        .onFailure { problem = it.message }
+                                }
+                            }
+                        }) { Text("删除") }
+                    },
+                    dismissButton = { TextButton(onClick = { deleting = null }) { Text("取消") } },
+                )
+            }
+
+            if (profile) {
+                var name by remember { mutableStateOf("") }
+                var now by remember { mutableStateOf("") }
+                var next by remember { mutableStateOf("") }
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { profile = false },
+                    title = { Text("账号设置") },
+                    text = {
+                        Column {
+                            OutlinedTextField(
+                                value = name,
+                                onValueChange = { name = it },
+                                singleLine = true,
+                                label = { Text("新用户名（留空不改）") },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedTextField(
+                                value = now,
+                                onValueChange = { now = it },
+                                singleLine = true,
+                                label = { Text("现在密码") },
+                                visualTransformation = PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedTextField(
+                                value = next,
+                                onValueChange = { next = it },
+                                singleLine = true,
+                                label = { Text("新密码（留空不改）") },
+                                visualTransformation = PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            val token = account.token ?: return@TextButton
+                            if (busy) return@TextButton
+                            if (next.isNotEmpty() && now.isEmpty()) {
+                                problem = "要改密码得先填现在的密码"
+                                return@TextButton
+                            }
+                            profile = false
+                            scope.launch {
+                                busy = true
+                                problem = null
+                                try {
+                                    if (name.isNotBlank()) {
+                                        val fresh = AccountApi.renameAccount(account.url, token, name.trim())
+                                        app.account.signedIn(token, fresh)
+                                    }
+                                    if (next.isNotEmpty()) {
+                                        AccountApi.changePassword(account.url, token, now, next)
+                                    }
+                                } catch (e: Exception) {
+                                    problem = e.message ?: "出错了"
+                                } finally {
+                                    busy = false
+                                }
+                            }
+                        }) { Text("保存") }
+                    },
+                    dismissButton = { TextButton(onClick = { profile = false }) { Text("取消") } },
                 )
             }
 
@@ -296,6 +397,7 @@ private fun AccountDeviceRow(
     waiting: Boolean,
     onOpen: () -> Unit,
     onRename: () -> Unit,
+    onDelete: () -> Unit,
 ) {
     Row(
         Modifier
@@ -332,6 +434,9 @@ private fun AccountDeviceRow(
         }
         TextButton(onClick = onRename, modifier = Modifier.height(32.dp)) {
             Text("改名", style = MaterialTheme.typography.labelSmall)
+        }
+        TextButton(onClick = onDelete, modifier = Modifier.height(32.dp)) {
+            Text("删除", style = MaterialTheme.typography.labelSmall)
         }
     }
 }

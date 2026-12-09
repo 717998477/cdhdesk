@@ -94,6 +94,14 @@ export function AccountDevices() {
   /** 正在改名的设备（null = 没在改） */
   const [renaming, setRenaming] = useState<AccountDevice | null>(null);
   const [draft, setDraft] = useState("");
+  /** 正在确认删除的设备 id（null = 没在删） */
+  const [deleting, setDeleting] = useState<string | null>(null);
+  /** 账号设置（改用户名 / 改密码）展开了吗 */
+  const [profile, setProfile] = useState(false);
+  const [newName, setNewName] = useState("");
+  const [oldPassword, setOldPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [savedHint, setSavedHint] = useState(false);
 
   if (!api.account) return null;
 
@@ -162,6 +170,57 @@ export function AccountDevices() {
     }
   };
 
+  /** 手动刷新同账号设备列表 */
+  const refresh = async () => {
+    if (!api.account) return;
+    store.setAccountProblem(null);
+    try {
+      store.setAccountDevices(await api.account.devices());
+    } catch (e) {
+      store.setAccountProblem(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  /** 从列表里删掉一台 */
+  const remove = async (id: string) => {
+    if (!api.account) return;
+    try {
+      store.setAccountDevices(await api.account.forget(id));
+      setDeleting(null);
+    } catch (e) {
+      store.setAccountProblem(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  /** 保存账号资料：改用户名和/或改口令 */
+  const saveProfile = async () => {
+    if (!api.account || busy) return;
+    const wantName = newName.trim().length > 0;
+    const wantPassword = newPassword.length > 0;
+    if (wantPassword && oldPassword.length === 0) {
+      store.setAccountProblem(t("account.needCurrent"));
+      return;
+    }
+    store.setAccountBusy(true);
+    store.setAccountProblem(null);
+    try {
+      if (wantName) store.setAccount(await api.account.renameAccount(newName.trim()));
+      if (wantPassword) {
+        store.setAccount(await api.account.changePassword(oldPassword, newPassword));
+      }
+      setNewName("");
+      setOldPassword("");
+      setNewPassword("");
+      setProfile(false);
+      setSavedHint(true);
+      window.setTimeout(() => setSavedHint(false), 2500);
+    } catch (e) {
+      store.setAccountProblem(e instanceof Error ? e.message : String(e));
+    } finally {
+      store.setAccountBusy(false);
+    }
+  };
+
   if (!account?.signedIn) {
     return (
       <section className="devices account">
@@ -223,6 +282,18 @@ export function AccountDevices() {
         </h2>
         <span className="section-hint">
           {account.username} · {t("account.sameAccount")}
+          <button className="text-btn" onClick={() => void refresh()}>
+            {t("account.refresh")}
+          </button>
+          <button
+            className="text-btn"
+            onClick={() => {
+              setProfile(!profile);
+              store.setAccountProblem(null);
+            }}
+          >
+            {t("account.settings")}
+          </button>
           <button
             className="text-btn account-signout"
             onClick={() => {
@@ -242,6 +313,43 @@ export function AccountDevices() {
           </button>
         </span>
       </div>
+      {profile && (
+        <div className="account-form account-profile">
+          <input
+            value={newName}
+            placeholder={t("account.newName")}
+            aria-label={t("account.newName")}
+            onChange={(e) => setNewName(e.target.value)}
+          />
+          <input
+            type="password"
+            value={oldPassword}
+            autoComplete="current-password"
+            placeholder={t("account.currentPassword")}
+            aria-label={t("account.currentPassword")}
+            onChange={(e) => setOldPassword(e.target.value)}
+          />
+          <input
+            type="password"
+            value={newPassword}
+            autoComplete="new-password"
+            placeholder={t("account.newPassword")}
+            aria-label={t("account.newPassword")}
+            onChange={(e) => setNewPassword(e.target.value)}
+          />
+          <button
+            className="primary"
+            disabled={busy || (newName.trim() === "" && newPassword === "")}
+            onClick={() => void saveProfile()}
+          >
+            {t("account.save")}
+          </button>
+          <button className="text-btn" onClick={() => setProfile(false)}>
+            {t("account.cancel")}
+          </button>
+        </div>
+      )}
+      {savedHint && <div className="account-saved">{t("account.profileSaved")}</div>}
       {devices.length === 0 ? (
         <p className="devices-empty">{t("account.empty")}</p>
       ) : (
@@ -320,17 +428,53 @@ export function AccountDevices() {
                   </span>
                 </span>
                 <span className="device-actions">
-                  <button
-                    className="ghost-btn small"
-                    title={t("account.rename")}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setDraft(d.name);
-                      setRenaming(d);
-                    }}
-                  >
-                    {t("account.rename")}
-                  </button>
+                  {deleting === d.id ? (
+                    <>
+                      <button
+                        className="ghost-btn small"
+                        title={t("account.deleteHint")}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void remove(d.id);
+                        }}
+                      >
+                        {t("account.deleteConfirm")}
+                      </button>
+                      <button
+                        className="ghost-btn small"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setDeleting(null);
+                        }}
+                      >
+                        {t("account.cancel")}
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        className="ghost-btn small"
+                        title={t("account.rename")}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setDraft(d.name);
+                          setRenaming(d);
+                        }}
+                      >
+                        {t("account.rename")}
+                      </button>
+                      <button
+                        className="ghost-btn small"
+                        title={t("account.deleteTitle")}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setDeleting(d.id);
+                        }}
+                      >
+                        {t("account.delete")}
+                      </button>
+                    </>
+                  )}
                 </span>
               </div>
             );

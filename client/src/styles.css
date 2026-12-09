@@ -3225,6 +3225,14 @@ label.row-title {
   color: var(--bad);
   font-size: 12px;
 }
+.account-profile {
+  margin-top: 10px;
+}
+.account-saved {
+  margin-top: 8px;
+  color: var(--ok, var(--accent));
+  font-size: 12px;
+}
 .account-item .dot.offline {
   background: var(--text-2);
   opacity: 0.5;
