@@ -141,14 +141,22 @@ export interface AppInfo {
   /** 中转服务器地址 */
   server: string;
   pinned: boolean;
-  /** 被控端看到的本控制端名称（桌面版是计算机名） */
+  /** 计算机名 */
   hostname: string;
+  /** 本机自定义的设备名称（设置里改的）；空 = 用计算机名 */
+  selfName: string;
   lang: Lang;
   /** 配置文件（也保存着"我的设备"）的路径；网页版没有 */
   configPath?: string | null;
 }
 
 /** 中转服务器的设置（桌面版，与 Rust 的 config::ServerConfig 对应） */
+/** 桌面版的本机设置 */
+export interface DeviceApi {
+  /** 改本机名字（空 = 恢复计算机名） */
+  setSelfName(name: string): Promise<void>;
+}
+
 export interface ServerConfig {
   /** 现在用的服务器地址 host:port */
   server: string;
@@ -601,6 +609,8 @@ export interface Backend {
   /** desktop = 桌面版（Tauri 窗口）；web = 网页版（浏览器） */
   readonly kind: "desktop" | "web";
   appInfo(): Promise<AppInfo>;
+  /** 本机设置（桌面版有；网页版没有） */
+  readonly device?: DeviceApi;
   serverStatus(): Promise<ServerState>;
   /** 返回取消订阅的函数 */
   onServerStatus(cb: (s: ServerState) => void): () => void;
@@ -699,6 +709,8 @@ export interface AccountDevice {
   online: boolean;
   /** 现在开着共享（能直接连）吗；没开的多半是手机，点一下请它开 */
   hosting: boolean;
+  /** 这台现在的配对码；同账号的设备带着它连就不用再让用户输入 */
+  pairing: string | null;
 }
 
 export interface AccountApi {
@@ -710,7 +722,7 @@ export interface AccountApi {
   signOut(): Promise<AccountView>;
   devices(): Promise<AccountDevice[]>;
   /** 报一次本机控制码，顺便拿回最新列表 */
-  heartbeat(name: string, kind: string, code: string): Promise<AccountDevice[]>;
+  heartbeat(name: string, kind: string, code: string, pairing: string | null): Promise<AccountDevice[]>;
   forget(id: string): Promise<AccountDevice[]>;
   /** 请同账号的某台设备打开共享（它下次心跳就会开） */
   wake(id: string): Promise<AccountDevice[]>;

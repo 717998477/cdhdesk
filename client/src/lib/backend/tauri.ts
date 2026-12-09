@@ -19,6 +19,7 @@ import type {
   SavedDevice,
   ServerConfig,
   ServerSettings,
+  DeviceApi,
   UpdateStatus,
   Updates,
   WindowFrame,
@@ -101,9 +102,15 @@ const account: AccountApi = {
     invoke<AccountView>("account_sign_in", { username, password, register }),
   signOut: () => invoke<AccountView>("account_sign_out"),
   devices: () => invoke<AccountDevice[]>("account_devices"),
-  heartbeat: (name, kind, code) => invoke<AccountDevice[]>("account_heartbeat", { name, kind, code }),
+  heartbeat: (name, kind, code, pairing) =>
+    invoke<AccountDevice[]>("account_heartbeat", { name, kind, code, pairing }),
   forget: (id) => invoke<AccountDevice[]>("account_forget", { id }),
   wake: (id) => invoke<AccountDevice[]>("account_wake", { id }),
+};
+
+/** 本机设置（桌面版） */
+const device: DeviceApi = {
+  setSelfName: (name) => invoke<void>("set_self_name", { name }),
 };
 
 class DesktopConsole extends ConsoleLink implements Backend {
@@ -115,6 +122,7 @@ class DesktopConsole extends ConsoleLink implements Backend {
   readonly host = host;
   readonly lock = lock;
   readonly account = account;
+  readonly device = device;
 
   constructor() {
     super(() => invoke<string>("console_url"));

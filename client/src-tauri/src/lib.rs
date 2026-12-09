@@ -755,6 +755,8 @@ struct AppInfo {
     server: String,
     pinned: bool,
     hostname: String,
+    /// 本机自定义的设备名称（设置里改的）；空 = 用计算机名
+    self_name: String,
     lang: Lang,
     /// 配置文件（也保存着我的设备）的路径，控制台的菜单里显示
     config_path: Option<String>,
@@ -766,9 +768,19 @@ fn app_info() -> AppInfo {
         server: config::link().server.clone(),
         pinned: config::pinned(),
         hostname: sysinfo::host_identity().0,
+        self_name: config::self_name(),
         lang: i18n::current(),
         config_path: config::path().map(|p| p.display().to_string()),
     }
+}
+
+/// 本机设置：改名（空 = 恢复计算机名）。别人在列表里看到的就是这个名字
+#[tauri::command]
+fn set_self_name(app: tauri::AppHandle, name: String) -> Result<(), Problem> {
+    config::save_self_name(&name).map_err(|e| Problem::failed(format!("{e:#}")))?;
+    // 被控端注册到服务器的名字要重新连一次才变（重启一下 Airhand 就行），列表里立刻显示新的
+    let _ = app;
+    Ok(())
 }
 
 /// 账号：现在的状态（地址、登录没登录、用户名）
@@ -816,9 +828,13 @@ async fn account_heartbeat(
     name: String,
     kind: String,
     code: String,
+    pairing: Option<String>,
 ) -> Result<Vec<account::Device>, Problem> {
-    wait_for(move || account::heartbeat(&name, &kind, &code).map_err(|e| Problem::failed(format!("{e:#}"))))
-        .await
+    wait_for(move || {
+        account::heartbeat(&name, &kind, &code, pairing.as_deref())
+            .map_err(|e| Problem::failed(format!("{e:#}")))
+    })
+    .await
 }
 
 /// 账号：请同账号的某台设备把共享打开（手机没开共享时用）
@@ -1254,6 +1270,7 @@ pub fn run() {
             client_lock_password,
             client_lock_verify,
             client_lock_clear,
+            set_self_name,
             account_state,
             account_set_url,
             account_sign_in,

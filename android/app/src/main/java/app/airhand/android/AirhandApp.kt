@@ -131,6 +131,8 @@ class AirhandApp : Application() {
                         "phone",
                         code,
                         host.running,
+                        // 同账号的设备点一下直连：把本机的配对码一起报上去
+                        if (host.running) pairing.value.code else "",
                     )
                 }.onSuccess { beat ->
                     account.setDevices(beat.devices)

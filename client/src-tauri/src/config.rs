@@ -191,6 +191,9 @@ pub struct Settings {
     /// （虚拟机最常见）就装一块虚拟声卡；关掉就不再自动装、把装过的删掉。模板里没有它：在设置里切换时写入
     /// （[`save_virtual_sound`]）
     pub virtual_sound: bool,
+    /// 本机自定义的设备名称（`self_name`）。空着就用计算机名。
+    /// 别人在"同账号的设备"、连接列表里看到的就是这个名字。模板里没有它：在设置里改名时写入（[`save_self_name`]）
+    pub self_name: String,
     /// 服务器分配的控制码和加密过的密钥（`[code]`），用 [`Settings::code`] 解开
     saved_code: Option<(i64, String)>,
 }
@@ -218,6 +221,7 @@ impl Default for Settings {
             custom_code: None,
             always_virtual: false,
             virtual_sound: true,
+            self_name: String::new(),
             saved_code: None,
         }
     }
@@ -342,6 +346,9 @@ fn parse(text: &str) -> Result<Settings> {
     if let Some(v) = doc.get("prevent_sleep").and_then(|v| v.as_bool()) {
         s.prevent_sleep = v;
     }
+    if let Some(v) = doc.get("self_name").and_then(|v| v.as_str()) {
+        s.self_name = v.to_string();
+    }
     if let Some(v) = doc.get("always_virtual").and_then(|v| v.as_bool()) {
         s.always_virtual = v;
     }
@@ -410,6 +417,11 @@ static LINK: LazyLock<watch::Sender<Arc<LinkConfig>>> = LazyLock::new(|| {
 
 fn new_link(server: &str, fp: &str) -> Arc<LinkConfig> {
     let (name, os) = crate::sysinfo::host_identity();
+    // 自定义过设备名称就用它：被控端注册到服务器、控制端显示的都是这个名字
+    let name = {
+        let custom = self_name();
+        if custom.trim().is_empty() { name } else { custom }
+    };
     Arc::new(
         LinkConfig::new(server, fp, name.clone(), os.clone())
             .map(|l| l.with_store(Arc::new(FileTrust::default())))
@@ -1211,6 +1223,40 @@ fn lock_on_end_note() -> String {
 }
 
 /// 保存"总是使用 Airhand 虚拟显示器"（主窗口的设置里切换的）
+/// 运行中改过的名字（`None`：还没改过，用配置里的）。配置只在启动时读一次，所以改完先放这里
+static SELF_NAME: std::sync::LazyLock<std::sync::Mutex<Option<String>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
+
+/// 别人看到的本机名字：自定义的名字优先，空着就是计算机名
+pub fn self_name() -> String {
+    let custom = match SELF_NAME.lock().unwrap().clone() {
+        Some(n) => n,
+        None => settings().self_name.clone(),
+    };
+    let custom = custom.trim().to_string();
+    if custom.is_empty() {
+        crate::sysinfo::host_identity().0
+    } else {
+        custom
+    }
+}
+
+/// 保存本机自定义的设备名称（空 = 恢复计算机名）
+pub fn save_self_name(name: &str) -> Result<()> {
+    *SELF_NAME.lock().unwrap() = Some(name.trim().to_string());
+    edit(|doc| {
+        put_setting(doc, "self_name", toml_edit::value(name.trim()), self_name_note);
+        Ok(())
+    })
+}
+
+fn self_name_note() -> String {
+    tr!(
+        "# 本机自定义的设备名称：别人在\"同账号的设备\"和连接列表里看到的就是它。空着（或删掉这一行）就用计算机名。在设置 → 本机里改名时写入\n",
+        "# This computer's custom device name: the name others see in the account's device list. Empty (or removed) means the computer name. Saved when you rename it in Settings → This device\n"
+    )
+}
+
 pub fn save_always_virtual(on: bool) -> Result<()> {
     edit(|doc| {
         put_always_virtual(doc, on);

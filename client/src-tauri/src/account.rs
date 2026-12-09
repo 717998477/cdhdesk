@@ -56,6 +56,9 @@ pub struct Device {
     /// 现在开着共享（能直接连）吗
     #[serde(default)]
     pub hosting: bool,
+    /// 这台现在的配对码：同账号的设备点一下直连，不用再问用户要配对码
+    #[serde(default)]
+    pub pairing: Option<String>,
     #[serde(alias = "seen_ago")]
     pub seen_ago: i64,
     pub online: bool,
@@ -302,10 +305,17 @@ fn devices() -> Result<Vec<Device>> {
 }
 
 /// 报一下本机现在的控制码（列表靠它更新；一分钟一次）
-pub fn heartbeat(name: &str, kind: &str, code: &str) -> Result<Vec<Device>> {
+pub fn heartbeat(name: &str, kind: &str, code: &str, pairing: Option<&str>) -> Result<Vec<Device>> {
     let id = device_id();
     // 桌面版只要有控制码就是开着共享的，别人点一下能直接连
-    let body = serde_json::json!({ "id": id, "name": name, "kind": kind, "code": code, "hosting": true });
+    let body = serde_json::json!({
+        "id": id,
+        "name": name,
+        "kind": kind,
+        "code": code,
+        "hosting": true,
+        "pairing": pairing.unwrap_or(""),
+    });
     let res = authed("/api/heartbeat", Some(body))?;
     let reply: DevicesReply = json_of(res)?;
     Ok(reply.devices)

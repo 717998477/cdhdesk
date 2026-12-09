@@ -49,7 +49,7 @@ import kotlinx.coroutines.launch
  * 接口见 core/AccountApi.kt；不登录照样能输控制码。
  */
 @Composable
-fun AccountCard(modifier: Modifier = Modifier, onConnect: (String) -> Unit) {
+fun AccountCard(modifier: Modifier = Modifier, onConnect: (String, String?) -> Unit) {
     val app = AirhandApp.instance
     val scope = rememberCoroutineScope()
     val account by app.account.flow.collectAsState()
@@ -64,6 +64,8 @@ fun AccountCard(modifier: Modifier = Modifier, onConnect: (String) -> Unit) {
     var problem by remember { mutableStateOf<String?>(null) }
     /** 正在等哪一台把共享打开（点一下那一行之后） */
     var waking by remember { mutableStateOf<String?>(null) }
+    /** 正在改名的设备（null = 没在改） */
+    var renaming by remember { mutableStateOf<AccountDevice?>(null) }
 
     /**
      * 点一下同账号的一台：
@@ -75,7 +77,8 @@ fun AccountCard(modifier: Modifier = Modifier, onConnect: (String) -> Unit) {
         if (!d.online || waking != null) return
         val ready = Code.parse(d.code)
         if (d.hosting && ready != null) {
-            onConnect(ready)
+            // 同账号：带着对方报上来的配对码连，对方直接放行（不用再让人输配对码）
+            onConnect(ready, d.pairing.ifBlank { null })
             return
         }
         scope.launch {
@@ -94,7 +97,7 @@ fun AccountCard(modifier: Modifier = Modifier, onConnect: (String) -> Unit) {
                 val code = now?.takeIf { it.hosting }?.let { Code.parse(it.code) }
                 if (code != null) {
                     waking = null
-                    onConnect(code)
+                    onConnect(code, now?.pairing?.ifBlank { null })
                     return@launch
                 }
             }
@@ -195,7 +198,12 @@ fun AccountCard(modifier: Modifier = Modifier, onConnect: (String) -> Unit) {
                     )
                 } else {
                     devices.forEach { d ->
-                        AccountDeviceRow(d, waiting = waking == d.id) { tap(d) }
+                        AccountDeviceRow(
+                            d = d,
+                            waiting = waking == d.id,
+                            onOpen = { tap(d) },
+                            onRename = { renaming = d },
+                        )
                     }
                 }
                 Spacer(Modifier.height(6.dp))
@@ -209,6 +217,36 @@ fun AccountCard(modifier: Modifier = Modifier, onConnect: (String) -> Unit) {
                     },
                 ) { Text("刷新") }
                 TextButton(onClick = { app.account.signOut() }) { Text("退出登录") }
+            }
+
+            renaming?.let { d ->
+                var text by remember(d.id) { mutableStateOf(d.name) }
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { renaming = null },
+                    title = { Text("给这台设备改个名字") },
+                    text = {
+                        OutlinedTextField(
+                            value = text,
+                            onValueChange = { text = it },
+                            singleLine = true,
+                            label = { Text("名字（留空恢复默认）") },
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            val token = account.token
+                            renaming = null
+                            if (token != null) {
+                                scope.launch {
+                                    runCatching { AccountApi.rename(account.url, token, d.id, text.trim()) }
+                                        .onSuccess { app.account.setDevices(it) }
+                                        .onFailure { problem = it.message }
+                                }
+                            }
+                        }) { Text("保存") }
+                    },
+                    dismissButton = { TextButton(onClick = { renaming = null }) { Text("取消") } },
+                )
             }
 
             problem?.let {
@@ -253,16 +291,21 @@ fun AccountCard(modifier: Modifier = Modifier, onConnect: (String) -> Unit) {
 
 /** 一台同账号的设备：名字、控制码、在不在线；连着就跳过去 */
 @Composable
-private fun AccountDeviceRow(d: AccountDevice, waiting: Boolean, onOpen: () -> Unit) {
+private fun AccountDeviceRow(
+    d: AccountDevice,
+    waiting: Boolean,
+    onOpen: () -> Unit,
+    onRename: () -> Unit,
+) {
     Row(
         Modifier
             .fillMaxWidth()
-            .clickable(enabled = d.online, onClick = onOpen)
-            .padding(vertical = 8.dp),
+            .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
             Modifier
+                .clickable(enabled = d.online, onClick = onOpen)
                 .size(8.dp)
                 .background(
                     if (d.online) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
@@ -270,7 +313,11 @@ private fun AccountDeviceRow(d: AccountDevice, waiting: Boolean, onOpen: () -> U
                 ),
         )
         Spacer(Modifier.width(10.dp))
-        Column(Modifier.weight(1f)) {
+        Column(
+            Modifier
+                .weight(1f)
+                .clickable(enabled = d.online, onClick = onOpen),
+        ) {
             Text(d.name.ifBlank { Code.format(Code.parse(d.code) ?: "000000") }, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
                 when {
@@ -282,6 +329,9 @@ private fun AccountDeviceRow(d: AccountDevice, waiting: Boolean, onOpen: () -> U
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+        TextButton(onClick = onRename, modifier = Modifier.height(32.dp)) {
+            Text("改名", style = MaterialTheme.typography.labelSmall)
         }
     }
 }

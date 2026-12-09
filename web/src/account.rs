@@ -75,6 +75,12 @@ pub struct DeviceRecord {
     /// 有人在同账号列表里点了这台、请它把共享打开：请求的时刻（0 = 没有请求）
     #[serde(default)]
     pub wake: u64,
+    /// 本机的配对码（同账号的设备互相连不用再手输，直接带着它连）
+    #[serde(default)]
+    pub pairing: String,
+    /// 用户在列表里给这台起的名字（空 = 用它自己报的名字）
+    #[serde(default)]
+    pub label: String,
 }
 
 /// 账号库 + 会话令牌
@@ -235,6 +241,8 @@ struct DeviceView {
     online: bool,
     /// 现在开着共享（能被连）吗
     hosting: bool,
+    /// 本机的配对码（同账号的连它不用手输）
+    pairing: String,
 }
 
 #[derive(Serialize)]
@@ -255,6 +263,9 @@ struct Heartbeat {
     /// 现在开着共享吗（手机没开共享也照样报心跳，好让别人看得见）
     #[serde(default)]
     hosting: bool,
+    /// 本机的配对码：同账号的设备点一下就能直连，不用再问用户
+    #[serde(default)]
+    pairing: String,
 }
 
 #[derive(Deserialize)]
@@ -303,12 +314,13 @@ fn devices_of(inner: &Inner, user: &str) -> Vec<DeviceView> {
             let ago = now as i64 - d.seen as i64;
             DeviceView {
                 id: d.id.clone(),
-                name: d.name.clone(),
+                name: if d.label.trim().is_empty() { d.name.clone() } else { d.label.clone() },
                 kind: d.kind.clone(),
                 code: d.code.clone(),
                 seen_ago: ago,
                 online: ago < ONLINE_WITHIN,
                 hosting: d.hosting,
+                pairing: d.pairing.clone(),
             }
         })
         .collect();
@@ -429,6 +441,7 @@ async fn heartbeat(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes)
             d.code = h.code;
             d.seen = now;
             d.hosting = h.hosting;
+            d.pairing = h.pairing.trim().to_string();
             // 有人的"点一下连接"请求：取走它（过了两分钟就算了）
             if d.wake > 0 && now >= d.wake && now - d.wake < WAKE_WITHIN as u64 {
                 wake = true;
@@ -447,6 +460,8 @@ async fn heartbeat(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes)
                     seen: now,
                     hosting: h.hosting,
                     wake: 0,
+                    pairing: h.pairing.trim().to_string(),
+                    label: String::new(),
                 });
             }
         }
@@ -524,6 +539,49 @@ async fn wake(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) -> R
     )
 }
 
+/// 在列表里给某台设备改个名字（只改这台的样子，它自己报的名字还在，清空就恢复）
+async fn rename(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) -> Response {
+    #[derive(Deserialize)]
+    struct Rename {
+        id: String,
+        #[serde(default)]
+        name: String,
+    }
+    let r: Rename = match read(&body) {
+        Ok(r) => r,
+        Err(x) => return x,
+    };
+    let Some(token) = bearer(&headers) else {
+        return fail(StatusCode::UNAUTHORIZED, "要先登录");
+    };
+    let accounts = &app.accounts;
+    let Some(user) = accounts.user_of(&token) else {
+        return fail(StatusCode::UNAUTHORIZED, "登录过期了，重新登录一下");
+    };
+    let label = r.name.trim().to_string();
+    if label.chars().count() > 32 {
+        return fail(StatusCode::BAD_REQUEST, "名字最多 32 个字");
+    }
+    let mut inner = accounts.inner.lock().unwrap();
+    match inner
+        .store
+        .devices
+        .iter_mut()
+        .find(|d| d.id == r.id && d.user == user)
+    {
+        Some(d) => d.label = label,
+        None => return fail(StatusCode::NOT_FOUND, "列表里没有这台设备"),
+    }
+    accounts.save(&inner);
+    reply(
+        StatusCode::OK,
+        DevicesReply {
+            devices: devices_of(&inner, &user),
+            wake: false,
+        },
+    )
+}
+
 /// `/api` 下的路由（不经过网页的访问密码：账号自己就是凭据）
 pub fn router() -> Router<Arc<App>> {
     Router::new()
@@ -533,6 +591,7 @@ pub fn router() -> Router<Arc<App>> {
         .route("/api/heartbeat", post(heartbeat))
         .route("/api/devices/forget", post(forget))
         .route("/api/devices/wake", post(wake))
+        .route("/api/devices/rename", post(rename))
 }
 
 /// 账号库存在哪里：`AIRHAND_WEB_ACCOUNTS`，默认和证书放在一起（`accounts.json`）

@@ -228,12 +228,56 @@ function GeneralPage() {
       </Group>
       <Group>
         <Row title={t("settings.name")} desc={t(web ? "settings.nameHintWeb" : "settings.nameHint")}>
-          <span className="row-value" title={app?.hostname}>
-            {app?.hostname || t("common.thisComputer")}
-          </span>
+          {web || !api.device ? (
+            <span className="row-value" title={app?.hostname}>
+              {app?.hostname || t("common.thisComputer")}
+            </span>
+          ) : (
+            <NameField current={app?.selfName || ""} fallback={app?.hostname || ""} />
+          )}
         </Row>
       </Group>
     </>
+  );
+}
+
+/** 本机名字：自己起的名字（空 = 用计算机名）。别人在列表里看到的就是它 */
+function NameField({ current, fallback }: { current: string; fallback: string }) {
+  const t = useT();
+  const [value, setValue] = useState(current);
+  const [busy, setBusy] = useState(false);
+  const [saved, setSaved] = useState(false);
+
+  useEffect(() => setValue(current), [current]);
+
+  const apply = async () => {
+    if (!api.device || busy) return;
+    setBusy(true);
+    try {
+      await api.device.setSelfName(value.trim());
+      setSaved(true);
+      window.setTimeout(() => setSaved(false), 1500);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="row-control">
+      <input
+        className="row-input"
+        value={value}
+        placeholder={fallback || t("common.thisComputer")}
+        aria-label={t("settings.name")}
+        onChange={(e) => setValue(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") void apply();
+        }}
+      />
+      <button className="primary small" disabled={busy} onClick={() => void apply()}>
+        {saved ? t("common.saved") : t("common.save")}
+      </button>
+    </div>
   );
 }
 

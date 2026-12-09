@@ -198,6 +198,14 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
     val codeFocus = remember { FocusRequester() }
     fun go(c: String) = if (preferTerminal) openTerminal(c) else connect(c)
 
+    /** 同账号列表里点的一台：带着配对码开始连接 */
+    fun accountConnect(c: String, pairing: String?) {
+        val parsed = Code.parse(c) ?: return
+        error = null
+        errorCode = null
+        app.startSession(parsed, viewOnly = false, pairing = pairing)
+    }
+
     /** 点了"终端" / "连接"：记住这种连法；控制码输满了就连，没输满就回到输入框（输满时按这种连法连） */
     fun choose(terminalMode: Boolean) {
         if (preferTerminal != terminalMode) app.updateSettings { it.copy(preferTerminal = terminalMode) }
@@ -224,7 +232,8 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
         }
 
         // 账号：同账号的设备互相看得见（见 AccountCard.kt）
-        item { AccountCard(onConnect = { go(it) }) }
+        // 同账号的设备：带着对方报上来的配对码直接连（不用再输配对码）
+        item { AccountCard(onConnect = { code, pairing -> accountConnect(code, pairing) }) }
 
         item {
             Card(

@@ -23,8 +23,9 @@ const HEARTBEAT_MS = 60_000;
 export function useAccountHeartbeat() {
   const signedIn = useStore((s) => s.account?.signedIn ?? false);
   const code = useStore((s) => s.host?.code ?? null);
+  const pairing = useStore((s) => s.host?.pairing ?? null);
   // 设备名：桌面版就是计算机名（见 AppInfo.hostname）
-  const name = useStore((s) => s.app?.hostname ?? "");
+  const name = useStore((s) => (s.app?.selfName || s.app?.hostname) ?? "");
 
   useEffect(() => {
     const link = api.account;
@@ -44,7 +45,7 @@ export function useAccountHeartbeat() {
     let stop = false;
     const beat = () => {
       void link
-        .heartbeat(name, "pc", code)
+        .heartbeat(name, "pc", code, pairing)
         .then((d) => {
           if (!stop) {
             store.setAccountDevices(d);
@@ -62,7 +63,7 @@ export function useAccountHeartbeat() {
       stop = true;
       window.clearInterval(timer);
     };
-  }, [signedIn, code, name]);
+  }, [signedIn, code, name, pairing]);
 
   // 没在报心跳（例如没本机控制码）也照样刷列表
   useEffect(() => {
@@ -110,7 +111,8 @@ export function AccountDevices() {
   };
 
   const open = (d: AccountDevice) => {
-    void openSession(d.code, presetSettings(preset, bestCodec(decoders)));
+    // 同账号的设备带着它报上来的配对码连：对方直接放行，不再弹"输入配对码"
+    void openSession(d.code, presetSettings(preset, bestCodec(decoders)), { pairing: d.pairing ?? undefined });
   };
 
   /**

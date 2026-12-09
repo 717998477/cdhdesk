@@ -143,6 +143,7 @@ const en: Record<MsgKey, Msg> = {
   "security.customHint": "Six digits",
   "security.customPlaceholder": "e.g. 123456",
   "common.custom": "Custom",
+  "common.saved": "Saved",
   "common.save": "Save",
   "common.cancel": "Cancel",
   "security.paired": "Paired devices",

@@ -149,6 +149,7 @@ export default {
   "security.customHint": "填一个 6 位数字",
   "security.customPlaceholder": "例如 123456",
   "common.custom": "自定义",
+  "common.saved": "已保存",
   "common.save": "保存",
   "common.cancel": "取消",
   "security.paired": "已配对的设备",
