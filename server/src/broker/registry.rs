@@ -377,6 +377,25 @@ impl Broker {
         Ok((code, barrier))
     }
 
+    /// 后台管理：立即释放一个控制码（把在线的那个也断开、绑定和作废记录都删掉，马上能给别人用）
+    pub(super) fn forget(&self, code: u32) -> bool {
+        let mut hosts = self.hosts.lock();
+        let online = hosts.remove(&code).is_some_and(|h| {
+            h.conn.close(VarInt::from_u32(close::RELEASED), b"released");
+            true
+        });
+        self.reserved.lock().remove(&code);
+        let gone = self.bindings.lock().forget(code);
+        online || gone
+    }
+
+    /// 后台管理：现在绑定着的控制码和最后露面的时候（最近的在前）
+    pub(super) fn codes(&self) -> Vec<(u32, i64)> {
+        let mut list = self.bindings.lock().bound_codes();
+        list.sort_by(|a, b| b.1.cmp(&a.1));
+        list
+    }
+
     fn announce(&self, conn_id: u64, code: u32) {
         let mut hosts = self.hosts.lock();
         let Some(h) = hosts.get_mut(&code).filter(|h| h.conn_id == conn_id) else {
