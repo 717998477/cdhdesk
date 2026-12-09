@@ -139,8 +139,15 @@ async fn main() -> Result<()> {
         env("AIRHAND_WEB_CERT").as_deref().map(Path::new),
         data.as_deref(),
     ));
+    let admin_url = env("AIRHAND_ADMIN_URL").map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+    let admin_token = env("AIRHAND_ADMIN_TOKEN").unwrap_or_default();
+    if admin_url.is_some() {
+        info!("admin page can list and release control codes on the relay");
+    }
     let app = Arc::new(http::App {
         link: Arc::new(link),
+        admin_url,
+        admin_token,
         auth: std::sync::Mutex::new(password.map(|p| Arc::new(auth::Auth::new(p)))),
         password_file,
         accounts,

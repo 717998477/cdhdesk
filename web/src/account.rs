@@ -678,6 +678,8 @@ async fn account_password(State(app): State<Arc<App>>, headers: HeaderMap, body:
 #[derive(Serialize)]
 pub struct AdminDevice {
     pub id: String,
+    /// 配对码（第一次连这台要输的）
+    pub pairing: String,
     /// 它自己报的名字
     pub name: String,
     /// 列表里给它起的名字（空 = 用它自己报的）
@@ -719,6 +721,7 @@ impl Accounts {
                     .filter(|d| d.user == u.id)
                     .map(|d| AdminDevice {
                         id: d.id.clone(),
+                        pairing: d.pairing.clone(),
                         name: d.name.clone(),
                         label: d.label.clone(),
                         kind: d.kind.clone(),
@@ -731,18 +734,59 @@ impl Accounts {
             .collect()
     }
 
-    /// 后台管理：从账号里删掉一台设备（它那个控制码的记录也跟着没了；那台再回来会重新登记）
-    /// 返回删掉的数量
-    pub fn admin_delete_device(&self, id: &str) -> usize {
+    /// 后台管理：从账号里删掉一台设备（它那个控制码的记录也跟着没了；那台再回来会重新登记）。
+    /// 返回它原来用的控制码（没有这台时是 `None`）：调用方拿它去让中继立即释放
+    pub fn admin_delete_device(&self, id: &str) -> Option<String> {
         let mut inner = self.inner.lock().unwrap();
-        let before = inner.store.devices.len();
+        let code = inner
+            .store
+            .devices
+            .iter()
+            .find(|d| d.id == id)
+            .map(|d| d.code.clone())?;
         inner.store.devices.retain(|d| d.id != id);
-        let gone = before - inner.store.devices.len();
-        if gone > 0 {
-            self.save(&inner);
-            info!(device = id, "device removed from an account (admin)");
+        self.save(&inner);
+        info!(device = id, "device removed from an account (admin)");
+        Some(code)
+    }
+
+    /// 后台管理：改账号的用户名（不用原口令）。返回 `Err` 是名字不合格 / 撞名
+    pub fn admin_rename_user(&self, id: &str, name: &str) -> Result<String, String> {
+        let name = name.trim().to_string();
+        if name.chars().count() < 2 || name.chars().count() > NAME_MAX {
+            return Err("用户名要 2–24 个字符".into());
         }
-        gone
+        let key = name.to_lowercase();
+        let mut inner = self.inner.lock().unwrap();
+        if inner.store.users.iter().any(|u| u.id != id && u.key == key) {
+            return Err("这个用户名已经有人用了".into());
+        }
+        let Some(u) = inner.store.users.iter_mut().find(|u| u.id == id) else {
+            return Err("没有这个账号".into());
+        };
+        u.name = name.clone();
+        u.key = key;
+        self.save(&inner);
+        info!(user = %name, "account renamed (admin)");
+        Ok(name)
+    }
+
+    /// 后台管理：直接给账号设一个新口令（不用原口令）
+    pub fn admin_set_password(&self, id: &str, next: &str) -> Result<(), String> {
+        if next.chars().count() < PASSWORD_MIN || next.chars().count() > PASSWORD_MAX {
+            return Err("口令要 6–64 个字符".into());
+        }
+        let mut inner = self.inner.lock().unwrap();
+        let Some(u) = inner.store.users.iter_mut().find(|u| u.id == id) else {
+            return Err("没有这个账号".into());
+        };
+        let salt = random_id();
+        u.hash = hash_password(&salt, next);
+        u.salt = salt;
+        let name = u.name.clone();
+        self.save(&inner);
+        info!(user = %name, "account password reset (admin)");
+        Ok(())
     }
 
     /// 后台管理：整个账号删掉（它的设备记录、登录会话一起清掉）。返回删掉的设备数

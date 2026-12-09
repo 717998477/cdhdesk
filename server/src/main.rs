@@ -15,8 +15,12 @@
 //!   （不低于 `AIRHAND_MAX_SESSIONS`；带重连凭证的也算）
 //! * `AIRHAND_MAX_FILE_SIZE` 剪贴板传文件时一次粘贴经中转最多传多少，默认 `50MiB`（可以写 `512KiB`、`2GiB`、字节数；
 //!   `0`：中转不传文件，只能走直连；`unlimited`：不限）。直连通着时不受它限制（见 `airhand_proto::files`）
+//! * `AIRHAND_ADMIN_LISTEN`  后台管理端口的地址（例如 `0.0.0.0:6679`），不设就不开。只给网页控制台用，
+//!   能列出/立即释放控制码，见 [`admin`]；要同时设 `AIRHAND_ADMIN_TOKEN`（两边一样的口令）
+//! * `AIRHAND_ADMIN_TOKEN`   后台管理端口的令牌
 //! * `RUST_LOG`              日志级别，默认 `info`
 
+mod admin;
 mod broker;
 mod codes;
 mod tls;
@@ -199,6 +203,8 @@ async fn main() -> Result<()> {
         file_limit,
     })?;
     tokio::spawn(broker.clone().janitor());
+    // 网页控制台的"管理"页用的后台端口（设了 AIRHAND_ADMIN_LISTEN / AIRHAND_ADMIN_TOKEN 才开）
+    admin::spawn(broker.clone());
     {
         let broker = broker.clone();
         tokio::spawn(async move {

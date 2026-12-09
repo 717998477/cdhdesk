@@ -26,6 +26,12 @@ pub fn router() -> Router<Arc<App>> {
             "/admin/api/password",
             get(password_state).post(set_password),
         )
+        // 账号：改名 / 免原口令改口令
+        .route("/admin/api/user/rename", post(rename_user))
+        .route("/admin/api/user/password", post(set_user_password))
+        // 中继上占着的控制码（含没登录账号的那台）：删了立即释放
+        .route("/admin/api/codes", get(codes))
+        .route("/admin/api/codes/release", post(release_code))
 }
 
 fn reply<T: Serialize>(code: StatusCode, body: T) -> Response {
@@ -85,8 +91,15 @@ async fn delete_device(State(app): State<Arc<App>>, body: Bytes) -> Response {
         Ok(d) => d,
         Err(r) => return r,
     };
-    if app.accounts.admin_delete_device(d.id.trim()) == 0 {
+    let Some(code) = app.accounts.admin_delete_device(d.id.trim()) else {
         return fail(StatusCode::NOT_FOUND, "列表里没有这台设备");
+    };
+    // 删了就从服务器上一起放掉：不然这个码要等它闲置很久（或者对方换码后 7 天）才能给别人用
+    if !code.is_empty() {
+        let released = release(&app, &code).await;
+        if !released {
+            info!(code, "device deleted, but the relay did not release the code");
+        }
     }
     view(&app)
 }
@@ -100,8 +113,118 @@ async fn delete_user(State(app): State<Arc<App>>, body: Bytes) -> Response {
         Ok(d) => d,
         Err(r) => return r,
     };
+    // 这个账号的所有设备都删掉，控制码也一起从服务器上放掉
+    let codes: Vec<String> = app
+        .accounts
+        .admin_users()
+        .into_iter()
+        .find(|u| u.id == d.id.trim())
+        .map(|u| u.devices.into_iter().map(|x| x.code).collect())
+        .unwrap_or_default();
     app.accounts.admin_delete_user(d.id.trim());
+    for code in codes.iter().filter(|c| !c.is_empty()) {
+        release(&app, code).await;
+    }
     view(&app)
+}
+
+async fn rename_user(State(app): State<Arc<App>>, body: Bytes) -> Response {
+    #[derive(Deserialize)]
+    struct Rename {
+        id: String,
+        name: String,
+    }
+    let r: Rename = match read(&body) {
+        Ok(r) => r,
+        Err(x) => return x,
+    };
+    match app.accounts.admin_rename_user(r.id.trim(), &r.name) {
+        Ok(_) => view(&app),
+        Err(e) => fail(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn set_user_password(State(app): State<Arc<App>>, body: Bytes) -> Response {
+    #[derive(Deserialize)]
+    struct Reset {
+        id: String,
+        next: String,
+    }
+    let r: Reset = match read(&body) {
+        Ok(r) => r,
+        Err(x) => return x,
+    };
+    match app.accounts.admin_set_password(r.id.trim(), &r.next) {
+        Ok(()) => view(&app),
+        Err(e) => fail(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+/// 中继上现在绑定着的控制码（包括没有登录账号的那些设备）：`code` / `last_seen` / `in_accounts`
+async fn codes(State(app): State<Arc<App>>) -> Response {
+    let Some(url) = &app.admin_url else {
+        return fail(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "没设中继的管理端口（启动时设 AIRHAND_ADMIN_URL / AIRHAND_ADMIN_TOKEN）",
+        );
+    };
+    let list = match relay_get(url, &app.admin_token, "/codes").await {
+        Ok(list) => list,
+        Err(e) => return fail(StatusCode::BAD_GATEWAY, format!("中继没有回答：{e}")),
+    };
+    let known: Vec<String> = app
+        .accounts
+        .admin_users()
+        .into_iter()
+        .flat_map(|u| u.devices.into_iter().map(|d| d.code.replace(' ', "")))
+        .filter(|c| !c.is_empty())
+        .collect();
+    #[derive(Serialize)]
+    struct Row {
+        code: String,
+        last_seen: i64,
+        /// 这个码在账号的列表里有没有对应的设备（没有就是"没登录账号、只连了中继"的）
+        in_accounts: bool,
+    }
+    let rows: Vec<Row> = list
+        .into_iter()
+        .map(|(code, last_seen)| Row {
+            in_accounts: known.contains(&code.replace(' ', "")),
+            code,
+            last_seen,
+        })
+        .collect();
+    reply(StatusCode::OK, rows)
+}
+
+async fn release_code(State(app): State<Arc<App>>, body: Bytes) -> Response {
+    #[derive(Deserialize)]
+    struct Release {
+        code: String,
+    }
+    let r: Release = match read(&body) {
+        Ok(r) => r,
+        Err(x) => return x,
+    };
+    if !release(&app, r.code.trim()).await {
+        return fail(
+            StatusCode::BAD_GATEWAY,
+            "中继没有回答（或者没有设 AIRHAND_ADMIN_URL / AIRHAND_ADMIN_TOKEN）",
+        );
+    }
+    reply(StatusCode::OK, serde_json::json!({ "released": true }))
+}
+
+/// 让中继立即释放一个控制码。返回有没有成功
+async fn release(app: &App, code: &str) -> bool {
+    let Some(url) = &app.admin_url else {
+        return false;
+    };
+    let body = serde_json::json!({ "code": code }).to_string();
+    matches!(
+        relay_post(url, &app.admin_token, "/release", &body).await,
+        Ok(true)
+    )
 }
 
 #[derive(Serialize)]
@@ -179,4 +302,74 @@ fn basic_password(headers: &HeaderMap) -> Option<String> {
         .ok()?;
     let decoded = String::from_utf8_lossy(&decoded).to_string();
     Some(decoded.split_once(':').map_or("", |(_, p)| p).to_string())
+}
+
+/// 跟中继的后台端口说一句话（`url` 形如 `airhand-server:6679`，没有协议前缀）。
+/// 用裸 TCP 拼一行请求：那边就是个小服务，不值得为它拉一个 HTTP 客户端进来。
+async fn relay_call(url: &str, token: &str, method: &str, path: &str, body: Option<&str>) -> Result<String, String> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let addr = url
+        .trim()
+        .trim_start_matches("http://")
+        .trim_start_matches("https://")
+        .trim_end_matches('/');
+    let mut stream = tokio::net::TcpStream::connect(addr)
+        .await
+        .map_err(|e| format!("连不上 {addr}：{e}"))?;
+    let body = body.unwrap_or("");
+    let head = format!(
+        "{method} {path} HTTP/1.1\r\nhost: {addr}\r\nx-admin-token: {token}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(head.as_bytes()).await.map_err(|e| e.to_string())?;
+    if !body.is_empty() {
+        stream.write_all(body.as_bytes()).await.map_err(|e| e.to_string())?;
+    }
+    stream.flush().await.map_err(|e| e.to_string())?;
+    let mut buf = Vec::new();
+    let read = tokio::time::timeout(
+        std::time::Duration::from_secs(8),
+        stream.read_to_end(&mut buf),
+    )
+    .await
+    .map_err(|_| "超时".to_string())?
+    .map_err(|e| e.to_string())?;
+    let _ = read;
+    let split = buf
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or_else(|| "回答不完整".to_string())?;
+    let head = String::from_utf8_lossy(&buf[..split]).to_string();
+    let status: u16 = head
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(|| "看不懂的回答".to_string())?;
+    let body = String::from_utf8_lossy(&buf[split + 4..]).to_string();
+    if status != 200 {
+        return Err(format!("中继回了 {status}: {body}"));
+    }
+    Ok(body)
+}
+
+/// 中继上绑定着的控制码（`code` 已格式化成 6 位字符）
+async fn relay_get(url: &str, token: &str, path: &str) -> Result<Vec<(String, i64)>, String> {
+    let body = relay_call(url, token, "GET", path, None).await?;
+    #[derive(serde::Deserialize)]
+    struct Row {
+        code: String,
+        #[serde(default)]
+        last_seen: i64,
+    }
+    let rows: Vec<Row> = serde_json::from_str(&body).map_err(|e| e.to_string())?;
+    Ok(rows.into_iter().map(|r| (r.code, r.last_seen)).collect())
+}
+
+async fn relay_post(url: &str, token: &str, path: &str, body: &str) -> Result<bool, String> {
+    let text = relay_call(url, token, "POST", path, Some(body)).await?;
+    Ok(serde_json::from_str::<serde_json::Value>(&text)
+        .ok()
+        .and_then(|v| v.get("released").and_then(|b| b.as_bool()))
+        .unwrap_or(true))
 }

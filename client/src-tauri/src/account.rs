@@ -163,6 +163,28 @@ const HEARTBEAT_IDLE: Duration = Duration::from_secs(15);
 /// 报了心跳之后隔多久再报（和前端一样一分钟一次，别人最多一两分钟看不到）
 const HEARTBEAT_EVERY: Duration = Duration::from_secs(60);
 
+/// 后台心跳用的本机信息（控制码、配对码）
+pub struct HostInfo {
+    /// 6 位控制码（已经格式化成字母数字）
+    pub code: String,
+    /// 配对码；没开或者读不出来时 `None`
+    pub pairing: Option<String>,
+}
+
+type HostProvider = Box<dyn Fn() -> Option<HostInfo> + Send + Sync>;
+
+/// 从正在运行的被控端拿控制码（`lib.rs` 注册）。为什么不直接读配置文件：安装版的密钥是系统服务
+/// （SYSTEM）用 DPAPI 加密的，托盘进程解不开，读出来就没有控制码，心跳会一直被跳过，
+/// 别人看到的就是"关掉窗口过一会就离线"。
+static HOST: std::sync::Mutex<Option<HostProvider>> = std::sync::Mutex::new(None);
+
+/// 注册"从运行中的被控端取控制码"的办法：进程里只调一次
+pub fn provide_host(f: impl Fn() -> Option<HostInfo> + Send + Sync + 'static) {
+    if let Ok(mut h) = HOST.lock() {
+        *h = Some(Box::new(f));
+    }
+}
+
 /// 开始后台报心跳：进程里只调一次（见 `lib.rs` 的 setup）。关掉窗口不影响它。
 pub fn start_heartbeat() {
     std::thread::Builder::new()
@@ -192,16 +214,24 @@ fn beat_once() -> Beat {
     if token().is_none() {
         return Beat::Skip;
     }
-    // 每次都读配置文件：控制码 / 配对码 / 本机名可能刚被改过（见 `config::settings_now`）
-    let settings = crate::config::settings_now();
-    let Some(code) = settings.code().map(|r| airhand_proto::code_chars(r.code)) else {
-        return Beat::Skip;
-    };
     let name = crate::config::self_name();
-    // 配对码是明文的状态（没解出来时是空的）
-    let pairing_text = crate::config::host_security().pairing.code;
-    let pairing = (!pairing_text.trim().is_empty()).then_some(pairing_text.as_str());
-    match heartbeat(&name, "pc", &code, pairing) {
+    // 先从运行中的被控端取（控制码、配对码都是它现在真正在用的），取不到再退回读配置文件
+    let from_host = HOST.lock().ok().and_then(|h| h.as_ref().and_then(|f| f()));
+    let (code, pairing) = match from_host {
+        Some(h) => (h.code, h.pairing),
+        None => {
+            // 每次都读配置文件：控制码可能刚被改过（见 `config::settings_now`）
+            let settings = crate::config::settings_now();
+            let Some(code) = settings.code().map(|r| airhand_proto::code_chars(r.code)) else {
+                return Beat::Skip;
+            };
+            // 配对码是明文的状态（没解出来时是空的）
+            let pairing_text = crate::config::host_security().pairing.code;
+            let pairing = (!pairing_text.trim().is_empty()).then_some(pairing_text);
+            (code, pairing)
+        }
+    };
+    match heartbeat(&name, "pc", &code, pairing.as_deref()) {
         Ok(_list) => Beat::Sent,
         Err(e) => {
             tracing::debug!("account heartbeat failed: {e:#}");

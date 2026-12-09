@@ -41,6 +41,9 @@ pub struct App {
     pub auth: std::sync::Mutex<Option<Arc<Auth>>>,
     /// 改过的密码写在这里（重启之后还是新的）；`None`：不改（只用环境变量）
     pub password_file: Option<std::path::PathBuf>,
+    /// 中继的后台管理端口（`airhand-server:6679`）和令牌；都没设时后台管理页看不到中继上的控制码
+    pub admin_url: Option<String>,
+    pub admin_token: String,
     /// 账号与"我的设备"（见 [`crate::account`]）
     pub accounts: Arc<account::Accounts>,
     /// 网页控制台的身份（端到端加密，见 [`crate::identity`]）：所有标签页共用，配对过的电脑靠它认出这个控制台

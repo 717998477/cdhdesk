@@ -243,12 +243,32 @@ export function allowClose(): boolean {
     store.setConfirm({ kind: "close", sessions: n });
     return false;
   }
+  // 有托盘：把窗口藏起来，从托盘再打开是"显示"而不是重建 WebView（重建要重新加载界面，白屏几秒）。
+  // 没有托盘（某些 Linux 桌面）就只能真的关，不然没地方再打开它
+  if (tray) {
+    // 我的设备还没存完：存完再藏
+    if (unsaved > 0) void devicesSaved().then(hideWindow);
+    else hideWindow();
+    return false;
+  }
   // 我的设备还没存完：存完再关
   if (unsaved > 0) {
     void devicesSaved().then(() => api.frame?.destroy());
     return false;
   }
   return true;
+}
+
+/** 这台电脑上有没有托盘图标：有的话关窗口只是藏起来（App 启动时问一次） */
+let tray = false;
+
+export function setTrayAvailable(available: boolean) {
+  tray = available;
+}
+
+/** 把窗口藏起来（有托盘时才算数，见 [`hide_console`]） */
+function hideWindow() {
+  void api.frame?.hide();
 }
 
 /** 用户确认之后关闭窗口 */

@@ -42,6 +42,8 @@ function windowFrame(): WindowFrame {
     onResized: (cb) => unlistenLater(w.onResized(() => cb())),
     close: () => w.close(),
     destroy: () => w.destroy(),
+    hide: () => invoke<boolean>("hide_console"),
+    trayAvailable: () => invoke<boolean>("tray_available"),
     onCloseRequested: (cb) =>
       unlistenLater(
         w.onCloseRequested((e) => {

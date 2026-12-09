@@ -1,4 +1,5 @@
-// 网页控制台的"管理"：已注册的账号、它们的设备（控制码）、删掉占着控制码的旧记录、改访问密码。
+// 网页控制台的"管理"：已注册的账号（改名 / 免原口令改口令 / 删除）、它们的设备（控制码、配对码）、
+// 中继上还占着的控制码（含没登录账号的那台）、控制台的访问密码。
 //
 // 只在网页版（api.kind === "web"）出现：这些接口在 /admin/api 下，靠控制台的访问密码（Cookie / Basic）鉴权。
 import { useState } from "react";
@@ -11,6 +12,7 @@ interface AdminDevice {
   label: string;
   kind: string;
   code: string;
+  pairing: string;
   seen: number;
   online: boolean;
 }
@@ -25,6 +27,12 @@ interface AdminUser {
 interface AdminView {
   users: AdminUser[];
   password_set: boolean;
+}
+
+interface RelayCode {
+  code: string;
+  last_seen: number;
+  in_accounts: boolean;
 }
 
 function when(seconds: number): string {
@@ -45,21 +53,31 @@ async function post<T>(path: string, body: unknown): Promise<T> {
   return data as T;
 }
 
-async function load(): Promise<AdminView> {
+async function load(): Promise<{ view: AdminView; codes: RelayCode[] | null }> {
   const res = await fetch("/admin/api/accounts");
   if (!res.ok) throw new Error(res.status === 401 ? "需要先登录控制台" : `HTTP ${res.status}`);
-  return (await res.json()) as AdminView;
+  const view = (await res.json()) as AdminView;
+  // 中继那边没配管理端口时这里是 503，账号列表照样能用
+  const codes = await fetch("/admin/api/codes")
+    .then((r) => (r.ok ? (r.json() as Promise<RelayCode[]>) : null))
+    .catch(() => null);
+  return { view, codes };
 }
 
 export function AdminPanel() {
   const t = useT();
   const [view, setView] = useState<AdminView | null>(null);
+  const [codes, setCodes] = useState<RelayCode[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [hint, setHint] = useState<string | null>(null);
-  // 正在等第二次确认的删除（`device:<id>` / `user:<id>`）
+  // 正在等第二次确认的删除（`device:<id>` / `user:<id>` / `code:<码>`）
   const [confirm, setConfirm] = useState<string | null>(null);
-  // 改密码
+  // 正在改的账号（`id`），以及输入框里的内容
+  const [editing, setEditing] = useState<string | null>(null);
+  const [editName, setEditName] = useState("");
+  const [editPassword, setEditPassword] = useState("");
+  // 控制台的访问密码
   const [oldPw, setOldPw] = useState("");
   const [newPw, setNewPw] = useState("");
   const [pwHint, setPwHint] = useState<string | null>(null);
@@ -68,7 +86,9 @@ export function AdminPanel() {
     setBusy(true);
     setError(null);
     try {
-      setView(await load());
+      const r = await load();
+      setView(r.view);
+      setCodes(r.codes);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -103,7 +123,8 @@ export function AdminPanel() {
     setError(null);
     try {
       setView(await post<AdminView>("/admin/api/device/delete", { id: d.id }));
-      setHint(t("admin.deleted"));
+      setCodes((await load()).codes);
+      setHint(t("admin.deletedReleased"));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -122,11 +143,62 @@ export function AdminPanel() {
     setError(null);
     try {
       setView(await post<AdminView>("/admin/api/user/delete", { id: u.id }));
-      setHint(t("admin.deleted"));
+      setCodes((await load()).codes);
+      setHint(t("admin.deletedReleased"));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setConfirm(null);
+      setBusy(false);
+    }
+  };
+
+  const releaseCode = async (code: string) => {
+    if (confirm !== `code:${code}`) {
+      setConfirm(`code:${code}`);
+      setHint(t("admin.confirmRelease"));
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await post("/admin/api/codes/release", { code });
+      setCodes((await load()).codes);
+      setHint(t("admin.released"));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setConfirm(null);
+      setBusy(false);
+    }
+  };
+
+  const saveName = async (u: AdminUser) => {
+    setBusy(true);
+    setError(null);
+    try {
+      setView(await post<AdminView>("/admin/api/user/rename", { id: u.id, name: editName }));
+      setEditing(null);
+      setEditName("");
+      setHint(t("admin.renamed"));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const saveUserPassword = async (u: AdminUser) => {
+    setBusy(true);
+    setError(null);
+    try {
+      setView(await post<AdminView>("/admin/api/user/password", { id: u.id, next: editPassword }));
+      setEditing(null);
+      setEditPassword("");
+      setHint(t("admin.userPasswordSaved"));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
       setBusy(false);
     }
   };
@@ -150,109 +222,190 @@ export function AdminPanel() {
     }
   };
 
+  // 中继上占着、但账号列表里没有的（没登录账号的设备，或者删账号后没清掉的残留）
+  const loose = codes?.filter((c) => !c.in_accounts) ?? [];
+
   return (
-    <section className="group">
-      <div className="group-head">
-        <h2>{t("admin.title")}</h2>
-        <div className="row">
-          {(busy || error || hint) && (
-            <span className={`badge ${error ? "warn" : "ok"}`}>{error ?? hint ?? ""}</span>
-          )}
-          <button className="btn" onClick={() => void refresh()} disabled={busy}>
-            <IconRefresh /> {t("admin.refresh")}
-          </button>
-        </div>
-      </div>
-      <p className="note">{t("admin.intro")}</p>
-
-      {view.users.length === 0 && <p className="note">{t("admin.empty")}</p>}
-
-      {view.users.map((u) => (
-        <div className="admin-user" key={u.id}>
-          <div className="row admin-user-head">
-            <strong>{u.name}</strong>
-            <span className="note">
-              {t("admin.registered")} {when(u.created)} · {u.devices.length} {t("admin.devices")}
-            </span>
-            <button
-              className={`btn ghost ${confirm === `user:${u.id}` ? "danger" : ""}`}
-              onClick={() => void removeUser(u)}
-              disabled={busy}
-            >
-              <IconTrash /> {confirm === `user:${u.id}` ? t("admin.confirm") : t("admin.deleteAccount")}
+    <>
+      <section className="group">
+        <div className="group-head">
+          <h2>{t("admin.title")}</h2>
+          <div className="row">
+            {(busy || error || hint) && (
+              <span className={`badge ${error ? "warn" : "ok"}`}>{error ?? hint ?? ""}</span>
+            )}
+            <button className="btn" onClick={() => void refresh()} disabled={busy}>
+              <IconRefresh /> {t("admin.refresh")}
             </button>
           </div>
-          {u.devices.length > 0 && (
-            <table className="admin-table">
-              <thead>
-                <tr>
-                  <th>{t("admin.device")}</th>
-                  <th>{t("admin.code")}</th>
-                  <th>{t("admin.state")}</th>
-                  <th>{t("admin.lastSeen")}</th>
-                  <th />
-                </tr>
-              </thead>
-              <tbody>
-                {u.devices.map((d) => (
-                  <tr key={d.id}>
-                    <td>
-                      {d.label || d.name}
-                      <span className="note"> {d.kind}</span>
-                    </td>
-                    <td className="mono">{d.code || "—"}</td>
-                    <td>{d.online ? <span className="badge ok">{t("admin.online")}</span> : <span className="badge">{t("admin.offline")}</span>}</td>
-                    <td className="note">{when(d.seen)}</td>
-                    <td>
-                      <button
-                        className={`btn ghost ${confirm === `device:${d.id}` ? "danger" : ""}`}
-                        onClick={() => void removeDevice(d)}
-                        disabled={busy}
-                      >
-                        <IconTrash /> {confirm === `device:${d.id}` ? t("admin.confirm") : t("admin.deleteDevice")}
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
         </div>
-      ))}
+        <p className="note">{t("admin.intro")}</p>
 
-      <div className="group-head" style={{ marginTop: 18 }}>
-        <h2>{t("admin.password")}</h2>
-        {pwHint && <span className={`badge ${pwHint === t("admin.passwordSaved") ? "ok" : "warn"}`}>{pwHint}</span>}
-      </div>
-      <p className="note">
-        {view.password_set ? t("admin.passwordHint") : `${t("admin.passwordHint")} ${t("admin.passwordNone")}`}
-      </p>
-      <div className="row admin-password">
-        {view.password_set && (
-          <label className="field">
-            <span>{t("admin.currentPassword")}</span>
-            <input type="password" value={oldPw} onChange={(e) => setOldPw(e.target.value)} autoComplete="current-password" />
-          </label>
+        {view.users.length === 0 && <p className="note">{t("admin.empty")}</p>}
+
+        {view.users.map((u) => (
+          <div className="admin-user" key={u.id}>
+            <div className="row admin-user-head">
+              <strong>{u.name}</strong>
+              <span className="note">
+                {t("admin.registered")} {when(u.created)} · {u.devices.length} {t("admin.devices")}
+              </span>
+              <button className="btn ghost" onClick={() => setEditing(editing === u.id ? null : u.id)} disabled={busy}>
+                {t("admin.editAccount")}
+              </button>
+              <button
+                className={`btn ghost ${confirm === `user:${u.id}` ? "danger" : ""}`}
+                onClick={() => void removeUser(u)}
+                disabled={busy}
+              >
+                <IconTrash /> {confirm === `user:${u.id}` ? t("admin.confirm") : t("admin.deleteAccount")}
+              </button>
+            </div>
+
+            {editing === u.id && (
+              <div className="row admin-password">
+                <label className="field">
+                  <span>{t("admin.newName")}</span>
+                  <input value={editName} placeholder={u.name} onChange={(e) => setEditName(e.target.value)} />
+                </label>
+                <button className="btn" disabled={busy || !editName.trim()} onClick={() => void saveName(u)}>
+                  {t("admin.saveName")}
+                </button>
+                <label className="field">
+                  <span>{t("admin.newPassword")}</span>
+                  <input
+                    type="password"
+                    value={editPassword}
+                    onChange={(e) => setEditPassword(e.target.value)}
+                    placeholder={t("admin.passwordPlaceholder")}
+                    autoComplete="new-password"
+                  />
+                </label>
+                <button className="btn" disabled={busy || !editPassword} onClick={() => void saveUserPassword(u)}>
+                  {t("admin.resetPassword")}
+                </button>
+              </div>
+            )}
+
+            {u.devices.length > 0 && (
+              <table className="admin-table">
+                <thead>
+                  <tr>
+                    <th>{t("admin.device")}</th>
+                    <th>{t("admin.code")}</th>
+                    <th>{t("admin.pairing")}</th>
+                    <th>{t("admin.state")}</th>
+                    <th>{t("admin.lastSeen")}</th>
+                    <th />
+                  </tr>
+                </thead>
+                <tbody>
+                  {u.devices.map((d) => (
+                    <tr key={d.id}>
+                      <td>
+                        {d.label || d.name}
+                        <span className="note"> {d.kind}</span>
+                      </td>
+                      <td className="mono">{d.code || "—"}</td>
+                      <td className="mono">{d.pairing || "—"}</td>
+                      <td>
+                        {d.online ? (
+                          <span className="badge ok">{t("admin.online")}</span>
+                        ) : (
+                          <span className="badge">{t("admin.offline")}</span>
+                        )}
+                      </td>
+                      <td className="note">{when(d.seen)}</td>
+                      <td>
+                        <button
+                          className={`btn ghost ${confirm === `device:${d.id}` ? "danger" : ""}`}
+                          onClick={() => void removeDevice(d)}
+                          disabled={busy}
+                        >
+                          <IconTrash /> {confirm === `device:${d.id}` ? t("admin.confirm") : t("admin.deleteDevice")}
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        ))}
+      </section>
+
+      <section className="group">
+        <div className="group-head">
+          <h2>{t("admin.relayTitle")}</h2>
+        </div>
+        <p className="note">{t("admin.relayHint")}</p>
+        {codes === null && <p className="note">{t("admin.relayOffline")}</p>}
+        {codes !== null && loose.length === 0 && <p className="note">{t("admin.relayEmpty")}</p>}
+        {loose.length > 0 && (
+          <table className="admin-table">
+            <thead>
+              <tr>
+                <th>{t("admin.code")}</th>
+                <th>{t("admin.lastSeen")}</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {loose.map((c) => (
+                <tr key={c.code}>
+                  <td className="mono">{c.code}</td>
+                  <td className="note">{when(c.last_seen)}</td>
+                  <td>
+                    <button
+                      className={`btn ghost ${confirm === `code:${c.code}` ? "danger" : ""}`}
+                      onClick={() => void releaseCode(c.code)}
+                      disabled={busy}
+                    >
+                      <IconTrash /> {confirm === `code:${c.code}` ? t("admin.confirm") : t("admin.release")}
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         )}
-        <label className="field">
-          <span>{t("admin.newPassword")}</span>
-          <input
-            type="password"
-            value={newPw}
-            onChange={(e) => setNewPw(e.target.value)}
-            placeholder={t("admin.passwordPlaceholder")}
-            autoComplete="new-password"
-          />
-        </label>
-        <button className="btn" onClick={() => void savePassword()} disabled={busy || !newPw}>
-          {t("admin.savePassword")}
-        </button>
-      </div>
-      {!view.password_set && (
+      </section>
+
+      <section className="group">
+        <div className="group-head">
+          <h2>{t("admin.password")}</h2>
+          {pwHint && <span className={`badge ${pwHint === t("admin.passwordSaved") ? "ok" : "warn"}`}>{pwHint}</span>}
+        </div>
         <p className="note">
-          <IconWarn /> {t("admin.warnNoPassword")}
+          {view.password_set ? t("admin.passwordHint") : `${t("admin.passwordHint")} ${t("admin.passwordNone")}`}
         </p>
-      )}
-    </section>
+        <div className="row admin-password">
+          {view.password_set && (
+            <label className="field">
+              <span>{t("admin.currentPassword")}</span>
+              <input type="password" value={oldPw} onChange={(e) => setOldPw(e.target.value)} autoComplete="current-password" />
+            </label>
+          )}
+          <label className="field">
+            <span>{t("admin.newPassword")}</span>
+            <input
+              type="password"
+              value={newPw}
+              onChange={(e) => setNewPw(e.target.value)}
+              placeholder={t("admin.passwordPlaceholder")}
+              autoComplete="new-password"
+            />
+          </label>
+          <button className="btn" onClick={() => void savePassword()} disabled={busy || !newPw}>
+            {t("admin.savePassword")}
+          </button>
+        </div>
+        {!view.password_set && (
+          <p className="note">
+            <IconWarn /> {t("admin.warnNoPassword")}
+          </p>
+        )}
+      </section>
+    </>
   );
 }

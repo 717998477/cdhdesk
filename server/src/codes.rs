@@ -400,6 +400,30 @@ impl Bindings {
         changed
     }
 
+    /// 后台管理"立即释放"：把绑定和作废记录一起删掉，这个控制码马上能给别人用。
+    ///
+    /// 和 [`Bindings::retire`] 不同：不作废、不保留 7 天。还拿着旧密钥的被控端如果**先**来取回，
+    /// 靠 `issued_here` 仍然能拿回去（见 broker），所以调用方要先把在线的那个连接断开。
+    /// 返回要不要等它落盘（[`Bindings::barrier`]）
+    pub fn forget(&mut self, code: u32) -> bool {
+        let bound = self.entries.remove(&code).is_some();
+        let retired = self.retired.remove(&code).is_some();
+        if bound || retired {
+            self.persist(code);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 现在绑定着的控制码和它们最后露面的时候（后台管理列"占着码但没登记在账号里"的设备用）
+    pub fn bound_codes(&self) -> Vec<(u32, i64)> {
+        self.entries
+            .iter()
+            .map(|(code, b)| (*code, b.last_seen))
+            .collect()
+    }
+
     pub fn touch(&mut self, code: u32) {
         if let Some(b) = self.entries.get_mut(&code) {
             b.last_seen = now();

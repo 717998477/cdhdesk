@@ -373,6 +373,28 @@ fn console_title() -> String {
     "Airhand".into()
 }
 
+/// 关掉主窗口时只把它藏起来（有托盘的时候）：下次从托盘打开是"显示"而不是重建 WebView，
+/// 不会再白屏几秒。返回 false 表示这里没有托盘，窗口只能真的关掉
+#[tauri::command]
+fn hide_console(app: AppHandle) -> bool {
+    if !tray::available() {
+        return false;
+    }
+    if let Some(w) = app.get_webview_window(CONSOLE) {
+        // 有会话时先断开的逻辑在前端（见 App 的 onCloseRequested）
+        let _ = w.hide();
+    }
+    #[cfg(target_os = "macos")]
+    show_in_dock(&app, false);
+    true
+}
+
+/// 这台电脑上有没有托盘图标（有的话关窗口只是藏起来，见 [`hide_console`]）
+#[tauri::command]
+fn tray_available() -> bool {
+    tray::available()
+}
+
 /// 主窗口里换了外观：窗口本身跟着换（macOS 的标题栏、窗口的底色），记进 config.toml
 fn apply_theme(app: &AppHandle, theme: theme::Theme) {
     let state = app.state::<AppState>();
@@ -1288,6 +1310,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             console_url,
+            hide_console,
+            tray_available,
             set_language,
             set_theme,
             host_state,
@@ -1338,7 +1362,19 @@ pub fn run() {
                 }
                 Err(e) => warn!("can't find the app data directory: {e}"),
             }
-            // 账号心跳放在后台（不在网页里）：关掉主窗口、只剩托盘时也要保持在线
+            // 账号心跳放在后台（不在网页里）：关掉主窗口、只剩托盘时也要保持在线。
+            // 控制码从运行中的被控端取（配置文件里的密钥托盘进程解不开，见 account::provide_host）
+            {
+                let hb = handle.clone();
+                account::provide_host(move || {
+                    let view = host_view(&hb.state::<AppState>());
+                    let code = view.code?;
+                    Some(account::HostInfo {
+                        code,
+                        pairing: view.pairing,
+                    })
+                });
+            }
             account::start_heartbeat();
             // macOS：第一次从"应用程序"文件夹运行（在 login_item_startup 记下 autostart 之前看）
             #[cfg(target_os = "macos")]

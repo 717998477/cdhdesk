@@ -95,6 +95,8 @@ mod close {
     pub const SIGNAL: u32 = 3;
     pub const REGISTER_REFUSED: u32 = 4;
     pub const TOO_MANY_CONNECTIONS: u32 = 5;
+    /// 后台管理把这个控制码释放了：被控端要拿着新码重新登记
+    pub const RELEASED: u32 = 6;
 }
 
 pub struct Config {
@@ -193,6 +195,16 @@ async fn writer_loop(mut send: SendStream, mut rx: mpsc::Receiver<ServerMsg>) {
 }
 
 impl Broker {
+    /// 后台管理：立即释放一个控制码（断开在线的那个、删掉绑定，马上能给别人用）
+    pub fn forget_code(self: &Arc<Self>, code: u32) -> bool {
+        self.forget(code)
+    }
+
+    /// 后台管理：现在绑定着的控制码和最后露面的时候
+    pub fn bound_codes(self: &Arc<Self>) -> Vec<(u32, i64)> {
+        self.codes()
+    }
+
     pub fn new(cfg: Config) -> Result<Arc<Self>> {
         let bindings = Bindings::open(cfg.db.as_deref())?;
         Ok(Arc::new(Self {

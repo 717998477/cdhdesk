@@ -767,6 +767,13 @@ export interface WindowFrame {
   close(): Promise<void>;
   /** 直接关闭，不再询问（关闭控制台 = 断开所有会话；本机的被控端不受影响） */
   destroy(): Promise<void>;
+  /**
+   * 把窗口藏起来（有托盘时"关闭"就是这个，见 action 里的 allowClose）：下次从托盘打开只是显示，
+   * 不再重建 WebView（那样每次都要重新加载界面，白屏几秒）。返回 false 表示这里只能真的关（没有托盘）
+   */
+  hide(): Promise<boolean>;
+  /** 这台电脑上有没有托盘图标 */
+  trayAvailable(): Promise<boolean>;
   /** 用户要关闭窗口：回调返回 false 时先不关（界面询问之后再调用 destroy）。返回取消订阅的函数 */
   onCloseRequested(cb: () => boolean): () => void;
 }
