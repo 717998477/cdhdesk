@@ -7,23 +7,32 @@
 
 use std::fs::{File, Metadata};
 use std::io::{Read, Seek, SeekFrom};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use airhand_proto::files::{FileEntry, FileError, FileKind, valid_name};
+use airhand_proto::files::{FileEntry, FileError, FileKind, MAX_DEPTH, valid_name};
 
-use super::Provider;
+use super::{Provider, matches_offered_root};
+
+/// 协议里的名字要原样对应本机的一个普通路径段。Windows 上冒号还能指定盘符或 NTFS 数据流。
+fn valid_local_name(name: &str) -> bool {
+    valid_name(name)
+        && (!cfg!(windows) || !name.contains(':'))
+        && Path::new(name)
+            .components()
+            .eq([Component::Normal(name.as_ref())])
+}
 
 /// 本机磁盘上的一组文件（见模块说明）
 pub struct LocalFs {
-    /// 公告里的每一项：名称、真实的路径、样子
-    roots: Vec<(String, PathBuf, FileEntry)>,
+    /// 公告里的每一项：真实的路径、公告时的名称和类型等信息
+    roots: Vec<(PathBuf, FileEntry)>,
 }
 
 impl LocalFs {
     /// 用户选中的这些路径（剪贴板里的）。不存在的、名字不是 UTF-8 的、重名的不要
     pub fn new(paths: &[PathBuf]) -> Self {
-        let mut roots: Vec<(String, PathBuf, FileEntry)> = Vec::new();
+        let mut roots: Vec<(PathBuf, FileEntry)> = Vec::new();
         for p in paths {
             // 用户选中的是链接：跟随它（见模块说明）
             let Ok(real) = std::fs::canonicalize(p) else {
@@ -40,7 +49,7 @@ impl LocalFs {
             else {
                 continue;
             };
-            if !valid_name(&name) || roots.iter().any(|(n, ..)| *n == name) {
+            if !valid_local_name(&name) || roots.iter().any(|(_, e)| e.name() == name) {
                 continue;
             }
             let kind = if meta.is_dir() {
@@ -49,7 +58,7 @@ impl LocalFs {
                 FileKind::File
             };
             let entry = FileEntry {
-                path: vec![name.clone()],
+                path: vec![name],
                 kind,
                 size: if kind == FileKind::File {
                     meta.len()
@@ -59,7 +68,7 @@ impl LocalFs {
                 mtime: mtime(&meta),
                 target: None,
             };
-            roots.push((name, real, entry));
+            roots.push((real, entry));
         }
         Self { roots }
     }
@@ -71,22 +80,22 @@ impl LocalFs {
 
     /// 公告里的那几项的真实路径（平台判断剪贴板里的是不是自己放的，见各平台的剪贴板）
     pub fn paths(&self) -> impl Iterator<Item = &Path> {
-        self.roots.iter().map(|(_, p, _)| p.as_path())
+        self.roots.iter().map(|(p, _)| p.as_path())
     }
 
     /// `path` 在本机的哪里：第一段是公告里的一项，之后的每一段都不能是链接（最后一段由调用的一方检查）
-    fn resolve(&self, path: &[String]) -> Result<PathBuf, FileError> {
-        let (first, rest) = path.split_first().ok_or(FileError::Invalid)?;
-        let (_, root, _) = self
+    fn resolve(&self, path: &[String], kind: FileKind) -> Result<PathBuf, FileError> {
+        if path.is_empty() || path.len() > MAX_DEPTH || !path.iter().all(|p| valid_local_name(p)) {
+            return Err(FileError::Invalid);
+        }
+        let (root, _) = self
             .roots
             .iter()
-            .find(|(n, ..)| n == first)
+            .find(|(_, item)| matches_offered_root(item, path, kind))
             .ok_or(FileError::NotFound)?;
         let mut full = root.clone();
+        let rest = &path[1..];
         for (i, part) in rest.iter().enumerate() {
-            if !valid_name(part) {
-                return Err(FileError::Invalid);
-            }
             full.push(part);
             // 中间的一段：必须是真的目录，不是链接
             if i + 1 < rest.len() {
@@ -102,12 +111,12 @@ impl LocalFs {
 
 impl Provider for LocalFs {
     fn items(&self) -> Vec<FileEntry> {
-        self.roots.iter().map(|(_, _, e)| e.clone()).collect()
+        self.roots.iter().map(|(_, e)| e.clone()).collect()
     }
 
     fn read_dir(&self, path: &[String]) -> Result<Vec<FileEntry>, FileError> {
         // 最上层那一项本身可以是链接（跟随过了，resolve 给的是它的真实路径）；下面的不行
-        let dir = self.resolve(path)?;
+        let dir = self.resolve(path, FileKind::Dir)?;
         let meta = std::fs::symlink_metadata(&dir).map_err(io_error)?;
         if meta.file_type().is_symlink() || !meta.is_dir() {
             return Err(FileError::NotFound);
@@ -118,7 +127,7 @@ impl Provider for LocalFs {
             let Some(name) = e.file_name().to_str().map(str::to_string) else {
                 continue;
             };
-            if !valid_name(&name) {
+            if !valid_local_name(&name) {
                 continue;
             }
             let Ok(meta) = std::fs::symlink_metadata(e.path()) else {
@@ -135,7 +144,7 @@ impl Provider for LocalFs {
         path: &[String],
         offset: u64,
     ) -> Result<(Box<dyn Read + Send>, FileEntry), FileError> {
-        let full = self.resolve(path)?;
+        let full = self.resolve(path, FileKind::File)?;
         let meta = std::fs::symlink_metadata(&full).map_err(io_error)?;
         if meta.file_type().is_symlink() || !meta.is_file() {
             return Err(FileError::Invalid);
@@ -283,6 +292,57 @@ mod tests {
             fs.open(&p(&["photos", "2024"]), 0).err(),
             Some(FileError::Invalid)
         );
+    }
+
+    #[test]
+    fn a_file_offer_never_grants_access_to_children() {
+        let t = Temp::new("file-root");
+        let root = t.0.join("item");
+        std::fs::write(&root, b"one").unwrap();
+        let fs = LocalFs::new(std::slice::from_ref(&root));
+        assert!(fs.open(&p(&["item"]), 0).is_ok());
+
+        // 即使同名文件后来被换成了目录，权限仍由原来的文件公告决定。
+        std::fs::remove_file(&root).unwrap();
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("child"), b"two").unwrap();
+        assert_eq!(fs.read_dir(&p(&["item"])), Err(FileError::NotFound));
+        assert_eq!(
+            fs.open(&p(&["item", "child"]), 0).err(),
+            Some(FileError::NotFound)
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_paths_and_streams_are_not_child_names() {
+        let t = Temp::new("components");
+        let dir = t.0.join("folder");
+        std::fs::create_dir(&dir).unwrap();
+        let fs = LocalFs::new(&[dir]);
+        for name in ["Q:", "q:relative", "draft:stream"] {
+            assert!(!valid_local_name(name), "{name:?}");
+            let path = p(&["folder", name]);
+            assert_eq!(fs.read_dir(&path), Err(FileError::Invalid), "{name:?}");
+            assert_eq!(
+                fs.open(&path, 0).err(),
+                Some(FileError::Invalid),
+                "{name:?}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_colon_in_a_unix_filename_is_preserved() {
+        let t = Temp::new("colon");
+        let dir = t.0.join("folder");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("draft:1"), b"one").unwrap();
+        let fs = LocalFs::new(&[dir]);
+        let entries = fs.read_dir(&p(&["folder"])).unwrap();
+        assert_eq!(entries[0].name(), "draft:1");
+        assert!(fs.open(&p(&["folder", "draft:1"]), 0).is_ok());
     }
 
     /// 文件夹里的链接不跟随：列成链接（带着指向的路径），打不开、也不能从它下面走

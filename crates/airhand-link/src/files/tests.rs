@@ -142,6 +142,76 @@ async fn next_offer(pair: &mut Pair) -> RemoteOffer {
         .unwrap()
 }
 
+/// 图片内容走文件流（可以比大块帧还大）；同名的普通 PNG 文件没有图片标记，不会被自动取回。
+#[tokio::test]
+async fn clipboard_bitmap_and_copied_png_file_are_distinct() {
+    let mut pair = pair(None).await;
+    let data = bytes::Bytes::from(content(airhand_proto::MAX_BULK_MSG + 123, 7));
+    let clip = pair.giver.offer_image(data.clone()).unwrap();
+    let offer = next_offer(&mut pair).await;
+    assert_eq!(offer.clip(), clip);
+    let item = &offer.items()[0];
+    assert_eq!(item.name(), "clipboard.png");
+    assert_eq!(item.size, data.len() as u64);
+    // 旧端用 open 粘贴文件，新桌面端用 image 取回位图：两者看到同一份字节。
+    assert_eq!(
+        read_all(&mut offer.open(item.path.clone(), item.size, item.mtime))
+            .await
+            .unwrap(),
+        data
+    );
+    assert_eq!(read_all(&mut offer.image().unwrap()).await.unwrap(), data);
+    offer.ready();
+    assert!(pair.giver.await_ready(Duration::from_secs(5)).await);
+
+    let t = Temp::new("plain-png");
+    let path = t.0.join("clipboard.png");
+    std::fs::write(&path, &data).unwrap();
+    pair.giver.offer(Arc::new(LocalFs::new(&[path])));
+    assert!(next_offer(&mut pair).await.image().is_none());
+    assert!(!offer.is_current());
+}
+
+#[tokio::test]
+async fn only_bounded_single_file_image_offers_can_be_fetched_as_images() {
+    let mut pair = pair(Some(1)).await;
+    assert!(pair.giver.offer_image(bytes::Bytes::new()).is_none());
+    pair.giver.offer_image(bytes::Bytes::from_static(b"png"));
+    let offer = next_offer(&mut pair).await;
+    // 位图也遵守中转限额。
+    assert_eq!(
+        read_all(&mut offer.image().unwrap()).await,
+        Err(FileError::TooLarge)
+    );
+    let entry = offer.items()[0].clone();
+    for items in [
+        vec![],
+        vec![entry.clone(), entry.clone()],
+        vec![FileEntry {
+            size: 0,
+            ..entry.clone()
+        }],
+        vec![FileEntry {
+            size: airhand_proto::files::MAX_CLIPBOARD_PNG as u64 + 1,
+            ..entry.clone()
+        }],
+        vec![FileEntry {
+            kind: FileKind::Dir,
+            ..entry
+        }],
+    ] {
+        let offer = pair
+            .taker
+            .handle(FileMsg::Offer {
+                clip: 2,
+                items,
+                png: true,
+            })
+            .unwrap();
+        assert!(offer.image().is_none());
+    }
+}
+
 /// 复制一个文件夹：取的一方列出整棵树、一个个读出来，和原来的一样；大文件（好几个额度窗口）也一样；
 /// 跳着读也对；对方放好了（Ready）给的一方就不再等
 #[tokio::test]

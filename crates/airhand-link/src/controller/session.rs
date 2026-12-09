@@ -999,6 +999,9 @@ pub(super) async fn run(
                     files_out.withdraw();
                     send_clipboard(&bulk_tx, text);
                 }
+                Clip::Image { png, .. } => {
+                    files_out.offer_image(png);
+                }
                 // 复制时只发清单，读取文件元数据可能阻塞。
                 Clip::Files(paths) => {
                     let local = tokio::task::spawn_blocking(move || LocalFs::new(&paths)).await;

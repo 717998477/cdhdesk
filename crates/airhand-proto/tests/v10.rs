@@ -410,6 +410,7 @@ fn file_formats_keep_their_wire_encoding() {
     assert_eq!((reset::CANCELLED, reset::RELAY_LIMIT), (0x10, 0x20));
     let offer = HostMsg::Files(Some(FileMsg::Offer {
         clip: 1,
+        png: false,
         items: vec![FileEntry {
             path: vec!["a".into()],
             kind: FileKind::File,

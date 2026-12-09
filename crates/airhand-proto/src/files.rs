@@ -29,7 +29,8 @@
 //!   * 给的一方给不了（文件没了、变了、没权限、经中转太大）：[`FileMsg::Failed`]。
 //! * 取用编号由取的一方分配，一个会话里严格递增；给的一方拒绝不递增的（同一把密钥不能加密两份不一样的内容）。
 //!
-//! 给的一方只给公告里的东西：路径的第一段是公告里的一项，之后的每一段都在它下面（[`valid_path`]），不能有 `..`。
+//! 给的一方只给公告里的东西：路径的第一段是公告里的一项。只有目录公告才有子路径；各段先检查协议格式（[`valid_path`]），
+//! 拼接本机路径前还要确认每段都是本机的普通文件名。
 //!
 //! # 走哪条路、经中转多大
 //!
@@ -51,6 +52,9 @@ use crate::SessionLane;
 use crate::cbor::open_enum;
 use crate::framing::PREFIX;
 use crate::handshake::SEAL_OVERHEAD;
+
+/// 位图以一个内存里的 PNG 文件公告；限制自动取回的大小（普通文件不受这个限制）。
+pub const MAX_CLIPBOARD_PNG: usize = 32 * 1024 * 1024;
 
 /// 文件流上一帧最多这么多字节的内容
 pub const CHUNK: usize = 256 * 1024;
@@ -175,6 +179,10 @@ pub enum FileMsg {
         clip: u32,
         #[n(1)]
         items: Vec<FileEntry>,
+        /// 剪贴板原来是位图而不是复制的文件：只有一项，内容为静态 RGBA8 PNG。桌面端取回后写入系统
+        /// 图片剪贴板；不认识这个字段的接收端仍可照常粘贴 / 保存 PNG 文件。
+        #[cbor(n(2), default, skip_if = "crate::session::is_false")]
+        png: bool,
     },
     /// 取的一方：公告放进本机剪贴板了（放不了也回答，别让对方一直等）
     #[n(1)]
@@ -267,7 +275,7 @@ impl FileMsg {
     }
 }
 
-/// 路径的一段合不合规矩：不是空的、`.`、`..`，没有分隔符和 NUL，不太长
+/// 协议里的路径段：不是空的、`.`、`..`，没有分隔符和 NUL，不太长。本机文件系统可能有额外限制。
 pub fn valid_name(s: &str) -> bool {
     !s.is_empty() && s != "." && s != ".." && s.len() <= MAX_NAME && !s.contains(['/', '\\', '\0'])
 }
@@ -366,6 +374,7 @@ mod tests {
             FileMsg::Offer {
                 clip: 3,
                 items: vec![entry.clone()],
+                png: false,
             },
             FileMsg::Ready { clip: 3 },
             FileMsg::List {
@@ -411,6 +420,52 @@ mod tests {
                 _ => assert_eq!(lane, SessionLane::Control),
             }
         }
+    }
+
+    #[test]
+    fn bitmap_offers_are_compatible_with_file_only_peers() {
+        #[derive(Encode, Decode)]
+        enum Old {
+            #[n(0)]
+            Offer {
+                #[n(0)]
+                clip: u32,
+                #[n(1)]
+                items: Vec<FileEntry>,
+            },
+        }
+        let items = vec![FileEntry {
+            path: vec!["clipboard.png".into()],
+            kind: FileKind::File,
+            size: 80,
+            mtime: None,
+            target: None,
+        }];
+        let new = FileMsg::Offer {
+            clip: 5,
+            items: items.clone(),
+            png: true,
+        };
+        let wire = minicbor::to_vec(&new).unwrap();
+        assert_eq!(minicbor::decode::<FileMsg>(&wire).unwrap(), new);
+        let Old::Offer {
+            clip,
+            items: old_items,
+        } = minicbor::decode(&wire).unwrap();
+        assert_eq!((clip, &old_items), (5, &items));
+        let wire = minicbor::to_vec(Old::Offer {
+            clip,
+            items: old_items,
+        })
+        .unwrap();
+        assert_eq!(
+            minicbor::decode::<FileMsg>(&wire).unwrap(),
+            FileMsg::Offer {
+                clip,
+                items,
+                png: false
+            }
+        );
     }
 
     #[test]

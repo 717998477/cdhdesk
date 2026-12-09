@@ -93,7 +93,7 @@ npm run tauri build
 
 ```bash
 # Android SDK 里的 sdkmanager（或者在 Android Studio 的 SDK Manager 里勾选）
-sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+sdkmanager "platforms;android-35" "build-tools;36.0.0" "ndk;27.2.12479018"
 rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
 cargo install cargo-ndk
 ```
@@ -111,7 +111,7 @@ Windows（PowerShell）：
 ```powershell
 cd android
 # 告诉 Gradle Android SDK 在哪里（或者设置环境变量 ANDROID_HOME）
-"sdk.dir=C:/Users/<你>/AppData/Local/Android/Sdk" | Out-File -Encoding ascii local.properties
+"sdk.dir=C\:/Users/<你>/AppData/Local/Android/Sdk" | Out-File -Encoding ascii local.properties
 $env:AIRHAND_SERVER    = "relay.example.com:4433"
 $env:AIRHAND_SERVER_FP = "<服务器证书指纹>"
 ./gradlew assembleRelease

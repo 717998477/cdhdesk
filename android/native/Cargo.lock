@@ -48,7 +48,7 @@ dependencies = [
 
 [[package]]
 name = "airhand-android"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "airhand-link",
  "airhand-mobile",
@@ -65,7 +65,7 @@ dependencies = [
 
 [[package]]
 name = "airhand-link"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "airhand-proto",
  "anyhow",
@@ -90,7 +90,7 @@ dependencies = [
 
 [[package]]
 name = "airhand-mobile"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "airhand-link",
  "airhand-proto",
@@ -107,7 +107,7 @@ dependencies = [
 
 [[package]]
 name = "airhand-proto"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "minicbor",
  "serde",

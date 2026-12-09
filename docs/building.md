@@ -93,7 +93,7 @@ Requirements: JDK 17 or later (the one bundled with Android Studio works), the A
 
 ```bash
 # sdkmanager from the Android SDK (or tick them in Android Studio's SDK Manager)
-sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+sdkmanager "platforms;android-35" "build-tools;36.0.0" "ndk;27.2.12479018"
 rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
 cargo install cargo-ndk
 ```
@@ -111,7 +111,7 @@ Windows (PowerShell):
 ```powershell
 cd android
 # tell Gradle where the Android SDK is (or set ANDROID_HOME)
-"sdk.dir=C:/Users/<you>/AppData/Local/Android/Sdk" | Out-File -Encoding ascii local.properties
+"sdk.dir=C\:/Users/<you>/AppData/Local/Android/Sdk" | Out-File -Encoding ascii local.properties
 $env:AIRHAND_SERVER    = "relay.example.com:4433"
 $env:AIRHAND_SERVER_FP = "<server certificate fingerprint>"
 ./gradlew assembleRelease

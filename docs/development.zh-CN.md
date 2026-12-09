@@ -76,7 +76,8 @@ cargo test --lib e2e_terminal -- --ignored --nocapture    # 远程终端：关�
 剪贴板里的文件用的是本机真的剪贴板，测试会换掉剪贴板里的东西，所以也默认跳过（一个一个跑）：
 
 ```bash
-# client/src-tauri/
+# client/src-tauri/（都会替换当前剪贴板；Linux 可在命令前加 xvfb-run -a，使用隔离的剪贴板）
+cargo test --lib system_clipboard_roundtrips_a_bitmap -- --ignored
 cargo test --lib clipfiles -- --ignored --test-threads=1
 # Windows：虚拟文件放进剪贴板，再让资源管理器真的粘贴到一个临时目录（explorer_pastes_the_virtual_files）
 # Linux：要 FUSE 和 X11（WSLg 也行），挂载之后读文件、看剪贴板里的 text/uri-list

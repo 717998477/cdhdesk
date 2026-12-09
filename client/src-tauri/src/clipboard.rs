@@ -1,4 +1,4 @@
-//! 剪贴板双向同步（被控端与控制端共用）：文本，和复制的文件（只发清单，粘贴时才传，见 `airhand_link::files`）。
+//! 剪贴板双向同步（被控端与控制端共用）：文本、图片，以及复制的文件（只发清单，粘贴时才传，见 `airhand_link::files`）。
 //!
 //! * 检测到变化后才读取内容：Windows 用 `GetClipboardSequenceNumber`，Linux 用 XFIXES 的
 //!   选择所有者变化通知，macOS 用 `NSPasteboard.changeCount`（都不需要读取内容，几乎零开销）；
@@ -6,6 +6,8 @@
 //! * 对方复制的文件由 [`crate::clipfiles`] 放进本机剪贴板；本机剪贴板里是自己放的那些时不算本机复制了文件；
 //! * Windows 服务里的被控端（SYSTEM）看不到资源管理器复制的文件（剪贴板里只看得到文字），复制了哪些文件请托盘读
 //!   （见 `winsvc::clip`）。
+
+mod image;
 
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -15,6 +17,7 @@ use std::time::{Duration, Instant};
 use airhand_link::controller::Clip;
 use airhand_link::files::RemoteOffer;
 use airhand_proto::session::MAX_CLIPBOARD_TEXT;
+use tokio::sync::watch;
 use tracing::{debug, info, warn};
 
 /// 轮询间隔（被控端与控制端相同）
@@ -69,9 +72,9 @@ pub fn set_text(text: &str) -> Result<(), arboard::Error> {
     with_clipboard(|c| c.set_text(text))
 }
 
-fn hash(s: &str) -> u64 {
+fn hash(value: impl Hash) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    s.hash(&mut h);
+    value.hash(&mut h);
     // 0 保留为"未同步"
     h.finish() | 1
 }
@@ -79,12 +82,8 @@ fn hash(s: &str) -> u64 {
 fn hash_clip(c: &Clip) -> u64 {
     match c {
         Clip::Text(t) => hash(t),
-        Clip::Files(paths) => {
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            "files".hash(&mut h);
-            paths.hash(&mut h);
-            h.finish() | 1
-        }
+        Clip::Image { pixel_hash, .. } => *pixel_hash,
+        Clip::Files(paths) => hash(("files", paths)),
     }
 }
 
@@ -125,21 +124,38 @@ fn local_files() -> Result<Option<Vec<std::path::PathBuf>>, arboard::Error> {
     }
 }
 
-/// 剪贴板里是什么：复制的文件优先，不然是文本。自己放进去的对方的文件不算（见模块说明）
+/// 文件列表优先（即使是 PNG 文件也还是文件），再取位图，最后才取文本：有的软件给图片附带了文本网址。
+fn read_content() -> Result<Option<Clip>, arboard::Error> {
+    if let Some(files) = get_files()? {
+        return Ok(Some(Clip::Files(files)));
+    }
+    match with_clipboard(|c| c.get_image()) {
+        Ok(img) => {
+            if let Some(clip) = image::encode(&img) {
+                return Ok(Some(clip));
+            }
+            debug!(
+                width = img.width,
+                height = img.height,
+                "skipping a clipboard image that could not be encoded within the limits"
+            );
+        }
+        Err(arboard::Error::ContentNotAvailable | arboard::Error::ConversionFailure) => {}
+        Err(e) => return Err(e),
+    }
+    match get_text() {
+        Ok(t) => Ok(Some(Clip::Text(t))),
+        Err(arboard::Error::ContentNotAvailable) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 fn read_clip() -> Result<Option<Clip>, arboard::Error> {
     if crate::clipfiles::is_ours() {
         return Ok(None);
     }
     for attempt in 0..3 {
-        let read = get_files().and_then(|files| match files {
-            Some(files) => Ok(Some(Clip::Files(files))),
-            None => match get_text() {
-                Ok(t) => Ok(Some(Clip::Text(t))),
-                Err(arboard::Error::ContentNotAvailable) => Ok(None),
-                Err(e) => Err(e),
-            },
-        });
-        match read {
+        match read_content() {
             Ok(c) => return Ok(c),
             Err(e) if attempt == 2 => return Err(e),
             // 其它程序正占用剪贴板，稍后重试；失败不能被缓存成这个序号没有内容。
@@ -149,12 +165,17 @@ fn read_clip() -> Result<Option<Clip>, arboard::Error> {
     unreachable!()
 }
 
-fn write_text(t: &str) -> bool {
-    for _ in 0..3 {
-        if set_text(t).is_ok() {
+fn retry_write(current: impl Fn() -> bool, mut write: impl FnMut() -> bool) -> bool {
+    for attempt in 0..3 {
+        if !current() {
+            return false;
+        }
+        if write() {
             return true;
         }
-        std::thread::sleep(Duration::from_millis(40));
+        if attempt < 2 {
+            std::thread::sleep(Duration::from_millis(40));
+        }
     }
     false
 }
@@ -162,7 +183,10 @@ fn write_text(t: &str) -> bool {
 /// 整个进程只有一个写入任务。正在写一项时，其余更新只保留最新的一项；
 /// 不让不同会话或连续更新创建无界的阻塞任务，也不让旧写入晚于新写入完成。
 #[derive(Default)]
-struct ClipboardWriter(Mutex<Writes>);
+struct ClipboardWriter {
+    state: Mutex<Writes>,
+    changed: watch::Sender<()>,
+}
 
 #[derive(Default)]
 struct Writes {
@@ -170,30 +194,58 @@ struct Writes {
     pending: Option<Update>,
 }
 
+enum Write {
+    Text(String),
+    Image(Box<image::Incoming>),
+}
+
 struct Update {
-    text: String,
+    value: Write,
     synced: Weak<AtomicU64>,
+    changed: watch::Receiver<()>,
+}
+
+impl Update {
+    fn write(&mut self) -> Option<u64> {
+        match &mut self.value {
+            Write::Text(t) => retry_write(
+                || !self.changed.has_changed().unwrap_or(true) && self.synced.strong_count() != 0,
+                || set_text(t).is_ok(),
+            )
+            .then(|| hash(t)),
+            Write::Image(i) => i.write(&mut self.changed, &self.synced),
+        }
+    }
 }
 
 impl ClipboardWriter {
     fn busy(&self) -> bool {
-        self.0.lock().unwrap().running
+        self.state.lock().unwrap().running
+    }
+
+    /// 文件的放置交给平台，之前尚未写入的文本 / 图片不应在它之后覆盖剪贴板。
+    fn supersede(&self) {
+        let mut state = self.state.lock().unwrap();
+        self.changed.send_replace(());
+        state.pending.take();
     }
 
     /// true 表示调用方需要启动唯一的写任务。
-    fn push(&self, text: String, synced: &Arc<AtomicU64>) -> bool {
-        let mut state = self.0.lock().unwrap();
+    fn push(&self, value: Write, synced: &Arc<AtomicU64>) -> bool {
+        let mut state = self.state.lock().unwrap();
+        self.changed.send_replace(());
         state.pending = Some(Update {
-            text,
+            value,
             synced: Arc::downgrade(synced),
+            changed: self.changed.subscribe(),
         });
         !std::mem::replace(&mut state.running, true)
     }
 
-    fn drain(&self, mut write: impl FnMut(&str) -> bool) {
+    fn drain(&self, mut write: impl FnMut(&mut Update) -> Option<u64>) {
         loop {
-            let update = {
-                let mut state = self.0.lock().unwrap();
+            let mut update = {
+                let mut state = self.state.lock().unwrap();
                 match state.pending.take() {
                     Some(update) => update,
                     None => {
@@ -203,13 +255,15 @@ impl ClipboardWriter {
                 }
             };
             // 会话已经结束的、尚未开始的写入不再执行。
-            let Some(synced) = update.synced.upgrade() else {
+            if update.synced.strong_count() == 0 {
                 continue;
-            };
-            if write(&update.text) {
-                synced.store(hash(&update.text), Ordering::Release);
+            }
+            if let Some(h) = write(&mut update) {
+                if let Some(synced) = update.synced.upgrade() {
+                    synced.store(h, Ordering::Release);
+                }
             } else {
-                tracing::debug!("writing the clipboard failed");
+                debug!("clipboard write skipped or failed");
             }
         }
     }
@@ -361,6 +415,7 @@ impl ClipboardReader {
                 let clip = read().map(|clip| {
                     clip.filter(|c| match c {
                         Clip::Text(t) => !t.is_empty() && t.len() <= MAX_CLIPBOARD_TEXT,
+                        Clip::Image { .. } => true, // 编码时已检查大小
                         Clip::Files(f) => !f.is_empty(),
                     })
                     .map(Arc::new)
@@ -400,7 +455,7 @@ impl ClipSync {
         }
     }
 
-    /// 本机剪贴板有新内容（文本、复制的文件，且不是对端刚写入的）时返回它。
+    /// 本机剪贴板有新内容（文本、图片或复制的文件，且不是对端刚写入的）时返回它。
     pub fn poll(&mut self) -> Option<Clip> {
         // 写入过程中不读取中间状态，否则 A、B 连续更新时会把短暂的 A 当成本机变化回传。
         if writer().busy() {
@@ -423,10 +478,16 @@ impl ClipSync {
         Some((*clip).clone())
     }
 
-    /// 对方复制了文件：放进本机剪贴板（粘贴时才传，见 [`crate::clipfiles`]）
+    /// 只有带位图标记的公告才取回像素；普通文件仍由 [`crate::clipfiles`] 放置、粘贴时才传。
     pub fn apply_files(&self, offer: RemoteOffer) {
         // 之后本机再复制同样的东西也要同步过去
         self.synced.store(0, Ordering::Release);
+        if let Some(file) = offer.image() {
+            self.withdraw_mac_files();
+            self.queue(Write::Image(Box::new(image::Incoming { offer, file })));
+            return;
+        }
+        writer().supersede();
         *self.applied.lock().unwrap() = Some(offer.clone());
         crate::clipfiles::apply(offer);
     }
@@ -436,17 +497,25 @@ impl ClipSync {
         if text.len() > MAX_CLIPBOARD_TEXT {
             return;
         }
+        self.withdraw_mac_files();
+        if !writer().busy() && self.synced.load(Ordering::Acquire) == hash(&text) {
+            return;
+        }
+        self.queue(Write::Text(text));
+    }
+
+    fn withdraw_mac_files(&self) {
         #[cfg(target_os = "macos")]
         if let Some(offer) = self.applied.lock().unwrap().take() {
             crate::clipfiles::withdraw(&offer);
         }
+    }
+
+    fn queue(&self, value: Write) {
         let writer = writer();
-        if !writer.busy() && self.synced.load(Ordering::Acquire) == hash(&text) {
-            return;
-        }
-        if writer.push(text, &self.synced) {
+        if writer.push(value, &self.synced) {
             let writer = writer.clone();
-            tokio::task::spawn_blocking(move || writer.drain(write_text));
+            tokio::task::spawn_blocking(move || writer.drain(Update::write));
         }
     }
 }
@@ -636,34 +705,38 @@ mod tests {
     fn clipboard_writes_are_serial_and_keep_only_the_latest_pending_value() {
         let writer = Arc::new(ClipboardWriter::default());
         let synced = Arc::new(AtomicU64::new(0));
-        assert!(writer.push("A".into(), &synced));
+        let text = |s: &str| Write::Text(s.to_owned());
+        assert!(writer.push(text("A"), &synced));
         let (started, ready) = mpsc::channel();
         let (release, wait) = mpsc::channel();
         let w = writer.clone();
         let task = std::thread::spawn(move || {
             let mut written = Vec::new();
-            w.drain(|text| {
+            w.drain(|update| {
+                let Write::Text(text) = &update.value else {
+                    panic!()
+                };
                 if text == "A" {
                     started.send(()).unwrap();
                     wait.recv().unwrap();
                 }
                 written.push(text.to_string());
-                true
+                Some(hash(text))
             });
             written
         });
         ready.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(writer.busy());
-        assert!(!writer.push("B".into(), &synced));
-        assert!(!writer.push("C".into(), &synced));
+        assert!(!writer.push(text("B"), &synced));
+        assert!(!writer.push(text("C"), &synced));
         release.send(()).unwrap();
         assert_eq!(task.join().unwrap(), ["A", "C"]);
         assert_eq!(synced.load(Ordering::Acquire), hash("C"));
         assert!(!writer.busy());
-        assert!(writer.push("failed".into(), &synced));
-        writer.drain(|_| false);
+        assert!(writer.push(text("failed"), &synced));
+        writer.drain(|_| None);
         assert_eq!(synced.load(Ordering::Acquire), hash("C"));
-        assert!(writer.push("cancelled".into(), &synced));
+        assert!(writer.push(text("cancelled"), &synced));
         drop(synced);
         writer.drain(|_| panic!("a closed session must not write queued text"));
     }

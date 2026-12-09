@@ -317,6 +317,12 @@ When the remote computer has more than one display, the toolbar has a display bu
 - The mouse and keyboard control the display in whichever window they're in; quality, sound, shortcuts and so on are in the main window's toolbar
 - In a browser, allow pop-ups for the site
 
+### Pasting screenshots and images
+
+With clipboard sync on, take a screenshot **to the clipboard** or use **Copy image** after connecting. Between desktop apps (Windows, macOS and Linux/X11), the image transfers as soon as you copy it. Once it arrives, paste it directly into a chat, document or image editor. Copying a PNG in a file manager still copies **the file**, not its pixels.
+
+Images are sent as lossless PNGs (up to 32 MiB encoded, 16,384 pixels per side and 64 MiB of RGBA pixels). The relay's file limit also applies when there is no direct connection. For larger images, save and copy the file instead. The web console, phones and older clients with file transfer receive `clipboard.png` through their existing file workflow rather than syncing a bitmap.
+
 ### Copying and pasting files
 
 While clipboard sync is on (the clipboard button in the toolbar, on by default), files and folders can be copied and pasted too, in both directions: copy them on this computer and paste in the remote file manager, or copy them over there and paste here.

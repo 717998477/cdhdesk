@@ -1,11 +1,10 @@
 plugins {
     alias(libs.plugins.android.application)
-    alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
 }
 
 // 产品版本与桌面客户端一致（client/src-tauri/tauri.conf.json）；发布时 CI 按 tag 改写（.github/scripts/set-version.mjs）
-val appVersion = "0.4.2"
+val appVersion = "0.4.3"
 
 /**
  * versionCode 由版本号算出：主版本 × 1000000 + 次版本 × 10000 + 修订号 × 100 + 后缀（rc.N → N，正式版 → 99）。
@@ -101,16 +100,10 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions {
-        jvmTarget = "17"
-    }
     buildFeatures {
         compose = true
         buildConfig = true
     }
-    sourceSets["main"].jniLibs.srcDir(layout.buildDirectory.dir("rustJniLibs"))
-    // 远程终端的页面（见下面的 terminalAssets）
-    sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/terminalAssets"))
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
     }
@@ -145,32 +138,41 @@ base {
 }
 
 // ───────────── Rust 核心：用 cargo-ndk 编译 ../native，输出到 build/rustJniLibs/<abi>/ ─────────────
-val cargoBuild by tasks.registering(Exec::class) {
+abstract class CargoNdk : Exec() {
+    @get:OutputDirectory abstract val jniLibs: DirectoryProperty
+}
+
+val cargoBuild = tasks.register<CargoNdk>("cargoBuild") {
     description = "Builds the Rust core (android/native) for $rustAbis with cargo-ndk"
     group = "build"
     val nativeDir = rootProject.file("native")
-    val outDir = layout.buildDirectory.dir("rustJniLibs").get().asFile
+    jniLibs.set(layout.buildDirectory.dir("rustJniLibs"))
     workingDir = nativeDir
     inputs.dir(nativeDir.resolve("src"))
     inputs.files(nativeDir.resolve("Cargo.toml"), nativeDir.resolve("Cargo.lock"))
     inputs.dir(rootProject.file("../crates"))
     inputs.property("abis", rustAbis)
-    outputs.dir(outDir)
+    val ndkDirectory = androidComponents.sdkComponents.ndkDirectory
+    inputs.property("ndkVersion", android.ndkVersion!!)
     doFirst {
-        environment("ANDROID_NDK_HOME", android.ndkDirectory.absolutePath)
+        val ndkPath = ndkDirectory.get().asFile.absolutePath
+        environment("ANDROID_NDK_HOME", ndkPath)
         // CI 的运行环境预先把 ANDROID_NDK_ROOT 设成它自带的 NDK：不一致的话 cargo-ndk 会警告（它用的是 ANDROID_NDK_HOME）
-        environment("ANDROID_NDK_ROOT", android.ndkDirectory.absolutePath)
+        environment("ANDROID_NDK_ROOT", ndkPath)
     }
     val args = mutableListOf("cargo", "ndk")
     rustAbis.forEach { args += listOf("-t", it) }
-    args += listOf("--platform", "24", "-o", outDir.absolutePath, "build", "--release")
+    args += listOf("--platform", "24", "-o", jniLibs.get().asFile.absolutePath, "build", "--release")
     commandLine(args)
 }
-tasks.named("preBuild") { dependsOn(cargoBuild) }
 
 // ───────────── 远程终端的页面：client/mobile-terminal 加上 xterm.js，拷到 build/generated/terminalAssets/terminal/ ─────────────
 // xterm.js 从 client/node_modules 拷（和桌面控制台同一个版本）：先在 client 里 npm ci
-val terminalAssets by tasks.registering(Sync::class) {
+abstract class SyncTerminalAssets : Sync() {
+    @get:OutputDirectory abstract val assetsDir: DirectoryProperty
+}
+
+val terminalAssets = tasks.register<SyncTerminalAssets>("terminalAssets") {
     description = "Copies the remote terminal page (client/mobile-terminal) and xterm.js into the app's assets"
     group = "build"
     val client = rootProject.file("../client")
@@ -180,11 +182,14 @@ val terminalAssets by tasks.registering(Sync::class) {
         xterm.resolve("xterm/css/xterm.css"),
         xterm.resolve("addon-unicode11/lib/addon-unicode11.js"),
     )
-    from(client.resolve("mobile-terminal")) { include("*.html", "*.js") }
-    from(required)
+    assetsDir.set(layout.buildDirectory.dir("generated/terminalAssets"))
+    into(assetsDir)
+    into("terminal") {
+        from(client.resolve("mobile-terminal")) { include("*.html", "*.js") }
+        from(required)
+    }
     // 没有拷 .map：去掉指向它的注释
-    filesMatching("*.js") { filter { line -> if (line.startsWith("//# sourceMappingURL=")) "" else line } }
-    into(layout.buildDirectory.dir("generated/terminalAssets/terminal"))
+    filesMatching("**/*.js") { filter { line -> if (line.startsWith("//# sourceMappingURL=")) "" else line } }
     doFirst {
         val missing = required.filter { !it.isFile }
         if (missing.isNotEmpty()) {
@@ -194,7 +199,12 @@ val terminalAssets by tasks.registering(Sync::class) {
         }
     }
 }
-tasks.named("preBuild") { dependsOn(terminalAssets) }
+
+// debug 和 release 共用同一份 Rust 库和终端页面；AGP 从生成任务推导依赖，不用挂到 preBuild。
+androidComponents.onVariants { variant ->
+    variant.sources.jniLibs?.addGeneratedSourceDirectory(cargoBuild, CargoNdk::jniLibs)
+    variant.sources.assets?.addGeneratedSourceDirectory(terminalAssets, SyncTerminalAssets::assetsDir)
+}
 
 dependencies {
     implementation(libs.androidx.core.ktx)

@@ -78,7 +78,8 @@ cargo test --lib e2e_terminal -- --ignored --nocapture    # remote terminal: ref
 The clipboard file tests use this computer's real clipboard and replace what's on it, so they're skipped by default too (run them one at a time):
 
 ```bash
-# client/src-tauri/
+# client/src-tauri/ — also replaces clipboard contents (use xvfb-run -a on Linux for a private clipboard)
+cargo test --lib system_clipboard_roundtrips_a_bitmap -- --ignored
 cargo test --lib clipfiles -- --ignored --test-threads=1
 # Windows: puts virtual files on the clipboard, then has Explorer really paste them into a temporary folder (explorer_pastes_the_virtual_files)
 # Linux: needs FUSE and X11 (WSLg works); mounts, reads the files and checks text/uri-list on the clipboard

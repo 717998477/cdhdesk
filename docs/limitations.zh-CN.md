@@ -23,7 +23,7 @@
 - 被控端只在控制台会话（物理屏幕）里运行：远程桌面（RDP）会话不能被控制
 - 还不能发送 `Ctrl+Alt+Del`（需要 `SendSAS`）
 - Windows 被标记成 Windows To Go（注册表 `HKLM\SYSTEM\CurrentControlSet\Control` 的 `PortableOperatingSystem` 不为 0）时，Media Foundation 一个硬件编码器也不列出来，被控端只能软件编码（OpenH264）：帧率低、占 CPU。系统只看这个值，不管是不是真的从 U 盘启动，装机工具、克隆的系统、“优化”软件有时会把它留下。控制端会提示，托盘菜单里也有警告；不是从 U 盘启动的话，把它改成 0 再重启（Airhand 不替你改）
-- 粘贴对方复制的文件夹时，从这个文件夹算起超过 259 个字符的路径（Windows 的虚拟文件的限制）和文件夹里的链接都跳过（日志里有记录，界面上没有提示）。被控端在系统服务里时，复制、粘贴文件要靠托盘（以登录的用户的身份读写）：托盘退出了就只同步文本
+- 粘贴对方复制的文件夹时，从这个文件夹算起超过 259 个字符的路径（Windows 的虚拟文件的限制）和文件夹里的链接都跳过（日志里有记录，界面上没有提示）。被控端在系统服务里时，复制、粘贴文件要靠托盘（以登录的用户的身份读写）：托盘退出了就不同步文件列表
 - 调试构建在托盘进程里运行被控端，没有 SYSTEM 权限，采集和操作不了 UAC 确认框和锁屏（这期间控制端会显示采集失败）
 - [虚拟显示器](usage.zh-CN.md#虚拟显示器)（显示器关了电源也能控制、防窥模式）只在为所有用户安装、装了随包的虚拟显示器驱动（MttVDD）时可用。驱动的签名是 SignPath Foundation 的，不是微软的：安装时 Windows 会确认一次；Windows 11 ARM64 只认微软签名的驱动，装不上。这台电脑上已经有别的程序（例如 Sunshine）装的 Virtual Display Driver 时 Airhand 不用它
 - 换到虚拟显示器、换回来都要启用 / 停用设备、改显示设置，画面会停几秒；窗口跟着挪到虚拟显示器上，换回来时 Windows 按它记着的设置把显示器放回去，窗口的位置不一定和原来一样。虚拟显示器不支持 HDR
@@ -49,7 +49,7 @@
 - 被控端只支持 **X11** 桌面。Wayland 下只能看到 / 操作 X11（XWayland）程序，原生 Wayland 窗口是黑的，控制端会提示改用 X11（Xorg）会话登录。完整的 Wayland 支持需要 xdg-desktop-portal 屏幕共享（每次都要本机用户确认），尚未实现
 - 被控端硬件编码基于系统 GStreamer（`gstreamer1.0-plugins-bad`，已是安装包的既有依赖），支持 **VA-API**（`va` 插件：Intel / AMD）和 **NVENC**（`nvcodec` 插件：NVIDIA）的 H.264 / HEVC / AV1 编码（VA-API 的 AV1 需要 GStreamer 1.24+ 与支持 AV1 硬件编码的显卡驱动；NVENC 的 AV1 需要 GStreamer 1.26+）。画面先在 CPU 转为 NV12 再上传编码（尚无 GPU 零拷贝）；缺少兼容驱动或硬件编码插件时自动回退到 OpenH264 软件编码。双显卡机器默认优先使用正在驱动显示器的那一侧显卡，且当驱动显示器的 VA-API 核显已提供硬件编码能力时不再探测次选 NVENC；可在 `config.toml` 中设置 `hw_encoder = "auto" | "vaapi" | "nvenc" | "software"`（以及 `vaapi_device = "/dev/dri/renderD128"`，修改后需重启 Airhand），或用环境变量 `AIRHAND_HW_ENCODER` / `AIRHAND_VAAPI_DEVICE` 覆盖（NVENC 需要 NVIDIA 闭源驱动）。在支持动态码率重配的显卡与驱动上，NVENC 运行时调整码率不产生关键帧（只有码率持续变成 VBV 缓冲所按码率的两倍以上或一半以下时，才按新码率重设 VBV，出一个关键帧）；VA-API 在码率持续变化时会重启 GOP（产生关键帧），且最大 GOP 长度为 1024 帧，GStreamer 的 VA 编码器码率控制缓冲最少是半秒的峰值码率，单帧（关键帧、场景切换）可能比 NVENC 的大
 - 锁屏无法操作（屏保程序会独占键鼠）
-- 接收对方复制的文件要 FUSE（`fusermount3` 和 `/dev/fuse`）：没有的话（例如在容器里）只同步文本。剪贴板用的是 X11 的 CLIPBOARD，原生 Wayland 程序要经 XWayland 才看得到
+- 接收对方复制的文件要 FUSE（`fusermount3` 和 `/dev/fuse`）：没有的话（例如在容器里）文字和位图仍能同步，但不能粘贴文件。剪贴板用的是 X11 的 CLIPBOARD，原生 Wayland 程序要经 XWayland 才看得到
 - 控制端的解码依赖 WebKitGTK + GStreamer：H.264 需要 `gstreamer1.0-plugins-bad`（解析）和 `gstreamer1.0-libav` 或 openh264（解码）；AV1 / HEVC 取决于装了哪些 GStreamer 解码器。某种格式实际解不出画面时，控制端会按优先级改用下一个可用的格式
 
 ## 网页控制台

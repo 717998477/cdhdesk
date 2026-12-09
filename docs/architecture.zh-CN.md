@@ -198,7 +198,7 @@ Windows 上这些都运行在系统服务里（见 [Windows 服务](#windows-服
 - 桌面复制和 `SendInput` 只对调用线程所在的桌面有效。UAC 确认框、锁屏和登录界面在安全桌面 `Winlogon` 上，只有 SYSTEM 能打开；采集线程和注入线程在用之前先切到当前接收输入的桌面上（`client/src-tauri/src/host/desktop.rs`）
 - 双显卡电脑（核显 + 独显的笔记本）：进程有显卡偏好（设置 → 图形里按程序选的、电源设置、显卡驱动的切换配置）时，DXGI 把接在另一块显卡上的显示器“搬”到偏好的显卡下面，放一个虚拟输出；对它桌面复制一定是 `DXGI_ERROR_UNSUPPORTED`（0x887A0004）。只选一种偏好也不行：显示器分别接在两块显卡上时总有一块被搬走，SYSTEM 身份的被控端也不受用户的按程序设置管。所以被控端进程（服务里的 `--agent`，或者托盘里的被控端）一启动、用到 DXGI 之前，就把本进程里的 `win32u!NtGdiDdDDIGetCachedHybridQueryValue` 换成总是回答“没有偏好”的函数（和 Sunshine 的做法一样）：DXGI 不再搬显示器，每块显示器在真正接着它的显卡上复制（`client/src-tauri/src/host/capture/dxgi/hybrid.rs`）。这是没有公开的系统接口：函数开头不是预期的系统调用代码时不动它，只记一条警告。实测（RTX 4080 Laptop + Intel 核显，屏幕接在独显上）：给程序选“省电”时以前报 0x887A0004，现在三种偏好都能采集
 - 托盘和被控端之间是每个会话一个的命名管道（`\\.\pipe\airhand-host-<会话>`），每行一条 JSON 消息。只有交互登录的用户能连接，不能再开一个同名管道实例冒充被控端，托盘还会核对管道属于 SYSTEM
-- 剪贴板里的文件交给托盘（`client/src-tauri/src/winsvc/clip.rs`，管道 `\\.\pipe\airhand-clip-<会话>`，安全设置同上）：SYSTEM 进程放进剪贴板的数据对象资源管理器调不了，所以对方复制的文件由托盘放、托盘粘贴时经管道向被控端取；本机复制的文件由托盘以登录的用户的身份读，不然控制端能借 SYSTEM 读到这个用户读不了的文件；剪贴板里复制了哪些文件也由托盘读：资源管理器复制的文件 SYSTEM 进程在剪贴板里看不到（文字看得到）。没有托盘时只同步文本
+- 剪贴板里的文件交给托盘（`client/src-tauri/src/winsvc/clip.rs`，管道 `\\.\pipe\airhand-clip-<会话>`，安全设置同上）：SYSTEM 进程放进剪贴板的数据对象资源管理器调不了，所以对方复制的文件由托盘放、托盘粘贴时经管道向被控端取；本机复制的文件由托盘以登录的用户的身份读，不然控制端能借 SYSTEM 读到这个用户读不了的文件；剪贴板里复制了哪些文件也由托盘读：资源管理器复制的文件 SYSTEM 进程在剪贴板里看不到（文字看得到）。没有托盘时不同步文件列表
 - 服务和被控端没有控制台：日志用 `OutputDebugString` 输出（见开发文档的[调试 Windows 服务](development.zh-CN.md#调试-windows-服务)）
 
 ### 虚拟显示器、防窥模式、不熄屏
@@ -291,6 +291,8 @@ Windows 上这些都运行在系统服务里（见 [Windows 服务](#windows-服
 
 在一边复制文件、文件夹，到另一边粘贴，两个方向都行。**复制时只发清单，粘贴时才传内容**：复制一个很大的文件夹不会马上开始传，不粘贴就一个字节都不传。协议在 `airhand_proto::files`，两端共用的实现在 `airhand_link::files`（一个会话一个 `Files`，被控端、控制端都既能给又能取）。开关沿用剪贴板同步：控制端关了同步，文件也不同步。
 
+**剪贴板里的位图**也走文件流，不塞进大块消息。发送方公告内存里的 `clipboard.png`，在 `Offer` 上带可选的 `png` 标记。新版桌面接收端立即取回，校验 PNG 和解码尺寸，把像素写进系统剪贴板后答 `Ready`。写任务会丢弃被新内容取代的下载；按尺寸和像素而不是压缩后的字节判断回声。复制的是图片**文件**时没有这个标记，不管叫什么名字都等粘贴才传。只会接文件的客户端可以忽略标记。
+
 下面说“给的一方”是剪贴板里有文件的那一端，“取的一方”是要粘贴的那一端。
 
 **消息**（`FileMsg`，被控端发的包在 `HostMsg::Files` 里，控制端发的包在 `ControllerMsg::Files` 里）：
@@ -324,7 +326,7 @@ Windows 上这些都运行在系统服务里（见 [Windows 服务](#windows-服
 | 平台 | 做法 |
 |---|---|
 | Windows | OLE 虚拟文件（`FileGroupDescriptorW` + `FileContents`，和远程桌面一样，`client/src-tauri/src/clipfiles/windows.rs`）：资源管理器粘贴时才要整棵树和每个文件的内容，`IStream::Read` 读多少取多少，进度条和取消都是资源管理器自己的。不提供 `CF_HDROP`，本机的剪贴板同步也就不会把它当成本机复制了文件、又公告回去。退出时不调 `OleFlushClipboard`（那会把所有格式都要一遍）。被控端在系统服务里时由托盘放，见 [Windows 服务](#windows-服务) |
-| Linux | 只读的 FUSE 文件系统（`fuser`），挂在 `$XDG_RUNTIME_DIR/airhand-clip/<进程号>`，每个公告一个子目录；X11 剪贴板里放 `text/uri-list`、`x-special/gnome-copied-files` 和路径文本。文件管理器列哪个目录才向对方列，读到哪里才取到哪里。退出时卸载（收到 SIGTERM / SIGINT 也一样）；崩溃、被强制结束留下的挂载点下次启动时卸掉。没有 FUSE 时不放，只同步文本 |
+| Linux | 只读的 FUSE 文件系统（`fuser`），挂在 `$XDG_RUNTIME_DIR/airhand-clip/<进程号>`，每个公告一个子目录；X11 剪贴板里放 `text/uri-list`、`x-special/gnome-copied-files` 和路径文本。文件管理器列哪个目录才向对方列，读到哪里才取到哪里。退出时卸载（收到 SIGTERM / SIGINT 也一样）；崩溃、被强制结束留下的挂载点下次启动时卸掉。没有 FUSE 时放不了文件清单；文字和位图同步不需要 FUSE |
 | macOS | 在内存中保留最新公告后回复 `Ready`。用户在菜单栏选“接收文件到…”并确认目标目录后，才列目录、分块取文件。每个顶层项目先写入同卷的私有临时目录，完整后以独占改名发布。临时目录的恢复记录和清理见[卸载](usage.zh-CN.md#macos)。 |
 | Android | `ClipFilesProvider` 提供 content URI（`content://<包名>.clipfiles/...`），别的应用读的时候才取。Android 8 起是代理文件描述符（`StorageManager.openProxyFileDescriptor`，可以跳着读），之前是管道。剪贴板里只放文件，文件夹只能在通知里“保存到下载”（Android 10 起经 MediaStore，之前存在应用自己的目录） |
 | 网页控制台 | 不进本机剪贴板（网页写不了文件）：提示“对方复制了 N 项”，点“下载”才取。Chrome / Edge 存进用户选的文件夹 / 文件，边取边写；别的浏览器在内存里拼好（几个文件、文件夹打成不压缩的 ZIP），最多 1 GiB |

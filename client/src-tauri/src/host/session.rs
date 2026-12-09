@@ -792,6 +792,11 @@ impl Platform for Desktop {
                         warn!(session_id, "dropped a clipboard update: {e:#}");
                     }
                 }
+                Some(Clip::Image { png, .. }) => {
+                    if let Some(f) = &self.files {
+                        f.offer_image(png);
+                    }
+                }
                 // 本机复制了文件：只发清单，控制端粘贴时才来取。
                 Some(Clip::Files(paths)) => {
                     if let Some(f) = self.files.clone()

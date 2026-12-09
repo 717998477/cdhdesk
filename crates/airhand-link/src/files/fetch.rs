@@ -81,6 +81,7 @@ pub struct RemoteOffer {
     inner: Arc<Inner>,
     clip: u32,
     items: Arc<Vec<FileEntry>>,
+    png: bool,
 }
 
 impl std::fmt::Debug for RemoteOffer {
@@ -99,7 +100,13 @@ impl PartialEq for RemoteOffer {
     }
 }
 
-pub(super) fn offered(inner: &Arc<Inner>, clip: u32, items: Vec<FileEntry>) -> RemoteOffer {
+pub(super) fn offered(
+    inner: &Arc<Inner>,
+    clip: u32,
+    items: Vec<FileEntry>,
+    png: bool,
+) -> RemoteOffer {
+    let png = png && items.len() == 1;
     // 名称不合规矩的、重名的不要（给的一方不该发这样的）
     let mut seen = std::collections::HashSet::new();
     let items: Vec<_> = items
@@ -126,6 +133,7 @@ pub(super) fn offered(inner: &Arc<Inner>, clip: u32, items: Vec<FileEntry>) -> R
         inner: inner.clone(),
         clip,
         items: Arc::new(items),
+        png,
     }
 }
 
@@ -178,6 +186,16 @@ impl RemoteOffer {
     /// 公告里的那几项（用户在对方那里选中的）：路径只有一段（名称），名称各不相同
     pub fn items(&self) -> &[FileEntry] {
         &self.items
+    }
+
+    /// 图片公告才自动读取；即使是名叫 clipboard.png 的普通文件也必须等用户粘贴。
+    pub fn image(&self) -> Option<RemoteFile> {
+        use airhand_proto::files::{FileKind, MAX_CLIPBOARD_PNG};
+        let [file] = self.items() else { return None };
+        (self.png
+            && file.kind == FileKind::File
+            && (1..=MAX_CLIPBOARD_PNG as u64).contains(&file.size))
+        .then(|| self.open(file.path.clone(), file.size, file.mtime))
     }
 
     /// 还是对方剪贴板里最新的东西（对方之后又复制了别的就不是了；正在读的照样读得完）

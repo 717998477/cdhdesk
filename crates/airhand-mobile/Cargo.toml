@@ -1,7 +1,7 @@
 [package]
 name = "airhand-mobile"
 description = "Airhand mobile core shared by Android (JNI) and iOS (C ABI): controller sessions for a native UI and the network side of a phone host"
-version = "0.4.2"
+version = "0.4.3"
 edition = "2024"
 license = "MIT"
 publish = false
