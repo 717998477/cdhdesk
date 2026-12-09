@@ -205,6 +205,8 @@ export interface HostState {
   lockOnEnd: boolean | null;
   alwaysVirtual: boolean | null;
   virtualSound: boolean | null;
+  /** 虚拟声卡没能装上的原因（开着开关却没声音时显示） */
+  virtualSoundProblem: string | null;
   remoteTerminal: boolean | null;
   /** macOS：不自动睡眠 */
   preventSleep: boolean | null;
@@ -724,6 +726,8 @@ export interface AccountApi {
   /** 报一次本机控制码，顺便拿回最新列表 */
   heartbeat(name: string, kind: string, code: string, pairing: string | null): Promise<AccountDevice[]>;
   forget(id: string): Promise<AccountDevice[]>;
+  /** 给同账号的某台设备改名（空名字 = 恢复它自己报的名字） */
+  rename(id: string, name: string): Promise<AccountDevice[]>;
   /** 请同账号的某台设备打开共享（它下次心跳就会开） */
   wake(id: string): Promise<AccountDevice[]>;
 }

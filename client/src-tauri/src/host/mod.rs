@@ -136,14 +136,23 @@ pub(crate) fn set_virtual_sound(hub: &StatusHub, on: bool) {
         Ok(()) => {
             hub.send_modify(|s| s.host.virtual_sound = Some(on));
             // 装驱动、删设备都慢，不在这里等
+            let hub2 = hub.clone();
             std::thread::spawn(move || {
                 let r = if on {
                     audio::virtual_sound::switch_on()
                 } else {
                     audio::virtual_sound::switch_off()
                 };
-                if let Err(e) = r {
-                    warn!("virtual sound card: {e:#}");
+                match r {
+                    Ok(()) => hub2.send_modify(|s| {
+                        s.host.virtual_sound_problem = audio::virtual_sound::problem()
+                    }),
+                    Err(e) => {
+                        warn!("virtual sound card: {e:#}");
+                        hub2.send_modify(|s| {
+                            s.host.virtual_sound_problem = audio::virtual_sound::problem()
+                        });
+                    }
                 }
             });
         }

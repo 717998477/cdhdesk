@@ -20,6 +20,21 @@ use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 /// 装好之后等设备出来最多这么久（音频服务枚举它还要一会儿）
 const APPEAR_WAIT: Duration = Duration::from_secs(20);
 
+/// 上一次装驱动失败的原因（设置页里显示给用户看：为什么开了开关还是没声音）
+static PROBLEM: std::sync::LazyLock<std::sync::Mutex<Option<String>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
+
+/// 上一次装驱动没成功的原因（没有就是 None）
+pub fn problem() -> Option<String> {
+    PROBLEM.lock().ok().and_then(|p| p.clone())
+}
+
+fn set_problem(text: Option<String>) {
+    if let Ok(mut p) = PROBLEM.lock() {
+        *p = text;
+    }
+}
+
 /// 设置里允许使用虚拟声卡（启动时按 config.toml，设置里切换时马上改）。关着时采集端不会自动装
 static ALLOWED: std::sync::LazyLock<std::sync::atomic::AtomicBool> = std::sync::LazyLock::new(|| {
     std::sync::atomic::AtomicBool::new(crate::config::settings().virtual_sound)
@@ -50,6 +65,7 @@ pub fn has_output() -> bool {
 /// 仅为当前用户安装时是登录的用户（装驱动要 UAC，装不上就只记一条日志）
 pub fn ensure() -> Result<()> {
     if has_output() {
+        set_problem(None);
         return Ok(());
     }
     let Some(dir) = bundled() else {
@@ -60,6 +76,7 @@ pub fn ensure() -> Result<()> {
     while Instant::now() < deadline {
         if has_output() {
             info!("the virtual audio device is up");
+            set_problem(None);
             return Ok(());
         }
         std::thread::sleep(Duration::from_millis(500));
@@ -186,9 +203,72 @@ pub fn install(dir: &Path) -> Result<()> {
     let err = String::from_utf8_lossy(&out.stderr);
     if !out.status.success() {
         warn!(code = out.status.code(), %text, %err, "devcon failed");
+        let all = format!("{text}\n{err}");
+        if signature_refused(&all) {
+            // 开源的 Scream 驱动签名证书 2023 年就过期了，Windows 的驱动签名强制会直接拒绝入库
+            // （setupapi 里是 0x800b0101 → 0xE0000247）。开一次测试签名模式（重启后生效）就能装上。
+            let msg = match enable_test_signing() {
+                Ok(true) => "虚拟声卡驱动没能装上：这块卡的驱动签名证书 2023 年就过期了，Windows 拒绝安装。已经自动打开了测试签名模式，重启一次这台机器，驱动就会自动装好（重启后不用再点开关）。"
+                    .to_string(),
+                Ok(false) => "虚拟声卡驱动没能装上：驱动签名证书过期；测试签名模式已经开着，重启一次这台机器就会自动装上。"
+                    .to_string(),
+                Err(e) => format!(
+                    "虚拟声卡驱动没能装上：驱动签名证书过期，这台机器又开着安全启动，没法自动打开测试签名模式。请先进 BIOS 关掉 Secure Boot，再回来重新打开这个开关（{e}）"
+                ),
+            };
+            set_problem(Some(msg.clone()));
+            bail!("{msg}");
+        }
+        set_problem(Some(format!("安装虚拟声卡失败：{}", err.trim())));
         bail!("installing the virtual audio driver failed: {}", err.trim());
     }
+    set_problem(None);
     // 已经装过时 devcon 也返回 0，只是输出里说设备已经有了
     info!(%text, "the virtual audio driver is installed");
     Ok(())
+}
+
+/// devcon / setupapi 的话里有没有"签名不收"的意思
+fn signature_refused(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    [
+        "0xe0000247",
+        "0x800b0101",
+        "0x800b0109",
+        "unsigned",
+        "signature",
+        "not within its validity period",
+        "code integrity",
+    ]
+    .iter()
+    .any(|k| lower.contains(k))
+}
+
+/// 打开测试签名模式（重启后生效）。返回 true：这次是新开的（要重启才管用）；false：本来就开着
+fn enable_test_signing() -> Result<bool> {
+    let query = Command::new("bcdedit")
+        .arg("/enum")
+        .arg("{current}")
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .output()
+        .context("running bcdedit /enum")?;
+    let current = String::from_utf8_lossy(&query.stdout).to_ascii_lowercase();
+    if current.contains("testsigning             yes") || current.contains("testsigning yes") {
+        return Ok(false);
+    }
+    let set = Command::new("bcdedit")
+        .args(["/set", "testsigning", "on"])
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .output()
+        .context("running bcdedit /set testsigning on")?;
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&set.stdout),
+        String::from_utf8_lossy(&set.stderr)
+    );
+    if !set.status.success() {
+        bail!("bcdedit 拒绝打开测试签名（装了安全启动的机器要先进 BIOS 关掉它）：{}", text.trim());
+    }
+    info!("test signing is on (takes effect after a reboot)");
+    Ok(true)
 }

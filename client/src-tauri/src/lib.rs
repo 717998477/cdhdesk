@@ -843,6 +843,15 @@ async fn account_wake(id: String) -> Result<Vec<account::Device>, Problem> {
     wait_for(move || account::wake(&id).map_err(|e| Problem::failed(format!("{e:#}")))).await
 }
 
+/// 账号：给同账号的某台设备改名（空名字 = 恢复它自己报的名字）
+#[tauri::command]
+async fn account_rename(id: String, name: String) -> Result<Vec<account::Device>, Problem> {
+    wait_for(move || {
+        account::rename(&id, &name).map_err(|e| Problem::failed(format!("{e:#}")))
+    })
+    .await
+}
+
 /// 账号：从列表里删掉一台
 #[tauri::command]
 async fn account_forget(id: String) -> Result<Vec<account::Device>, Problem> {
@@ -1278,6 +1287,7 @@ pub fn run() {
             account_devices,
             account_heartbeat,
             account_wake,
+            account_rename,
             account_forget,
             devices_load,
             devices_save,

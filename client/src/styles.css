@@ -3229,6 +3229,25 @@ label.row-title {
   background: var(--text-2);
   opacity: 0.5;
 }
+/* 列表里给设备改名：悬停时才露出来（不然整排都是按钮） */
+.account-item .device-actions {
+  margin-left: auto;
+  flex: none;
+}
+.account-item .rename-input {
+  width: 100%;
+  min-width: 0;
+  font: inherit;
+  color: var(--text);
+  background: var(--surface-2, var(--surface));
+  border: 1px solid var(--border-2);
+  border-radius: 8px;
+  padding: 4px 8px;
+}
+.account-item .rename-input:focus {
+  outline: none;
+  border-color: var(--text);
+}
 .account-item.disabled {
   cursor: default;
   opacity: 0.75;

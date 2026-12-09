@@ -177,6 +177,16 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
         warn!("can't apply the autostart setting: {e:#}");
     }
 
+    // 设置里开着虚拟声卡、这台机器又没有输出设备（虚拟机）：开机就装一次。
+    // 上次因为驱动签名过期没装成的话，这里会自动打开测试签名；重启之后这次就装得上。
+    if crate::config::settings().virtual_sound && !crate::host::audio::virtual_sound::has_output() {
+        std::thread::spawn(|| {
+            if let Err(e) = crate::host::audio::virtual_sound::ensure() {
+                warn!("can't set up the virtual sound card at startup: {e:#}");
+            }
+        });
+    }
+
     let g = GLOBALS.get().expect("set above");
     supervise(&g.stop, &g.session);
     info!("service stopped");

@@ -91,6 +91,9 @@ export function AccountDevices() {
   const [user, setUser] = useState("");
   const [password, setPassword] = useState("");
   const [mode, setMode] = useState<"in" | "up">("in");
+  /** 正在改名的设备（null = 没在改） */
+  const [renaming, setRenaming] = useState<AccountDevice | null>(null);
+  const [draft, setDraft] = useState("");
 
   if (!api.account) return null;
 
@@ -146,6 +149,16 @@ export function AccountDevices() {
       store.setAccountProblem(e instanceof Error ? e.message : String(e));
     } finally {
       store.setWakingDevice(null);
+    }
+  };
+
+  const saveName = async () => {
+    if (!api.account || !renaming) return;
+    try {
+      store.setAccountDevices(await api.account.rename(renaming.id, draft.trim()));
+      setRenaming(null);
+    } catch (e) {
+      store.setAccountProblem(e instanceof Error ? e.message : String(e));
     }
   };
 
@@ -235,12 +248,55 @@ export function AccountDevices() {
         <div className="device-grid">
           {devices.map((d) => {
             const can = d.online && !sessionBusy && online && waking === null;
+            if (renaming?.id === d.id) {
+              // 改名：就地换成输入框，不弹窗（弹窗在部分窗口里不好摆）
+              return (
+                <div className="device-item account-item editing" key={d.id}>
+                  <span className="avatar">
+                    <IconMonitor size={16} />
+                  </span>
+                  <span className="device-meta">
+                    <input
+                      className="rename-input"
+                      autoFocus
+                      value={draft}
+                      maxLength={32}
+                      placeholder={d.name || fmtCode(d.code)}
+                      aria-label={t("account.renameTitle")}
+                      onChange={(e) => setDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") void saveName();
+                        if (e.key === "Escape") setRenaming(null);
+                      }}
+                    />
+                    <span className="device-sub">
+                      <span className="ellipsis">{t("account.renameHint")}</span>
+                    </span>
+                  </span>
+                  <span className="device-actions">
+                    <button className="ghost-btn small" onClick={() => void saveName()}>
+                      {t("account.save")}
+                    </button>
+                    <button className="ghost-btn small" onClick={() => setRenaming(null)}>
+                      {t("account.cancel")}
+                    </button>
+                  </span>
+                </div>
+              );
+            }
             return (
-              <button
+              <div
                 className={`device-item account-item ${can ? "" : "disabled"}`}
                 key={d.id}
-                disabled={!can}
+                role="button"
+                tabIndex={can ? 0 : -1}
                 onClick={() => can && void tap(d)}
+                onKeyDown={(e) => {
+                  if (can && (e.key === "Enter" || e.key === " ")) {
+                    e.preventDefault();
+                    void tap(d);
+                  }
+                }}
                 title={d.online ? t("account.connect") : t("account.offline")}
               >
                 <span className="avatar">
@@ -263,7 +319,20 @@ export function AccountDevices() {
                     </span>
                   </span>
                 </span>
-              </button>
+                <span className="device-actions">
+                  <button
+                    className="ghost-btn small"
+                    title={t("account.rename")}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setDraft(d.name);
+                      setRenaming(d);
+                    }}
+                  >
+                    {t("account.rename")}
+                  </button>
+                </span>
+              </div>
             );
           })}
         </div>

@@ -105,6 +105,7 @@ const account: AccountApi = {
   heartbeat: (name, kind, code, pairing) =>
     invoke<AccountDevice[]>("account_heartbeat", { name, kind, code, pairing }),
   forget: (id) => invoke<AccountDevice[]>("account_forget", { id }),
+  rename: (id, name) => invoke<AccountDevice[]>("account_rename", { id, name }),
   wake: (id) => invoke<AccountDevice[]>("account_wake", { id }),
 };
 

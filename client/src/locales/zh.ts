@@ -178,6 +178,11 @@ export default {
   "account.notSignedIn": "没登录",
   "account.signOut": "退出登录",
   "account.signInOnHome": "在主页登录",
+  "account.rename": "改名",
+  "account.renameTitle": "给这台设备改个名字",
+  "account.renameHint": "留空就恢复它自己报的名字",
+  "account.save": "保存",
+  "account.cancel": "取消",
   "account.foot": "账号只用来让同账号的设备互相看见，不影响输控制码直连。",
 
   // 客户端锁定（仿 UU 的界面锁）

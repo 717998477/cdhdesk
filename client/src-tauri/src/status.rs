@@ -65,6 +65,9 @@ pub struct HostStatus {
     /// 使用虚拟声卡（设置里切换，见 `host::audio::virtual_sound`）。`None`：这个平台没有
     #[serde(default)]
     pub virtual_sound: Option<bool>,
+    /// 虚拟声卡没能装上时的原因（设置页里显示，说明为什么开了开关还是没声音）
+    #[serde(default)]
+    pub virtual_sound_problem: Option<String>,
 }
 
 impl Default for HostStatus {
@@ -81,6 +84,7 @@ impl Default for HostStatus {
             remote_terminal: None,
             always_virtual: None,
             virtual_sound: None,
+            virtual_sound_problem: None,
         }
     }
 }
@@ -145,6 +149,8 @@ pub struct HostView {
     pub always_virtual: Option<bool>,
     /// Windows：使用虚拟声卡
     pub virtual_sound: Option<bool>,
+    /// Windows：虚拟声卡没能装上的原因（开着开关却没声音时显示）
+    pub virtual_sound_problem: Option<String>,
     /// macOS：远程控制时暂停隔空投送
     pub pause_awdl: Option<AwdlView>,
     /// macOS：还没授予的权限（都授予了、不是 macOS 时为 `None`）
@@ -238,6 +244,7 @@ impl HostView {
             prevent_sleep: h.prevent_sleep,
             always_virtual: h.always_virtual,
             virtual_sound: h.virtual_sound,
+            virtual_sound_problem: h.virtual_sound_problem,
             pause_awdl: awdl(),
             permissions: permissions(hosting),
             windows_to_go: windows_to_go(),

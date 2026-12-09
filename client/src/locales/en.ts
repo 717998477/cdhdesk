@@ -172,6 +172,11 @@ const en: Record<MsgKey, Msg> = {
   "account.notSignedIn": "Not signed in",
   "account.signOut": "Sign out",
   "account.signInOnHome": "Sign in on the home page",
+  "account.rename": "Rename",
+  "account.renameTitle": "Rename this device",
+  "account.renameHint": "Leave empty to use the name the device reports",
+  "account.save": "Save",
+  "account.cancel": "Cancel",
   "account.foot": "The account only lets devices on it see each other; connecting by control code works without one.",
 
   // Client lock (like UU Remote's)

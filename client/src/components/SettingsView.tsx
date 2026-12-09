@@ -411,7 +411,7 @@ function HostPage({ host }: { host: HostState }) {
           {host.virtualSound !== null && (
             <ToggleRow
               title={t("virtualSound.title")}
-              desc={t("virtualSound.hint")}
+              desc={host.virtualSoundProblem ?? t("virtualSound.hint")}
               checked={host.virtualSound}
               onChange={(on) => hostAction({ cmd: "setVirtualSound", on })}
             />

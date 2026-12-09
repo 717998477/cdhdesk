@@ -329,6 +329,14 @@ pub fn wake(id: &str) -> Result<Vec<Device>> {
     Ok(reply.devices)
 }
 
+/// 给同账号里的某台设备改个名字（`name` 留空 = 用它自己报的名字）。名字存在服务器上，所有同账号设备看到的都一样
+pub fn rename(id: &str, name: &str) -> Result<Vec<Device>> {
+    let body = serde_json::json!({ "id": id, "name": name.trim() });
+    let res = authed("/api/devices/rename", Some(body))?;
+    let reply: DevicesReply = json_of(res)?;
+    Ok(reply.devices)
+}
+
 /// 从列表里删掉一台（那台电脑下次心跳还会回来，除非它也退出账号）
 pub fn forget(id: &str) -> Result<Vec<Device>> {
     let res = authed("/api/devices/forget", Some(serde_json::json!({ "id": id })))?;
