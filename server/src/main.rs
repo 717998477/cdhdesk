@@ -18,6 +18,11 @@
 //! * `AIRHAND_ADMIN_LISTEN`  后台管理端口的地址（例如 `0.0.0.0:6679`），不设就不开。只给网页控制台用，
 //!   能列出/立即释放控制码，见 [`admin`]；要同时设 `AIRHAND_ADMIN_TOKEN`（两边一样的口令）
 //! * `AIRHAND_ADMIN_TOKEN`   后台管理端口的令牌
+//! * `AIRHAND_ACCESS_TOKEN`  接入令牌：客户端 Hello 里必须带着同一个才让它注册 / 发起会话。
+//!   不设就用默认值（`cdhdesk-relay-token`，和客户端编译进去的默认值一样）；设成空字符串等于不检查。
+//!   网页控制台里可以查看、修改，见 [`admin`]
+//! * `AIRHAND_ACCESS_TOKEN_FILE` 接入令牌存在哪个文件里（网页控制台改令牌时写它，重启后还是新的），
+//!   默认是证书旁边的 `access-token.txt`
 //! * `RUST_LOG`              日志级别，默认 `info`
 
 mod admin;
@@ -194,6 +199,34 @@ async fn main() -> Result<()> {
         ),
     }
 
+    // 接入令牌：文件里的优先（网页控制台改过就是文件里的），没有文件时用环境变量，再没有就用默认值
+    let token_file = env_path(
+        "AIRHAND_ACCESS_TOKEN_FILE",
+        db_path
+            .parent()
+            .unwrap_or(&data_dir)
+            .join("access-token.txt"),
+    );
+    let access_token = match std::fs::read_to_string(&token_file) {
+        Ok(text) if !text.trim().is_empty() => text.trim().to_string(),
+        _ => {
+            let token = std::env::var("AIRHAND_ACCESS_TOKEN")
+                .ok()
+                .map(|v| v.trim().to_string())
+                .unwrap_or_else(|| "cdhdesk-relay-token".to_string());
+            if !token.is_empty() {
+                let _ = std::fs::create_dir_all(token_file.parent().unwrap_or(&data_dir));
+                if let Err(e) = std::fs::write(&token_file, format!("{token}\n")) {
+                    tracing::warn!("can't save the access token to {}: {e}", token_file.display());
+                }
+            }
+            token
+        }
+    };
+    info!(
+        "access token: {}",
+        if access_token.is_empty() { "off (any client may register)".to_string() } else { format!("on, saved in {}", token_file.display()) }
+    );
     let broker = broker::Broker::new(broker::Config {
         max_sessions_per_host: max_sessions,
         db: Some(db_path),
@@ -201,6 +234,8 @@ async fn main() -> Result<()> {
         new_codes_per_ip,
         connects_per_minute,
         file_limit,
+        access_token,
+        access_token_file: Some(token_file),
     })?;
     tokio::spawn(broker.clone().janitor());
     // 网页控制台的"管理"页用的后台端口（设了 AIRHAND_ADMIN_LISTEN / AIRHAND_ADMIN_TOKEN 才开）

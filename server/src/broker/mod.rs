@@ -97,6 +97,8 @@ mod close {
     pub const TOO_MANY_CONNECTIONS: u32 = 5;
     /// 后台管理把这个控制码释放了：被控端要拿着新码重新登记
     pub const RELEASED: u32 = 6;
+    /// Hello 里的接入令牌不对（服务器开了接入令牌，见 [`Broker::access_ok`]）
+    pub const UNAUTHORIZED: u32 = 7;
 }
 
 pub struct Config {
@@ -114,6 +116,10 @@ pub struct Config {
     /// 一次粘贴（剪贴板里的一个文件公告）经中转最多传这么多字节的内容（`None`：不限；`Some(0)`：中转不传文件，
     /// 只能走直连）。在版本握手里告诉客户端（`ServerHello::file_limit`）；服务器按单条文件流兜底（见 [`relay`]）
     pub file_limit: Option<u64>,
+    /// 接入令牌：不为空时，客户端 Hello 里必须带着同一个（见 [`Broker::access_ok`]）。空字符串表示不检查
+    pub access_token: String,
+    /// 接入令牌存在这个文件里（网页控制台改令牌时写它，重启后还是新的）
+    pub access_token_file: Option<std::path::PathBuf>,
 }
 
 impl Config {
@@ -169,6 +175,8 @@ pub struct Broker {
     next_conn: AtomicU64,
     /// 启动以来文件流一共转发了多少字节（见 [`relay`]）
     file_bytes: Arc<AtomicU64>,
+    /// 现在的接入令牌（网页控制台可以改，见 [`Broker::set_access_token`]）
+    access: Arc<std::sync::RwLock<String>>,
 }
 
 /// 服务器现在的状况（[`Broker::stats`]）
@@ -205,8 +213,39 @@ impl Broker {
         self.codes()
     }
 
+    /// 现在的接入令牌（空字符串：不检查客户端带没带令牌）
+    pub fn access_token(&self) -> String {
+        self.access.read().map(|t| t.trim().to_string()).unwrap_or_default()
+    }
+
+    /// 客户端这次 Hello 带的令牌对不对。没开接入令牌时谁都放行
+    pub fn access_ok(&self, given: Option<&str>) -> bool {
+        let want = self.access_token();
+        if want.is_empty() {
+            return true;
+        }
+        given.map(str::trim) == Some(want.as_str())
+    }
+
+    /// 后台管理：改接入令牌（网页控制台里改的）。写不进文件时返回错误，但内存里已经换掉了
+    pub fn set_access_token(&self, next: &str) -> Result<(), String> {
+        let next = next.trim().to_string();
+        if let Ok(mut t) = self.access.write() {
+            *t = next.clone();
+        }
+        if let Some(path) = &self.cfg.access_token_file {
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            std::fs::write(path, format!("{next}\n"))
+                .map_err(|e| format!("令牌已经生效，但没写进 {}：{e}", path.display()))?;
+        }
+        Ok(())
+    }
+
     pub fn new(cfg: Config) -> Result<Arc<Self>> {
         let bindings = Bindings::open(cfg.db.as_deref())?;
+        let cfg_access = cfg.access_token.clone();
         Ok(Arc::new(Self {
             cfg,
             key: bindings.server_key(),
@@ -221,6 +260,7 @@ impl Broker {
             conns: Ranked::default_with(Rank::Conns),
             next_conn: AtomicU64::new(1),
             file_bytes: Arc::default(),
+            access: Arc::new(std::sync::RwLock::new(cfg_access)),
         }))
     }
 
@@ -335,8 +375,21 @@ impl Broker {
             role,
             mut name,
             mut os,
+            token,
         } = framing::decode_known(&buf).context("the first message must be Hello")?;
+        let access_ok = self.access_ok(token.as_deref());
         write_msg(&mut send, &ServerHello::new(self.cfg.file_limit)).await?;
+        if !access_ok {
+            // 接入令牌不对（或者没带）：回答完 Hello 就断开，不读后面的注册 / 连接请求
+            info!(%peer, "rejected client: wrong or missing access token");
+            send.finish()?;
+            let _ = timeout(HANDSHAKE_TIMEOUT, send.stopped()).await;
+            conn.close(
+                VarInt::from_u32(close::UNAUTHORIZED),
+                b"access token required",
+            );
+            return Ok(());
+        }
         if version != SIGNAL_VERSION {
             info!(%peer, version, "rejected client: signal version mismatch");
             send.finish()?;

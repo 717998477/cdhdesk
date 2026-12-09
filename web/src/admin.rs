@@ -22,9 +22,15 @@ pub fn router() -> Router<Arc<App>> {
         .route("/admin/api/accounts", get(accounts))
         .route("/admin/api/device/delete", post(delete_device))
         .route("/admin/api/user/delete", post(delete_user))
+        // 控制台的账号和密码（账号名 + 密码都要对才能登录）
+        .route("/admin/api/console", get(console_state))
+        .route("/admin/api/console/account", post(set_console_account))
+        // 证书指纹：中继服务器的、控制台自己的（显示在"管理"页里，可复制到客户端设置里）
+        .route("/admin/api/fingerprint", get(fingerprints))
+        // 中继的接入令牌：看一眼 / 改掉（改了之后旧客户端会连不上，要用新令牌重新构建）
         .route(
-            "/admin/api/password",
-            get(password_state).post(set_password),
+            "/admin/api/access-token",
+            get(access_token).post(set_access_token),
         )
         // 账号：改名 / 免原口令改口令
         .route("/admin/api/user/rename", post(rename_user))
@@ -58,22 +64,23 @@ fn read<T: serde::de::DeserializeOwned>(body: &Bytes) -> Result<T, Response> {
 #[derive(Serialize)]
 struct AdminView {
     users: Vec<crate::account::AdminUser>,
-    /// 控制台现在有没有访问密码（没设的话谁都能进）
+    /// 控制台现在有没有登录账号（没设的话谁都能进）
     password_set: bool,
+    /// 控制台的账号名
+    console_user: String,
 }
 
 fn view(app: &App) -> Response {
     let users = app.accounts.admin_users();
-    let password_set = app
-        .auth
-        .lock()
-        .map(|a| a.is_some())
-        .unwrap_or(false);
+    let auth = app.auth.lock().ok().and_then(|a| a.clone());
+    let password_set = auth.is_some();
+    let console_user = auth.map(|a| a.user()).unwrap_or_default();
     reply(
         StatusCode::OK,
         AdminView {
             users,
             password_set,
+            console_user,
         },
     )
 }
@@ -228,69 +235,198 @@ async fn release(app: &App, code: &str) -> bool {
 }
 
 #[derive(Serialize)]
-struct PasswordState {
+struct ConsoleState {
     set: bool,
+    user: String,
 }
 
-async fn password_state(State(app): State<Arc<App>>) -> Response {
-    let set = app
-        .auth
-        .lock()
-        .map(|a| a.is_some())
-        .unwrap_or(false);
-    reply(StatusCode::OK, PasswordState { set })
+async fn console_state(State(app): State<Arc<App>>) -> Response {
+    let auth = app.auth.lock().ok().and_then(|a| a.clone());
+    match auth {
+        Some(a) => reply(
+            StatusCode::OK,
+            ConsoleState {
+                set: true,
+                user: a.user(),
+            },
+        ),
+        None => reply(
+            StatusCode::OK,
+            ConsoleState {
+                set: false,
+                user: String::new(),
+            },
+        ),
+    }
 }
 
-/// 设置 / 修改控制台的访问密码。`current`：现在的密码（还没设过时不用给）
-async fn set_password(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) -> Response {
+/// 改控制台的账号名 / 密码。`current`：现在的密码（已经用 Cookie 登录着时可以不填）。
+/// `user`：新账号名（不填就保持）；`password`：新密码（不填就保持）
+async fn set_console_account(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) -> Response {
     #[derive(Deserialize)]
     struct Change {
         #[serde(default)]
         current: String,
-        next: String,
+        #[serde(default)]
+        user: String,
+        #[serde(default)]
+        password: String,
     }
     let c: Change = match read(&body) {
         Ok(c) => c,
         Err(r) => return r,
     };
-    let next = c.next.trim().to_string();
-    if next.chars().count() < 6 {
+    let user = c.user.trim().to_string();
+    let password = c.password.trim().to_string();
+    if user.is_empty() && password.is_empty() {
+        return fail(StatusCode::BAD_REQUEST, "账号名和密码至少改一个");
+    }
+    if !user.is_empty() {
+        if user.chars().count() < 2 || user.chars().count() > 32 {
+            return fail(StatusCode::BAD_REQUEST, "账号名要 2 到 32 个字符");
+        }
+        if user.contains([':', ' ', '\n', '\r', '\0']) {
+            return fail(StatusCode::BAD_REQUEST, "账号名里不能有冒号、空格或换行");
+        }
+    }
+    if !password.is_empty() && password.chars().count() < 6 {
         return fail(StatusCode::BAD_REQUEST, "密码要 6 位以上");
     }
     let auth = app.auth.lock().ok().and_then(|a| a.clone());
-    match auth {
+    let (final_user, final_password) = match auth {
         Some(auth) => {
-            // 已经设过密码：要拿出现在的密码（刚登录的 Cookie 也行）
-            let ok =
-                auth.verify(&c.current) || basic_password(&headers).is_some_and(|p| auth.verify(&p));
+            // 已经设过：要拿出现在的密码（Cookie 登录着的、或者带了 Basic 的都不用再给）
+            let given = basic_credentials(&headers);
+            let ok = (!c.current.trim().is_empty()
+                && auth.verify(&auth.user(), c.current.trim()))
+                || given
+                    .as_ref()
+                    .is_some_and(|(u, p)| auth.verify(u, p));
             if !ok {
                 return fail(StatusCode::UNAUTHORIZED, "现在的密码不对");
             }
-            auth.update(next.clone());
+            let user = if user.is_empty() { auth.user() } else { user };
+            let password = if password.is_empty() {
+                // 只改账号名时密码不动：从请求的凭据里拿现在的密码
+                given
+                    .as_ref()
+                    .map(|(_, p)| p.clone())
+                    .unwrap_or_else(|| c.current.trim().to_string())
+            } else {
+                password
+            };
+            auth.update(user.clone(), password.clone());
+            (user, password)
         }
         None => {
-            // 还没设过：从这里设上，此后整个控制台就要密码了
-            if let Ok(mut slot) = app.auth.lock() {
-                *slot = Some(Arc::new(crate::auth::Auth::new(next.clone())));
+            // 还没设过：从这里设上，此后整个控制台都要账号 + 密码
+            let user = if user.is_empty() {
+                crate::auth::DEFAULT_USER.to_string()
+            } else {
+                user
+            };
+            if password.chars().count() < 6 {
+                return fail(StatusCode::BAD_REQUEST, "第一次设置时密码要 6 位以上");
             }
+            if let Ok(mut slot) = app.auth.lock() {
+                *slot = Some(Arc::new(crate::auth::Auth::new(
+                    user.clone(),
+                    password.clone(),
+                )));
+            }
+            (user, password)
         }
-    }
-    if let Some(path) = &app.password_file {
-        match std::fs::write(path, format!("{next}\n")) {
-            Ok(()) => info!(path = %path.display(), "console password saved"),
+    };
+    if let Some(path) = &app.account_file {
+        match std::fs::write(path, format!("{final_user}\n{final_password}\n")) {
+            Ok(()) => info!(path = %path.display(), "console account saved"),
             Err(e) => {
                 return fail(
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("密码已经生效，但没写进 {}：{e}（重启后会回到原来的）", path.display()),
+                    format!("账号已经生效，但没写进 {}：{e}（重启后会回到原来的）", path.display()),
                 );
             }
         }
     }
-    reply(StatusCode::OK, PasswordState { set: true })
+    reply(
+        StatusCode::OK,
+        ConsoleState {
+            set: true,
+            user: final_user,
+        },
+    )
 }
 
-/// 请求头里 Basic 的密码（用户名随意）
-fn basic_password(headers: &HeaderMap) -> Option<String> {
+#[derive(Serialize)]
+struct Fingerprints {
+    /// 中继服务器的证书指纹（客户端"服务器设置"里填的那个）。第一次连接时记下的也算
+    relay: Option<String>,
+    /// 控制台自己的 HTTPS 证书指纹
+    console: String,
+}
+
+async fn fingerprints(State(app): State<Arc<App>>) -> Response {
+    reply(
+        StatusCode::OK,
+        Fingerprints {
+            relay: app.link.trusted_fingerprint(),
+            console: app.console_fp.clone(),
+        },
+    )
+}
+
+/// 中继现在的接入令牌
+async fn access_token(State(app): State<Arc<App>>) -> Response {
+    let Some(url) = &app.admin_url else {
+        return fail(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "没设中继的管理端口（启动时设 AIRHAND_ADMIN_URL / AIRHAND_ADMIN_TOKEN）",
+        );
+    };
+    match relay_call(url, &app.admin_token, "GET", "/access-token", None).await {
+        Ok(text) => {
+            let v: serde_json::Value =
+                serde_json::from_str(&text).unwrap_or(serde_json::Value::Null);
+            reply(
+                StatusCode::OK,
+                serde_json::json!({ "token": v.get("token").and_then(|t| t.as_str()).unwrap_or("") }),
+            )
+        }
+        Err(e) => fail(StatusCode::BAD_GATEWAY, format!("中继没有回答：{e}")),
+    }
+}
+
+async fn set_access_token(State(app): State<Arc<App>>, body: Bytes) -> Response {
+    #[derive(Deserialize)]
+    struct Set {
+        token: String,
+    }
+    let s: Set = match read(&body) {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let token = s.token.trim().to_string();
+    if token.chars().count() < 4 || token.chars().count() > 128 {
+        return fail(StatusCode::BAD_REQUEST, "接入令牌要 4 到 128 个字符");
+    }
+    let Some(url) = &app.admin_url else {
+        return fail(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "没设中继的管理端口（启动时设 AIRHAND_ADMIN_URL / AIRHAND_ADMIN_TOKEN）",
+        );
+    };
+    let body = serde_json::json!({ "token": token }).to_string();
+    match relay_call(url, &app.admin_token, "POST", "/access-token", Some(&body)).await {
+        Ok(_) => {
+            info!("relay access token changed from the web console");
+            reply(StatusCode::OK, serde_json::json!({ "token": token }))
+        }
+        Err(e) => fail(StatusCode::BAD_GATEWAY, format!("中继没有回答：{e}")),
+    }
+}
+
+/// 请求头里 Basic 的账号和密码
+fn basic_credentials(headers: &HeaderMap) -> Option<(String, String)> {
     use base64::Engine;
     let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
     let (scheme, encoded) = value.trim().split_once(' ')?;
@@ -301,7 +437,8 @@ fn basic_password(headers: &HeaderMap) -> Option<String> {
         .decode(encoded.trim())
         .ok()?;
     let decoded = String::from_utf8_lossy(&decoded).to_string();
-    Some(decoded.split_once(':').map_or("", |(_, p)| p).to_string())
+    let (u, p) = decoded.split_once(':')?;
+    Some((u.to_string(), p.to_string()))
 }
 
 /// 跟中继的后台端口说一句话（`url` 形如 `airhand-server:6679`，没有协议前缀）。

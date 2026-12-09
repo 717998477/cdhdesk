@@ -88,6 +88,10 @@ pub struct ClientHello {
     pub name: String,
     #[n(3)]
     pub os: String,
+    /// 中继的接入令牌（服务器开着"接入令牌"时必须有；空着或者不对，服务器在 Hello 之后直接断开）。
+    /// 老客户端不发这个字段，`None` 就是"没带令牌"
+    #[cbor(n(4), default)]
+    pub token: Option<String>,
 }
 
 impl ClientHello {
@@ -97,7 +101,15 @@ impl ClientHello {
             role,
             name,
             os,
+            token: None,
         }
+    }
+
+    /// 带上中继的接入令牌（空字符串等于没带）
+    pub fn with_token(mut self, token: &str) -> Self {
+        let token = token.trim();
+        self.token = (!token.is_empty()).then(|| token.to_string());
+        self
     }
 }
 

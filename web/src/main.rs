@@ -14,7 +14,10 @@
 //!   所在的目录（`controller-key.txt`）；都没有设置时只记在内存里，重启后配对过的电脑要重新配对
 //! * `AIRHAND_NAME`            被控端托盘里显示的控制端名称，默认 `Airhand Web`
 //! * `AIRHAND_WEB_LISTEN`      监听地址（TCP），默认 `0.0.0.0:8080`。同一个端口同时支持 HTTP 和 HTTPS
-//! * `AIRHAND_WEB_PASSWORD`    访问密码（浏览器弹出登录框，用户名随意）；不设置则不需要密码
+//! * `AIRHAND_WEB_PASSWORD`    访问密码（浏览器弹出登录框）；不设置则不需要登录。账号名默认 `admin`
+//! * `AIRHAND_WEB_USER`        初始账号名（默认 `admin`）
+//! * `AIRHAND_WEB_ACCOUNT_FILE` 账号和密码存在这个文件里（一行账号、一行密码，网页里改过的写在这里），
+//!   默认 `AIRHAND_WEB_DATA/console-account.txt` 或证书旁边的 `console-account.txt`
 //! * `AIRHAND_WEB_CERT` / `AIRHAND_WEB_KEY`
 //!   HTTPS 证书和私钥（PEM）。文件不存在时生成一张自签名证书写到这里；不设置则每次启动临时生成
 //! * `AIRHAND_WEB_CERT_NAMES`  自动生成证书时写入的域名 / IP，逗号分隔，默认 `localhost`
@@ -108,25 +111,39 @@ async fn main() -> Result<()> {
     info!("HTTPS certificate SHA-256 fingerprint: {}", tls.fingerprint);
 
     let data = env("AIRHAND_WEB_DATA").map(PathBuf::from);
-    let password_file = env("AIRHAND_WEB_PASSWORD_FILE").map(PathBuf::from).or_else(|| {
-        data.clone()
-            .map(|d| d.join("console-password.txt"))
-            .or_else(|| {
-                env("AIRHAND_WEB_CERT")
-                    .and_then(|c| Some(Path::new(&c).parent()?.join("console-password.txt")))
-            })
-    });
-    // 网页里改过的密码优先（改的时候写在这个文件里），其次是环境变量里的初始密码
-    let saved_password = password_file
+    // 账号文件：一行账号、一行密码。网页里改过的优先，其次是环境变量里的初始账号
+    let account_file = env("AIRHAND_WEB_ACCOUNT_FILE")
+        .map(PathBuf::from)
+        .or_else(|| {
+            data.clone()
+                .map(|d| d.join("console-account.txt"))
+                .or_else(|| {
+                    env("AIRHAND_WEB_CERT")
+                        .and_then(|c| Some(Path::new(&c).parent()?.join("console-account.txt")))
+                })
+        });
+    let saved = account_file
         .as_deref()
         .and_then(|p| std::fs::read_to_string(p).ok())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-    let password = saved_password.or_else(|| env("AIRHAND_WEB_PASSWORD"));
-    if password.is_some() {
-        info!("console password is in effect (change it in the web console's 管理 page)");
+        .map(|text| {
+            let mut lines = text.lines().map(str::trim);
+            let user = lines.next().unwrap_or_default().to_string();
+            let pass = lines.next().unwrap_or_default().to_string();
+            (user, pass)
+        })
+        .filter(|(u, p)| !p.is_empty() && !u.is_empty());
+    let account = saved.or_else(|| {
+        env("AIRHAND_WEB_PASSWORD").map(|p| {
+            (
+                env("AIRHAND_WEB_USER").unwrap_or_else(|| auth::DEFAULT_USER.to_string()),
+                p,
+            )
+        })
+    });
+    if account.is_some() {
+        info!("console account is in effect (change the user name and password on the 管理 page)");
     }
-    if password.is_none() {
+    if account.is_none() {
         info!(
             "AIRHAND_WEB_PASSWORD is not set: anyone who can reach this port can use the console (a control code is still needed for each computer)"
         );
@@ -148,8 +165,11 @@ async fn main() -> Result<()> {
         link: Arc::new(link),
         admin_url,
         admin_token,
-        auth: std::sync::Mutex::new(password.map(|p| Arc::new(auth::Auth::new(p)))),
-        password_file,
+        auth: std::sync::Mutex::new(
+            account.map(|(u, p)| Arc::new(auth::Auth::new(u, p))),
+        ),
+        account_file,
+        console_fp: tls.fingerprint.clone(),
         accounts,
         identity: identity::load(identity_file.as_deref()),
     });

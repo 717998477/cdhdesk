@@ -4,7 +4,7 @@
 // 只在网页版（api.kind === "web"）出现：这些接口在 /admin/api 下，靠控制台的访问密码（Cookie / Basic）鉴权。
 import { useState } from "react";
 import { useT } from "../lib/i18n";
-import { IconRefresh, IconTrash, IconWarn } from "./Icons";
+import { IconRefresh, IconTrash } from "./Icons";
 
 interface AdminDevice {
   id: string;
@@ -27,6 +27,7 @@ interface AdminUser {
 interface AdminView {
   users: AdminUser[];
   password_set: boolean;
+  console_user: string;
 }
 
 interface RelayCode {
@@ -53,7 +54,17 @@ async function post<T>(path: string, body: unknown): Promise<T> {
   return data as T;
 }
 
-async function load(): Promise<{ view: AdminView; codes: RelayCode[] | null }> {
+interface Fingerprints {
+  relay: string | null;
+  console: string;
+}
+
+async function load(): Promise<{
+  view: AdminView;
+  codes: RelayCode[] | null;
+  fingerprints: Fingerprints | null;
+  token: string | null;
+}> {
   const res = await fetch("/admin/api/accounts");
   if (!res.ok) throw new Error(res.status === 401 ? "需要先登录控制台" : `HTTP ${res.status}`);
   const view = (await res.json()) as AdminView;
@@ -61,13 +72,25 @@ async function load(): Promise<{ view: AdminView; codes: RelayCode[] | null }> {
   const codes = await fetch("/admin/api/codes")
     .then((r) => (r.ok ? (r.json() as Promise<RelayCode[]>) : null))
     .catch(() => null);
-  return { view, codes };
+  const fingerprints = await fetch("/admin/api/fingerprint")
+    .then((r) => (r.ok ? (r.json() as Promise<Fingerprints>) : null))
+    .catch(() => null);
+  const token = await fetch("/admin/api/access-token")
+    .then((r) => (r.ok ? (r.json() as Promise<{ token: string }>) : null))
+    .then((v) => (v ? v.token : null))
+    .catch(() => null);
+  return { view, codes, fingerprints, token };
 }
 
 export function AdminPanel() {
   const t = useT();
   const [view, setView] = useState<AdminView | null>(null);
   const [codes, setCodes] = useState<RelayCode[] | null>(null);
+  const [fingerprints, setFingerprints] = useState<Fingerprints | null>(null);
+  const [token, setToken] = useState<string | null>(null);
+  const [tokenEdit, setTokenEdit] = useState("");
+  const [tokenHint, setTokenHint] = useState<string | null>(null);
+  const [copied, setCopied] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [hint, setHint] = useState<string | null>(null);
@@ -77,8 +100,9 @@ export function AdminPanel() {
   const [editing, setEditing] = useState<string | null>(null);
   const [editName, setEditName] = useState("");
   const [editPassword, setEditPassword] = useState("");
-  // 控制台的访问密码
+  // 控制台的登录账号
   const [oldPw, setOldPw] = useState("");
+  const [consoleUser, setConsoleUser] = useState("");
   const [newPw, setNewPw] = useState("");
   const [pwHint, setPwHint] = useState<string | null>(null);
 
@@ -89,6 +113,8 @@ export function AdminPanel() {
       const r = await load();
       setView(r.view);
       setCodes(r.codes);
+      setFingerprints(r.fingerprints);
+      setToken(r.token);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -203,23 +229,63 @@ export function AdminPanel() {
     }
   };
 
-  const savePassword = async () => {
+  const saveConsole = async () => {
     setPwHint(null);
-    if (newPw.length < 6) {
+    if (newPw && newPw.length < 6) {
       setPwHint(t("admin.passwordShort"));
+      return;
+    }
+    if (!consoleUser.trim() && !newPw) {
       return;
     }
     setBusy(true);
     try {
-      await post("/admin/api/password", { current: oldPw, next: newPw });
+      const r = await post<{ set: boolean; user: string }>("/admin/api/console/account", {
+        current: oldPw,
+        user: consoleUser.trim(),
+        password: newPw,
+      });
       setNewPw("");
       setOldPw("");
-      setPwHint(t("admin.passwordSaved"));
+      setConsoleUser("");
+      setPwHint(t("admin.consoleSaved"));
+      setView((v) => (v ? { ...v, password_set: r.set, console_user: r.user } : v));
     } catch (e) {
       setPwHint(e instanceof Error ? e.message : String(e));
     } finally {
       setBusy(false);
     }
+  };
+
+  const saveToken = async () => {
+    setTokenHint(null);
+    setBusy(true);
+    try {
+      const r = await post<{ token: string }>("/admin/api/access-token", { token: tokenEdit });
+      setToken(r.token);
+      setTokenEdit("");
+      setTokenHint(t("admin.tokenSaved"));
+    } catch (e) {
+      setTokenHint(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const copy = async (value: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+    } catch {
+      // 浏览器不给剪贴板权限（http 下的局域网地址）：退回自己选一段
+      const box = document.createElement("textarea");
+      box.value = value;
+      document.body.appendChild(box);
+      box.select();
+      document.execCommand("copy");
+      box.remove();
+    }
+    setCopied(value);
+    setTimeout(() => setCopied(null), 2000);
   };
 
   // 中继上占着、但账号列表里没有的（没登录账号的设备，或者删账号后没清掉的残留）
@@ -373,19 +439,32 @@ export function AdminPanel() {
 
       <section className="group">
         <div className="group-head">
-          <h2>{t("admin.password")}</h2>
-          {pwHint && <span className={`badge ${pwHint === t("admin.passwordSaved") ? "ok" : "warn"}`}>{pwHint}</span>}
+          <h2>{t("admin.consoleAccount")}</h2>
+          {pwHint && (
+            <span className={`badge ${pwHint === t("admin.consoleSaved") ? "ok" : "warn"}`}>{pwHint}</span>
+          )}
         </div>
         <p className="note">
-          {view.password_set ? t("admin.passwordHint") : `${t("admin.passwordHint")} ${t("admin.passwordNone")}`}
+          {view.password_set
+            ? `${t("admin.consoleHint")} ${t("admin.consoleUser")}: ${view.console_user}`
+            : `${t("admin.consoleHint")} ${t("admin.consoleNone")}`}
         </p>
         <div className="row admin-password">
           {view.password_set && (
             <label className="field">
-              <span>{t("admin.currentPassword")}</span>
+              <span>{t("admin.consoleCurrent")}</span>
               <input type="password" value={oldPw} onChange={(e) => setOldPw(e.target.value)} autoComplete="current-password" />
             </label>
           )}
+          <label className="field">
+            <span>{t("admin.consoleUser")}</span>
+            <input
+              value={consoleUser}
+              placeholder={view.console_user || "admin"}
+              onChange={(e) => setConsoleUser(e.target.value)}
+              autoComplete="username"
+            />
+          </label>
           <label className="field">
             <span>{t("admin.newPassword")}</span>
             <input
@@ -396,14 +475,76 @@ export function AdminPanel() {
               autoComplete="new-password"
             />
           </label>
-          <button className="btn" onClick={() => void savePassword()} disabled={busy || !newPw}>
-            {t("admin.savePassword")}
+          <button className="btn" onClick={() => void saveConsole()} disabled={busy || (!consoleUser.trim() && !newPw)}>
+            {t("admin.consoleSave")}
           </button>
         </div>
-        {!view.password_set && (
-          <p className="note">
-            <IconWarn /> {t("admin.warnNoPassword")}
-          </p>
+        <p className="note">{t("admin.consoleUserHint")} · {t("admin.passwordPlaceholder")}</p>
+      </section>
+
+      <section className="group">
+        <div className="group-head">
+          <h2>{t("admin.fingerprintTitle")}</h2>
+        </div>
+        <p className="note">{t("admin.fingerprintHint")}</p>
+        {[
+          { label: t("admin.fingerprintRelay"), value: fingerprints?.relay ?? "" },
+          { label: t("admin.fingerprintConsole"), value: fingerprints?.console ?? "" },
+        ].map((f) =>
+          f.value ? (
+            <div className="row admin-password" key={f.label}>
+              <label className="field">
+                <span>{f.label}</span>
+                <input className="mono" readOnly value={f.value} onFocus={(e) => e.currentTarget.select()} />
+              </label>
+              <button className="btn ghost" onClick={() => void copy(f.value)}>
+                {copied === f.value ? t("admin.fingerprintCopied") : t("admin.fingerprintCopy")}
+              </button>
+            </div>
+          ) : (
+            <p className="note" key={f.label}>
+              {f.label}: {t("admin.fingerprintUnknown")}
+            </p>
+          ),
+        )}
+      </section>
+
+      <section className="group">
+        <div className="group-head">
+          <h2>{t("admin.tokenTitle")}</h2>
+          {tokenHint && (
+            <span className={`badge ${tokenHint === t("admin.tokenSaved") ? "ok" : "warn"}`}>{tokenHint}</span>
+          )}
+        </div>
+        <p className="note">{t("admin.tokenHint")}</p>
+        {token === null ? (
+          <p className="note">{t("admin.tokenOffline")}</p>
+        ) : (
+          <>
+            <div className="row admin-password">
+              <label className="field">
+                <span>{t("admin.tokenCurrent")}</span>
+                <input
+                  className="mono"
+                  readOnly
+                  value={token || t("admin.tokenEmpty")}
+                  onFocus={(e) => e.currentTarget.select()}
+                />
+              </label>
+              {token && (
+                <button className="btn ghost" onClick={() => void copy(token)}>
+                  {copied === token ? t("admin.fingerprintCopied") : t("admin.fingerprintCopy")}
+                </button>
+              )}
+              <label className="field">
+                <span>{t("admin.tokenNew")}</span>
+                <input value={tokenEdit} onChange={(e) => setTokenEdit(e.target.value)} autoComplete="off" />
+              </label>
+              <button className="btn" onClick={() => void saveToken()} disabled={busy || !tokenEdit.trim()}>
+                {t("admin.tokenSave")}
+              </button>
+            </div>
+          </>
         )}
       </section>
     </>

@@ -5,6 +5,8 @@
 //!
 //! * `GET  /codes`            现在绑定着的控制码和最后露面的时候（`[{"code":"ZJWSZJ","last_seen":1796816134}]`）
 //! * `POST /release {"code":"ZJWSZJ"}`  立即释放一个控制码（断开在线的那个、删掉绑定，马上能给别人用）
+//! * `GET  /access-token`     现在的接入令牌（`{"token":"..."}`，空字符串表示不检查）
+//! * `POST /access-token {"token":"..."}`  改接入令牌（写进 `AIRHAND_ACCESS_TOKEN_FILE`，重启后还是新的）
 //!
 //! 鉴权：请求头 `x-admin-token` 必须等于 `AIRHAND_ADMIN_TOKEN`。两个都不设就不开这个端口；
 //! 只设了监听地址没设口令时拒绝启动（不能开一个谁都能释放控制码的端口）。
@@ -212,6 +214,61 @@ async fn handle(mut stream: TcpStream, token: &str, broker: Arc<Broker>) -> Resu
                 &serde_json::json!({ "released": released }).to_string(),
             )
             .await?;
+        }
+        ("GET", "/access-token") => {
+            let token = broker.access_token();
+            respond(
+                &mut stream,
+                200,
+                "OK",
+                &serde_json::json!({ "token": token }).to_string(),
+            )
+            .await?;
+        }
+        ("POST", "/access-token") => {
+            #[derive(serde::Deserialize)]
+            struct Set {
+                token: String,
+            }
+            let r: Set = match serde_json::from_str(&req.body) {
+                Ok(r) => r,
+                Err(_) => {
+                    respond(&mut stream, 400, "Bad Request", r#"{"error":"invalid JSON"}"#).await?;
+                    return Ok(());
+                }
+            };
+            let token = r.token.trim().to_string();
+            if token.len() < 4 || token.len() > 128 {
+                respond(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    r#"{"error":"token must be 4-128 characters"}"#,
+                )
+                .await?;
+                return Ok(());
+            }
+            match broker.set_access_token(&token) {
+                Ok(()) => {
+                    info!("access token changed (admin)");
+                    respond(
+                        &mut stream,
+                        200,
+                        "OK",
+                        &serde_json::json!({ "token": token }).to_string(),
+                    )
+                    .await?;
+                }
+                Err(e) => {
+                    respond(
+                        &mut stream,
+                        500,
+                        "Internal Server Error",
+                        &serde_json::json!({ "error": e }).to_string(),
+                    )
+                    .await?;
+                }
+            }
         }
         _ => {
             respond(&mut stream, 404, "Not Found", r#"{"error":"not found"}"#).await?;

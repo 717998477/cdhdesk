@@ -39,8 +39,10 @@ pub struct App {
     pub link: Arc<LinkConfig>,
     /// 控制台的访问密码（`None`：不设密码）。可以在网页的"管理"里改，见 [`crate::admin`]
     pub auth: std::sync::Mutex<Option<Arc<Auth>>>,
-    /// 改过的密码写在这里（重启之后还是新的）；`None`：不改（只用环境变量）
-    pub password_file: Option<std::path::PathBuf>,
+    /// 改过的账号和密码写在这里（`账号\n密码`，重启之后还是新的）；`None`：不改（只用环境变量）
+    pub account_file: Option<std::path::PathBuf>,
+    /// 控制台自己的 HTTPS 证书指纹（显示在"管理"页里）
+    pub console_fp: String,
     /// 中继的后台管理端口（`airhand-server:6679`）和令牌；都没设时后台管理页看不到中继上的控制码
     pub admin_url: Option<String>,
     pub admin_token: String,

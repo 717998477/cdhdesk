@@ -183,6 +183,8 @@ fn test_config(db: Option<std::path::PathBuf>) -> Config {
         new_codes_per_ip: 1000,
         connects_per_minute: 1000,
         file_limit: Some(Config::DEFAULT_FILE_LIMIT),
+        access_token: String::new(),
+        access_token_file: None,
     }
 }
 

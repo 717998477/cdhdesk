@@ -54,6 +54,8 @@ pub struct LinkConfig {
     pub name: String,
     /// 本机操作系统，仅用于展示
     pub os: String,
+    /// 中继的接入令牌：服务器开了接入令牌时必须有，空字符串表示不带（老服务器不检查）
+    pub token: String,
 }
 
 impl std::fmt::Debug for LinkConfig {
@@ -63,6 +65,7 @@ impl std::fmt::Debug for LinkConfig {
             .field("pinned", &self.pinned())
             .field("name", &self.name)
             .field("os", &self.os)
+            .field("token", &(!self.token.is_empty()).then_some("set"))
             .finish()
     }
 }
@@ -126,7 +129,14 @@ impl LinkConfig {
             trust,
             name: name.into(),
             os: os.into(),
+            token: default_access_token(),
         })
+    }
+
+    /// 换一个中继的接入令牌（见 [`Self::token`]）
+    pub fn with_token(mut self, token: &str) -> Self {
+        self.token = token.trim().to_string();
+        self
     }
 
     /// 没有配置指纹时，第一次连上时记下的指纹存进 `store`（配置了指纹时不用它）
@@ -142,6 +152,11 @@ impl LinkConfig {
         matches!(self.trust, Trust::Pinned(_))
     }
 
+    /// 现在信任的指纹（配置的，或者第一次连接记下的），给界面显示 / 复制用
+    pub fn trusted_fingerprint(&self) -> Option<String> {
+        self.expected().map(|fp| format_fingerprint(&fp))
+    }
+
     /// 这次连接认哪个指纹：配置的，或者之前记下的；`None` 表示第一次连接，记下对方的
     fn expected(&self) -> Option<[u8; 32]> {
         match &self.trust {
@@ -150,6 +165,18 @@ impl LinkConfig {
         }
     }
 }
+
+/// 编译进程序的中继接入令牌（构建时由 `AIRHAND_ACCESS_TOKEN` 给，没给就用和服务器一样的默认值）。
+/// 服务器没开接入令牌时用不上它
+pub fn default_access_token() -> String {
+    option_env!("AIRHAND_ACCESS_TOKEN")
+        .unwrap_or(DEFAULT_ACCESS_TOKEN)
+        .trim()
+        .to_string()
+}
+
+/// 默认的中继接入令牌：服务器和中继都按这个默认值，改成别的就要两边一起改
+pub const DEFAULT_ACCESS_TOKEN: &str = "cdhdesk-relay-token";
 
 /// 指纹写成 64 位小写十六进制（保存、日志里用）
 pub fn format_fingerprint(fp: &[u8; 32]) -> String {
@@ -421,7 +448,7 @@ async fn handshake(
     let (endpoint, punch, conn, fp) =
         connect_any(&cfg.server, addrs, sni, expected, mismatch).await?;
     let (mut send, mut recv) = conn.open_bi().await?;
-    let hello = ClientHello::new(role, cfg.name.clone(), cfg.os.clone());
+    let hello = ClientHello::new(role, cfg.name.clone(), cfg.os.clone()).with_token(&cfg.token);
     let mut out = framing::encode(&hello);
     if let Some(m) = first {
         framing::append_msg(&mut out, m);
