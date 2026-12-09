@@ -10,7 +10,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { closeTab, fmtCode, toggleFullscreen } from "../lib/actions";
-import { api, MOUSE_MODES, type MouseMode, type Platform } from "../lib/api";
+import { api, MOUSE_MODES, type DiskMount, type DiskRoot, type MouseMode, type Platform } from "../lib/api";
 import { type MsgKey, t, useT } from "../lib/i18n";
 import { LocalFiles } from "../lib/files";
 import { gamepads } from "../lib/gamepad";
@@ -37,6 +37,7 @@ import {
   IconPopOut,
   IconPower,
   IconRefresh,
+  IconDrive,
   IconShield,
   IconShieldOff,
   IconShrink,
@@ -113,6 +114,7 @@ const combosFor = (platform: Platform | null, os: string) => {
 
 type Menu =
   | null
+  | "disk"
   | "quality"
   | "mouse"
   | "scale"
@@ -692,6 +694,21 @@ export function SessionView({ s }: { s: RemoteSession }) {
               {menu === "mouse" && <MouseMenu s={s} onClose={closeMenu} />}
             </div>
           )}
+          {api.disk && (
+            // 远程磁盘（驱动版）：把对方共享的盘挂成本机的盘符（见 src-tauri/src/mount/windows.rs）
+            <div className="menu-anchor">
+              <button
+                className={`tb-btn icon ${menu === "disk" ? "on" : ""}`}
+                title={t("disk.title")}
+                onClick={() => toggleMenu("disk")}
+              >
+                <IconDrive size={17} />
+              </button>
+              {menu === "disk" && s.sid !== null && (
+                <DiskMenu sid={s.sid} onClose={closeMenu} />
+              )}
+            </div>
+          )}
           <div className="menu-anchor">
             <button
               className={`tb-btn icon ${menu === "scale" || s.scaleMode === "native" ? "on" : ""}`}
@@ -836,6 +853,99 @@ export function SessionView({ s }: { s: RemoteSession }) {
         {toast && <div className="toast">{toast}</div>}
       </div>
     </div>
+  );
+}
+
+/** 远程磁盘：对方共享了哪些盘，挂成本机的哪个盘符，卸掉 */
+function DiskMenu({ sid, onClose }: { sid: number; onClose: () => void }) {
+  const disk = api.disk!;
+  const [roots, setRoots] = useState<DiskRoot[] | null>(null);
+  const [mounted, setMounted] = useState<DiskMount[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const refresh = useCallback(() => {
+    disk.mounts(sid).then(setMounted, () => setMounted([]));
+  }, [disk, sid]);
+  useEffect(() => {
+    let live = true;
+    disk.roots(sid).then(
+      (r) => live && setRoots(r),
+      (e) => live && setErr(errorText(e)),
+    );
+    refresh();
+    return () => {
+      live = false;
+    };
+  }, [disk, sid, refresh]);
+  const running = (id: string) => mounted.find((m) => m.root === id);
+  return (
+    <Popover className="dropdown disk-menu" onClose={onClose}>
+      <div className="dd-title pop-title">{t("disk.title")}</div>
+      {err && <div className="dd-foot small warn">{err}</div>}
+      {roots === null ? (
+        <div className="dd-foot small">{t("disk.loading")}</div>
+      ) : roots.length === 0 ? (
+        <div className="dd-foot small muted">{t("disk.none")}</div>
+      ) : (
+        roots.map((r) => {
+          const m = running(r.name);
+          return (
+            <div key={r.name} className="dd-row">
+              <span className="dd-name">{r.name}</span>
+              <span className="muted small">{r.write ? t("disk.readWrite") : t("disk.readOnly")}</span>
+              {m ? (
+                <button
+                  className="ghost-btn small"
+                  disabled={busy}
+                  onClick={() => {
+                    setBusy(true);
+                    disk
+                      .unmount(sid)
+                      .then(refresh, (e) => setErr(errorText(e)))
+                      .finally(() => setBusy(false));
+                  }}
+                >
+                  {t("disk.unmount", { letter: m.letter })}
+                </button>
+              ) : (
+                <button
+                  className="primary-btn small"
+                  disabled={busy}
+                  onClick={() => {
+                    setBusy(true);
+                    setErr(null);
+                    disk
+                      .mount(sid, r.name, null, !r.write)
+                      .then(
+                        (info) => {
+                          refresh();
+                          setErr(t("disk.mounted", { letter: info.letter }));
+                        },
+                        (e) => setErr(errorText(e)),
+                      )
+                      .finally(() => setBusy(false));
+                  }}
+                >
+                  {t("disk.mount")}
+                </button>
+              )}
+            </div>
+          );
+        })
+      )}
+      {mounted.length > 0 && (
+        <>
+          <div className="dd-sep" />
+          {mounted.map((m) => (
+            <div key={m.letter} className="dd-foot small">
+              {t("disk.mountedAt", { letter: m.letter, root: m.root })}
+            </div>
+          ))}
+        </>
+      )}
+      <div className="dd-sep" />
+      <div className="dd-foot muted small">{t("disk.hint")}</div>
+    </Popover>
   );
 }
 

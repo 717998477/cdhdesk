@@ -1,0 +1,131 @@
+//! 控制端的共享磁盘：把 [`DiskMsg`] 请求交给会话，等它回答。
+//!
+//! 挂成盘符的那一层（Windows 的 WinFsp 回调）在一个自己的线程上同步地调用 [`DiskClient::call_blocking`]：
+//! 它把请求排进会话（控制通道 / 大块通道由 [`DiskMsg::lane`] 决定），等着会话把回答交回来。
+//! 会话断了、被控端不回：等到超时返回 `None`，调用方据此告诉 Explorer 出错了。
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use airhand_proto::disk::DiskMsg;
+use tokio::sync::{mpsc, oneshot};
+use tokio::time::timeout;
+
+/// 一次请求最多等多久（网络断了、被控端卡住了：不能让 Explorer 一直转圈）
+pub const CALL_TIMEOUT: Duration = Duration::from_secs(10);
+
+#[derive(Clone)]
+pub struct DiskClient {
+    tx: mpsc::Sender<DiskMsg>,
+    pending: Arc<Mutex<HashMap<u32, oneshot::Sender<DiskMsg>>>>,
+    next: Arc<AtomicU32>,
+    rt: tokio::runtime::Handle,
+}
+
+impl DiskClient {
+    pub fn new(cap: usize, rt: tokio::runtime::Handle) -> (Self, mpsc::Receiver<DiskMsg>) {
+        let (tx, rx) = mpsc::channel(cap);
+        (
+            Self {
+                tx,
+                pending: Arc::default(),
+                next: Arc::new(AtomicU32::new(1)),
+                rt,
+            },
+            rx,
+        )
+    }
+
+    /// 关掉一个句柄（不等回答，WinFsp 关文件时不能等）
+    pub fn close_handle(&self, id: u32) {
+        let _ = self.tx.try_send(DiskMsg::Close { id });
+    }
+
+    /// 被控端的回答：交给等着的那个请求（没有人在等的丢掉）
+    pub fn handle(&self, msg: DiskMsg) {
+        let req = msg.req();
+        let tx = self.pending.lock().unwrap().remove(&req);
+        if let Some(tx) = tx {
+            let _ = tx.send(msg);
+        }
+    }
+
+    /// 发一个请求、等回答。`None`：会话没了、或者等太久了
+    pub async fn call(&self, mut msg: DiskMsg) -> Option<DiskMsg> {
+        let req = self.next.fetch_add(1, Ordering::Relaxed);
+        msg = match msg {
+            DiskMsg::Roots { .. } => DiskMsg::Roots { req },
+            DiskMsg::Stat { path, .. } => DiskMsg::Stat { req, path },
+            DiskMsg::List { path, .. } => DiskMsg::List { req, path },
+            DiskMsg::Open {
+                path,
+                write,
+                create,
+                dir,
+                truncate,
+                ..
+            } => DiskMsg::Open {
+                req,
+                path,
+                write,
+                create,
+                dir,
+                truncate,
+            },
+            DiskMsg::Read { id, offset, len, .. } => DiskMsg::Read {
+                req,
+                id,
+                offset,
+                len,
+            },
+            DiskMsg::Write {
+                id, offset, data, ..
+            } => DiskMsg::Write {
+                req,
+                id,
+                offset,
+                data,
+            },
+            DiskMsg::Truncate { id, size, .. } => DiskMsg::Truncate { req, id, size },
+            DiskMsg::Rename {
+                from, to, replace, ..
+            } => DiskMsg::Rename {
+                req,
+                from,
+                to,
+                replace,
+            },
+            DiskMsg::Remove { path, dir, .. } => DiskMsg::Remove { req, path, dir },
+            DiskMsg::Mkdir { path, .. } => DiskMsg::Mkdir { req, path },
+            other => other,
+        };
+        if matches!(msg, DiskMsg::Close { .. }) {
+            // 关闭不等回答
+            let _ = self.tx.try_send(msg);
+            return None;
+        }
+        let (otx, orx) = oneshot::channel();
+        self.pending.lock().unwrap().insert(req, otx);
+        if self.tx.try_send(msg).is_err() {
+            self.pending.lock().unwrap().remove(&req);
+            return None;
+        }
+        let r = timeout(CALL_TIMEOUT, orx).await.ok().and_then(Result::ok);
+        if r.is_none() {
+            self.pending.lock().unwrap().remove(&req);
+        }
+        r
+    }
+
+    /// 同步地调（WinFsp 的回调在自己的线程上，不在 tokio 的线程里）
+    pub fn call_blocking(&self, msg: DiskMsg) -> Option<DiskMsg> {
+        self.rt.block_on(self.call(msg))
+    }
+
+    /// 会话结束：挂着的请求全部放弃，之后也不再发
+    pub fn close(&self) {
+        self.pending.lock().unwrap().clear();
+    }
+}

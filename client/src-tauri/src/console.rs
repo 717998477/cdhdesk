@@ -126,6 +126,8 @@ async fn connection(tcp: TcpStream, gate: Arc<Gate>, app: AppHandle) {
         report: None,
         clipboard: Some(|| Box::new(clipboard::ClipSync::new())),
         session: session_guard(),
+        // Windows：把对方的盘挂成本机的盘符（WinFsp）
+        mount: crate::mount::mounter(),
     };
     let socket = ws
         .with(|m| future::ready(Ok::<_, tungstenite::Error>(to_tungstenite(m))))

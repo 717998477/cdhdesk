@@ -82,6 +82,7 @@ impl Place {
             | HostMsg::Privacy { .. }
             | HostMsg::Gamepad { .. }
             | HostMsg::Files(_)
+            | HostMsg::Disk(_)
             // 终端的输出按顺序排队（排满了稍后再试，见 super::terminal）
             | HostMsg::Terminal(_) => queued(None),
         }

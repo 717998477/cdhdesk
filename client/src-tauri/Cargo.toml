@@ -55,6 +55,13 @@ semver = "1"
 sha2 = "0.10"
 
 [target.'cfg(windows)'.dependencies]
+# 远程磁盘：把对方的盘挂成本机的盘符（WinFsp，见 src/mount/windows.rs）
+winfsp = "0.13"
+# WinFsp 绑定的类型来自 windows 0.61（客户端其它地方用的是 0.62）：给挂载那一层单独引一份
+windows_61 = { package = "windows", version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Storage_FileSystem",
+] }
 # 注册表：虚拟显示器驱动的设置（src/host/virtual_display/device.rs）、登录的用户的设置（src/winsvc/user.rs）
 winreg = "0.56"
 # 自动更新：Windows 上按系统的代理设置（Internet 选项）连 GitHub

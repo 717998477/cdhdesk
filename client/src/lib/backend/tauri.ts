@@ -128,6 +128,14 @@ class DesktopConsole extends ConsoleLink implements Backend {
   readonly host = host;
   readonly lock = lock;
   readonly account = account;
+  // 远程磁盘（只有 Windows 真能挂；别的平台调了会报"只有 Windows 桌面版…"）
+  readonly disk = {
+    roots: (sid: number) => this.diskRoots(sid),
+    mount: (sid: number, root: string, letter?: string | null, readOnly = false) =>
+      this.diskMount(sid, root, letter, readOnly),
+    unmount: (sid: number) => this.diskUnmount(sid),
+    mounts: (sid: number) => this.diskMounts(sid),
+  };
   readonly device = device;
 
   constructor() {

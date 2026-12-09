@@ -198,6 +198,15 @@ export const IconCpu = (p: P) =>
       <path d="M9 2.5v3M15 2.5v3M9 18.5v3M15 18.5v3M2.5 9h3M2.5 15h3M18.5 9h3M18.5 15h3" />
     </>,
   );
+/** 盘（共享磁盘 / 盘符） */
+export const IconDrive = (p: P) =>
+  base(
+    p,
+    <>
+      <rect x="2.5" y="6" width="19" height="12" rx="2" />
+      <path d="M2.5 13.5h19M17.5 16h.01" />
+    </>,
+  );
 /** 说明（ⓘ）：鼠标停在上面看详细说明 */
 export const IconInfo = (p: P) =>
   base(

@@ -440,6 +440,16 @@ export default {
   "quality.software": "软件",
 
   // 会话工具栏
+  "disk.title": "远程磁盘",
+  "disk.loading": "正在问对方共享了哪些盘…",
+  "disk.none": "对方没有共享任何盘（被控端的 config.toml 里 share_disks 关掉了？）",
+  "disk.mount": "挂载",
+  "disk.unmount": "卸载 {letter}",
+  "disk.readWrite": "读写",
+  "disk.readOnly": "只读",
+  "disk.mounted": "已挂到 {letter}",
+  "disk.mountedAt": "{letter} ← {root}",
+  "disk.hint": "挂上之后在「此电脑」里多出一个盘符。断开连接或关掉会话时自动卸载。需要装 WinFsp。",
   "session.hwEncoding": "硬件编码",
   "session.swEncoding": "软件编码",
   "session.syncTitle": "音画同步：画面为了与声音对齐而推迟的时间",

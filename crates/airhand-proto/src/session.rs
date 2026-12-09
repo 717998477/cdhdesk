@@ -280,6 +280,9 @@ pub enum HostMsg {
     /// 远程终端（见 [`crate::terminal`]）。不认识的（对方版本新增的）是 `None`：跳过
     #[n(17)]
     Terminal(#[cbor(n(0), with = "crate::cbor::opt", has_nil)] Option<TermEvent>),
+    /// 共享磁盘（见 [`crate::disk`]）。不认识的（对方版本新增的）是 `None`：跳过
+    #[n(18)]
+    Disk(#[cbor(n(0), with = "crate::cbor::opt", has_nil)] Option<crate::disk::DiskMsg>),
 }
 
 open_enum! {
@@ -389,8 +392,10 @@ impl HostMsg {
     pub fn lane(&self) -> SessionLane {
         match self {
             HostMsg::Files(Some(m)) => m.lane(),
+            HostMsg::Disk(Some(m)) => m.lane(),
             HostMsg::CursorImage { .. } | HostMsg::Clipboard { .. } => SessionLane::Bulk,
             HostMsg::Files(None) => SessionLane::Control,
+            HostMsg::Disk(None) => SessionLane::Control,
             HostMsg::Hello(_)
             | HostMsg::Displays { .. }
             | HostMsg::Notice(_)
@@ -780,13 +785,17 @@ pub enum ControllerMsg {
     /// 远程终端（见 [`crate::terminal`]）。不认识的（对方版本新增的）是 `None`：跳过
     #[n(14)]
     Terminal(#[cbor(n(0), with = "crate::cbor::opt", has_nil)] Option<TermRequest>),
+    /// 共享磁盘（见 [`crate::disk`]）。不认识的（对方版本新增的）是 `None`：跳过
+    #[n(15)]
+    Disk(#[cbor(n(0), with = "crate::cbor::opt", has_nil)] Option<crate::disk::DiskMsg>),
 }
 
 impl ControllerMsg {
     pub fn lane(&self) -> SessionLane {
         match self {
             Self::Files(Some(m)) => m.lane(),
-            Self::Files(None) => SessionLane::Control,
+            Self::Disk(Some(m)) => m.lane(),
+            Self::Files(None) | Self::Disk(None) => SessionLane::Control,
             Self::Clipboard { .. } => SessionLane::Bulk,
             Self::Input { .. }
             | Self::Settings(_)

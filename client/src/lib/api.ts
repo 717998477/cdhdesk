@@ -607,6 +607,32 @@ export interface PopoutFrames {
 }
 
 /** 控制台与控制端服务之间的通道。会话的部分两种运行方式共用（console.ts 的 ConsoleLink） */
+/** 被控端共享出来、可以挂成本机盘符的一个盘（见 src-tauri/src/mount.rs） */
+export interface DiskRoot {
+  name: string;
+  write: boolean;
+  size: number;
+  free: number;
+}
+
+/** 挂着的盘 */
+export interface DiskMount {
+  sid: number;
+  letter: string;
+  root: string;
+  readOnly: boolean;
+}
+
+/** 远程磁盘（驱动版：WinFsp 挂成盘符）。只有 Windows 桌面版有 */
+export interface DiskApi {
+  /** 对方共享了哪些盘 */
+  roots(sid: number): Promise<DiskRoot[]>;
+  /** 挂上一个（`letter` 不给就自己挑一个空着的盘符） */
+  mount(sid: number, root: string, letter?: string | null, readOnly?: boolean): Promise<DiskMount>;
+  unmount(sid: number): Promise<void>;
+  mounts(sid: number): Promise<DiskMount[]>;
+}
+
 export interface Backend {
   /** desktop = 桌面版（Tauri 窗口）；web = 网页版（浏览器） */
   readonly kind: "desktop" | "web";
@@ -690,6 +716,8 @@ export interface Backend {
   readonly lock?: ClientLockApi;
   /** 账号（只有桌面版；网页版本来就是账号服务器，不需要） */
   readonly account?: AccountApi;
+  /** 远程磁盘（只有 Windows 桌面版：WinFsp 把对方的盘挂成本机的盘符） */
+  readonly disk?: DiskApi;
 }
 
 /** 账号（见 src-tauri/src/account.rs，接口在网页控制台那边） */

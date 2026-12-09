@@ -8,6 +8,10 @@ fn main() {
         // LNK4199（没有来自 mfplat.dll 的导入，忽略 /DELAYLOAD）。本来就是无事可做，不算问题
         println!("cargo:rustc-link-arg=/IGNORE:4199");
         println!("cargo:rustc-link-lib=delayimp");
+        // WinFsp（远程磁盘）：它只支持延迟加载，链接参数和 mfplat 一样。
+        // 这个函数来自 winfsp 的 build script 库，只有 Windows 上编译这份 build script 时才有（CI 是 windows-latest）
+        #[cfg(windows)]
+        winfsp::build::winfsp_link_delayload();
     }
     let mic = "src/host/mic";
     match std::env::var("CARGO_CFG_TARGET_OS").as_deref() {

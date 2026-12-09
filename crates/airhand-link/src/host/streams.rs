@@ -64,6 +64,8 @@ pub struct HostStreams {
     pub audio: mpsc::Sender<Bytes>,
     /// 控制端的请求、确认
     pub incoming: ControllerReceiver,
+    /// 共享磁盘（见 [`crate::disk`]）；`None`：这台被控端没有共享任何盘
+    pub disk: Option<crate::disk::Disk>,
     /// 写任务：意外结束就是连接出了问题
     pub writer: Writer,
     reader: OwnedTask<Result<()>>,
@@ -282,7 +284,10 @@ pub(crate) fn request(m: ControllerMsg) -> Option<Request> {
         ControllerMsg::Privacy { on } => Request::Privacy(on),
         ControllerMsg::Terminal(Some(t)) => Request::Terminal(t),
         // 直连的回答交给直连任务，剪贴板里的文件交给 Files（都在读任务里）；对方版本新增的终端消息跳过
-        ControllerMsg::Direct(_) | ControllerMsg::Files(_) | ControllerMsg::Terminal(None) => {
+        ControllerMsg::Direct(_)
+        | ControllerMsg::Files(_)
+        | ControllerMsg::Disk(_)
+        | ControllerMsg::Terminal(None) => {
             return None;
         }
     })
@@ -433,6 +438,7 @@ impl HostStreams {
         let (answers_tx, answers) = mpsc::channel(4);
         let (echoes_tx, echoes) = mpsc::channel(ECHO_QUEUE);
         let started = Arc::new(Notify::new());
+        let disk = Some(crate::disk::Disk::start(out.clone()));
         let (files, files_task) = Files::start(
             session_id,
             paths.clone(),
@@ -461,6 +467,7 @@ impl HostStreams {
             control,
             bulk,
             files: Some(files.clone()),
+            disk: disk.clone(),
             datagrams: (inbox.datagrams, secured.datagrams.opener),
             mic: (inbox.audio, secured.audio.opener),
             express,
@@ -480,6 +487,7 @@ impl HostStreams {
                 reader,
                 direct,
                 files: Some(files),
+                disk,
                 _files_task: Some(files_task),
                 started,
                 _registration: registration,
@@ -505,6 +513,7 @@ impl HostStreams {
             mut reader,
             direct,
             files,
+            disk,
             _files_task,
             started: _,
             _registration,
@@ -512,6 +521,9 @@ impl HostStreams {
         // 剪贴板里的文件手里也有一个 Outbox：停下给到一半的、取到一半的，放开它
         if let Some(f) = files {
             f.close();
+        }
+        if let Some(d) = disk {
+            d.close();
         }
         // 直连任务手里也有一个 Outbox（发候选地址）：先停掉它，写任务才知道没有人再发了
         if let Some(mut d) = direct {
@@ -549,6 +561,8 @@ struct Readers {
     bulk: Merge,
     /// 剪贴板文件处理端。
     files: Option<Files>,
+    /// 共享磁盘处理端。
+    disk: Option<crate::disk::Disk>,
     /// 控制数据报（Ping、确认、回声）：从哪条路来、整个数据报，和它们的解密端
     datagrams: (mpsc::Receiver<(Via, Bytes)>, Opener),
     /// 控制端麦克风的声音数据报（整个数据报，还是密文）和它们的解密端
@@ -573,6 +587,7 @@ async fn read_all(r: Readers) -> Result<()> {
         mut control,
         mut bulk,
         files,
+        disk,
         datagrams: (mut datagrams, mut opener),
         mic: (mut mic_rx, mut mic_opener),
         express,
@@ -626,33 +641,35 @@ async fn read_all(r: Readers) -> Result<()> {
         }
         std::future::pending::<Result<()>>().await
     };
-    // 剪贴板里的文件的消息：交给 Files；控制端的公告变成请求（平台放进本机剪贴板）。文字取代对方之前的公告
-    let files_msg = |m: &ControllerMsg| -> Option<Option<Request>> {
+    // 剪贴板里的文件的消息交给 Files（控制端的公告变成请求，平台放进本机剪贴板；文字取代对方之前的公告），
+    // 共享磁盘的消息交给 Disk（它自己回答）。别的照旧换成请求
+    let aux = |m: ControllerMsg| -> Option<Request> {
         match m {
-            ControllerMsg::Files(f) => Some(
-                files
-                    .as_ref()
-                    .zip(f.clone())
-                    .and_then(|(files, f)| files.handle(f))
-                    .map(Request::ClipboardFiles),
-            ),
+            ControllerMsg::Files(f) => files
+                .as_ref()
+                .zip(f)
+                .and_then(|(files, f)| files.handle(f))
+                .map(Request::ClipboardFiles),
+            ControllerMsg::Disk(d) => {
+                if let (Some(disk), Some(d)) = (&disk, d) {
+                    disk.handle(d);
+                }
+                None
+            }
             ControllerMsg::Clipboard { .. } => {
                 if let Some(f) = &files {
                     f.remote_cleared();
                 }
                 None
             }
-            _ => None,
+            other => request(other),
         }
     };
     // 大块通道（剪贴板）：结束了不算会话结束，控制通道结束才是
     let bulk = async {
         while let Some(m) = next_msg::<ControllerMsg>(&mut bulk, SessionLane::Bulk).await? {
             express.heard();
-            let r = match files_msg(&m) {
-                Some(r) => r,
-                None => request(m),
-            };
+            let r = aux(m);
             let Some(r) = r else { continue };
             if bulk_tx.send(r).await.is_err() {
                 break;
@@ -696,10 +713,7 @@ async fn read_all(r: Readers) -> Result<()> {
                 }
                 m => m,
             };
-            let r = match files_msg(&m) {
-                Some(r) => r,
-                None => request(m),
-            };
+            let r = aux(m);
             let Some(r) = r else { continue };
             if control_tx.send(r).await.is_err() {
                 break;
@@ -1013,6 +1027,7 @@ mod tests {
             control,
             bulk,
             files: None,
+            disk: None,
             datagrams: (dgram_rx, test_lane(false).1),
             mic: (mic_rx, test_lane(false).1),
             express: express.clone(),
@@ -1104,6 +1119,7 @@ mod tests {
                 control,
                 bulk,
                 files: None,
+                disk: None,
                 datagrams: (dgram_rx, test_lane(false).1),
                 mic: (mic_rx, test_lane(false).1),
                 express: Express::new(|_| {}),

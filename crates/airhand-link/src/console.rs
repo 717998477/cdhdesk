@@ -66,6 +66,7 @@ use crate::files::{Provider, RemoteFile};
 use crate::net::Report;
 use crate::secure::Identity;
 use crate::{LinkConfig, Problem, ServerState};
+use airhand_proto::disk::DiskMsg;
 use airhand_proto::files::{FileEntry, FileError};
 use std::collections::HashMap;
 
@@ -122,6 +123,36 @@ pub struct Setup {
     /// 每个会话从开始连接到结束（连不上、断开）一直拿着它返回的东西，例如 macOS 桌面版在远程控制期间暂停 AWDL
     /// （客户端的 `awdl.rs`）。`None`：没有要做的
     pub session: Option<fn() -> SessionGuard>,
+    /// 桌面版：把被控端共享的盘挂成本机的盘符（Windows 上是 WinFsp）。`None`：这个平台挂不了
+    pub mount: Option<Arc<dyn DiskMounter>>,
+}
+
+/// 把被控端共享的盘挂成本机的盘符（见 [`Setup::mount`]）：由客户端实现（Windows 上是 WinFsp），
+/// 网页版、Android 没有
+pub trait DiskMounter: Send + Sync {
+    /// `letter`：想要哪个盘符（`"Z:"`）；`None` 时自己找一个空的。`read_only`：本机这边只读
+    fn mount(
+        &self,
+        sid: u32,
+        disk: crate::controller::disk::DiskClient,
+        root: airhand_proto::disk::DiskRoot,
+        letter: Option<String>,
+        read_only: bool,
+    ) -> Result<MountInfo, String>;
+    fn unmount(&self, sid: u32) -> Result<(), String>;
+    fn mounts(&self, sid: u32) -> Vec<MountInfo>;
+    /// 会话结束了：它的盘全部卸掉
+    fn closed(&self, sid: u32);
+}
+
+/// 挂着的盘
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct MountInfo {
+    pub sid: u32,
+    pub letter: String,
+    pub root: String,
+    pub read_only: bool,
 }
 
 /// 见 [`Setup::session`]：会话结束时放开（drop）
@@ -237,6 +268,28 @@ pub enum Call {
     RemoteClose {
         sid: u32,
         file: u32,
+    },
+    /// 被控端共享了哪些盘（回答 `{ "roots": [...], "error": ... }`）
+    DiskRoots {
+        sid: u32,
+    },
+    /// 把被控端共享的 `root` 挂成本机的盘符（`letter` 空着时自己挑一个空着的），
+    /// 回答 `{ "letter": "Z:", "root": "C:", "readOnly": false }`
+    DiskMount {
+        sid: u32,
+        root: String,
+        #[serde(default)]
+        letter: Option<String>,
+        #[serde(default)]
+        read_only: bool,
+    },
+    /// 卸掉这个会话挂着的盘
+    DiskUnmount {
+        sid: u32,
+    },
+    /// 这个会话挂着的盘
+    DiskMounts {
+        sid: u32,
     },
     /// 对会话的操作（输入、画质……）
     #[serde(untagged)]
@@ -362,6 +415,7 @@ where
         info: setup.info,
         clipboard: setup.clipboard,
         session: setup.session,
+        mount: setup.mount,
         tasks: JoinSet::new(),
     };
 
@@ -491,6 +545,7 @@ struct Console {
     info: Value,
     clipboard: Option<fn() -> Box<dyn ClipboardSync>>,
     session: Option<fn() -> SessionGuard>,
+    mount: Option<Arc<dyn DiskMounter>>,
     /// 进行中的 `connect`；控制台关闭时一起中止
     tasks: JoinSet<()>,
 }
@@ -780,6 +835,75 @@ impl Console {
                 self.remote.lock().unwrap().remove(&(sid, file));
                 Ok(Value::Null)
             }
+            Call::DiskRoots { sid } => {
+                // 要等被控端回答：放到一个任务里，先不挡住别的命令
+                let out = self.out.clone();
+                let svc = self.svc.clone();
+                let id = req.id;
+                tokio::spawn(async move {
+                    let r = match svc.disk(sid) {
+                        Some(disk) => match disk.call(DiskMsg::Roots { req: 0 }).await {
+                            Some(DiskMsg::RootsReply { roots, error, .. }) => {
+                                Ok(serde_json::json!({ "roots": roots, "error": error }))
+                            }
+                            _ => Err(Problem::SessionEnded),
+                        },
+                        None => Err(Problem::SessionEnded),
+                    };
+                    out.reply(id, r);
+                });
+                return;
+            }
+            Call::DiskMount {
+                sid,
+                root,
+                letter,
+                read_only,
+            } => {
+                let out = self.out.clone();
+                let svc = self.svc.clone();
+                let mount = self.mount.clone();
+                let id = req.id;
+                tokio::spawn(async move {
+                    let r = match (mount, svc.disk(sid)) {
+                        (Some(mounter), Some(disk)) => {
+                            match disk.call(DiskMsg::Roots { req: 0 }).await {
+                                Some(DiskMsg::RootsReply { roots, .. }) => {
+                                    match roots.into_iter().find(|r| r.name == root) {
+                                        Some(share) => {
+                                            match mounter.mount(sid, disk, share, letter, read_only)
+                                            {
+                                                Ok(info) => Ok(serde_json::to_value(info)
+                                                    .unwrap_or(Value::Null)),
+                                                Err(e) => Err(Problem::failed(anyhow!(e))),
+                                            }
+                                        }
+                                        None => Err(Problem::failed(anyhow!("no such shared disk"))),
+                                    }
+                                }
+                                _ => Err(Problem::SessionEnded),
+                            }
+                        }
+                        (None, _) => Err(Problem::failed(anyhow!(
+                            "this platform cannot mount remote disks"
+                        ))),
+                        (_, None) => Err(Problem::SessionEnded),
+                    };
+                    out.reply(id, r);
+                });
+                return;
+            }
+            Call::DiskUnmount { sid } => match &self.mount {
+                Some(mounter) => mounter
+                    .unmount(sid)
+                    .map(|()| Value::Null)
+                    .map_err(|e| Problem::failed(anyhow!(e))),
+                None => Ok(Value::Null),
+            },
+            Call::DiskMounts { sid } => match &self.mount {
+                Some(mounter) => Ok(serde_json::json!(mounter.mounts(sid))),
+                None => Ok(serde_json::json!(Vec::<MountInfo>::new())),
+            },
             Call::Session(c) => self.svc.command(c).map(|()| Value::Null),
         };
         self.out.reply(req.id, result);
@@ -1149,6 +1273,7 @@ mod tests {
             report: None,
             clipboard: None,
             session: None,
+            mount: None,
         };
         let served = tokio::spawn(serve(pipe, setup));
         let mut next = async || match from_service.recv().await.unwrap() {
@@ -1232,6 +1357,7 @@ mod tests {
             report: None,
             clipboard: None,
             session: Some(guard),
+            mount: None,
         };
         let served = tokio::spawn(serve(pipe, setup));
         to_service

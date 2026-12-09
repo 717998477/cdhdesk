@@ -1,0 +1,609 @@
+//! 共享磁盘的被控端：把本机的一些盘按协议 [`airhand_proto::disk`] 交给控制端读写。
+//!
+//! 各平台给 [`share`] 一份可以共享的根（Windows：`C:`、`D:`……；Linux/macOS：`/`、家目录……），控制端
+//! [`DiskMsg::Roots`] 时回这些。请求都在阻塞线程里做（本机磁盘慢的时候不挡住会话的读任务——Ping、
+//! 输入还要照常走），回答经会话的 `Outbox` 发回去。
+
+use std::collections::HashMap;
+use std::fs::{File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::UNIX_EPOCH;
+
+use airhand_proto::disk::{
+    DiskEntry, DiskError, DiskMsg, DiskRoot, MAX_LIST, READ_MAX, WRITE_MAX,
+};
+use airhand_proto::session::HostMsg;
+use tokio::sync::Semaphore;
+use tracing::debug;
+
+use crate::host::queue::Outbox;
+
+/// 一个可以共享给控制端的根
+#[derive(Debug, Clone)]
+pub struct ShareRoot {
+    /// 显示的名字，`"C:"`、`"/"` 这样
+    pub label: String,
+    /// 本机的路径
+    pub base: PathBuf,
+    /// 可以让控制端写
+    pub write: bool,
+}
+
+/// 这台被控端现在共享哪些根：会话开始之前由平台设一次（改了之后新的会话才按新的来）
+static SHARED: RwLock<Vec<ShareRoot>> = RwLock::new(Vec::new());
+
+/// 设成现在共享哪些根（`None`：不共享，控制端挂不上）
+pub fn share(roots: Vec<ShareRoot>) {
+    *SHARED.write().unwrap() = roots;
+}
+
+/// 现在共享哪些根
+pub fn shared() -> Vec<ShareRoot> {
+    SHARED.read().unwrap().clone()
+}
+
+/// 同时最多做这么多个磁盘操作（多的排队）
+const MAX_OPS: usize = 16;
+
+/// 一个打开着的句柄
+struct Handle {
+    file: File,
+    path: PathBuf,
+    dir: bool,
+    write: bool,
+}
+
+struct State {
+    roots: Vec<ShareRoot>,
+    handles: HashMap<u32, Handle>,
+    next: u32,
+}
+
+/// 一个会话的共享磁盘
+#[derive(Clone)]
+pub struct Disk {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    out: Mutex<Option<Outbox>>,
+    state: Mutex<State>,
+    ops: Arc<Semaphore>,
+}
+
+impl Disk {
+    /// 会话开始时建一个：`out` 是这个会话的发送端
+    pub fn start(out: Outbox) -> Self {
+        let roots = shared();
+        debug!(roots = roots.len(), "shared disk started");
+        Self {
+            inner: Arc::new(Inner {
+                out: Mutex::new(Some(out)),
+                state: Mutex::new(State {
+                    roots,
+                    handles: HashMap::new(),
+                    next: 1,
+                }),
+                ops: Arc::new(Semaphore::new(MAX_OPS)),
+            }),
+        }
+    }
+
+    /// 处理控制端的一条消息（回答由它自己发）。会话结束时 [`Disk::close`]
+    pub fn handle(&self, msg: DiskMsg) {
+        let inner = self.inner.clone();
+        tokio::spawn(async move {
+            let Ok(_permit) = inner.ops.clone().acquire_owned().await else {
+                return;
+            };
+            let work = inner.clone();
+            let reply = tokio::task::spawn_blocking(move || work.run(msg))
+                .await
+                .unwrap_or(None);
+            if let Some(reply) = reply {
+                inner.send(reply);
+            }
+        });
+    }
+
+    /// 会话结束：放开发送端，之后不再回答
+    pub fn close(&self) {
+        self.inner.out.lock().unwrap().take();
+    }
+}
+
+impl Inner {
+    fn send(&self, msg: DiskMsg) {
+        let out = self.out.lock().unwrap().clone();
+        if let Some(out) = out {
+            let _ = out.send(&HostMsg::Disk(Some(msg)));
+        }
+    }
+
+    fn run(&self, msg: DiskMsg) -> Option<DiskMsg> {
+        match msg {
+            DiskMsg::Roots { req } => {
+                let roots = self
+                    .state
+                    .lock()
+                    .unwrap()
+                    .roots
+                    .iter()
+                    .map(|r| {
+                        let (size, free) = capacity(&r.base);
+                        DiskRoot {
+                            name: r.label.clone(),
+                            write: r.write,
+                            size,
+                            free,
+                        }
+                    })
+                    .collect();
+                Some(DiskMsg::RootsReply {
+                    req,
+                    roots,
+                    error: None,
+                })
+            }
+            DiskMsg::Stat { req, path } => {
+                let r = self.resolve(&path).and_then(|p| stat(&p).map_err(Into::into));
+                Some(match r {
+                    Ok(e) => DiskMsg::StatReply {
+                        req,
+                        entry: Some(e),
+                        error: None,
+                    },
+                    Err(e) => DiskMsg::StatReply {
+                        req,
+                        entry: None,
+                        error: Some(e),
+                    },
+                })
+            }
+            DiskMsg::List { req, path } => {
+                let r = self
+                    .resolve(&path)
+                    .and_then(|p| list(&p).map_err(Into::into));
+                Some(match r {
+                    Ok((entries, more)) => DiskMsg::ListReply {
+                        req,
+                        entries,
+                        more,
+                        error: None,
+                    },
+                    Err(e) => DiskMsg::ListReply {
+                        req,
+                        entries: Vec::new(),
+                        more: false,
+                        error: Some(e),
+                    },
+                })
+            }
+            DiskMsg::Open {
+                req,
+                path,
+                write,
+                create,
+                dir,
+                truncate,
+            } => {
+                let r = self.open(&path, write, create, dir, truncate);
+                match r {
+                    Ok((id, entry)) => Some(DiskMsg::OpenReply {
+                        req,
+                        id: Some(id),
+                        entry: Some(entry),
+                        error: None,
+                    }),
+                    Err(e) => Some(DiskMsg::OpenReply {
+                        req,
+                        id: None,
+                        entry: None,
+                        error: Some(e),
+                    }),
+                }
+            }
+            DiskMsg::Read { req, id, offset, len } => {
+                let len = len.min(READ_MAX) as usize;
+                let mut buf = vec![0u8; len];
+                let r = self.with_handle(id, |h| {
+                    h.file.seek(SeekFrom::Start(offset))?;
+                    let mut done = 0;
+                    while done < len {
+                        let n = h.file.read(&mut buf[done..])?;
+                        if n == 0 {
+                            break;
+                        }
+                        done += n;
+                    }
+                    buf.truncate(done);
+                    Ok(())
+                });
+                Some(match r {
+                    Ok(()) => DiskMsg::ReadReply {
+                        req,
+                        data: buf,
+                        error: None,
+                    },
+                    Err(e) => DiskMsg::ReadReply {
+                        req,
+                        data: Vec::new(),
+                        error: Some(e),
+                    },
+                })
+            }
+            DiskMsg::Write {
+                req,
+                id,
+                offset,
+                mut data,
+            } => {
+                data.truncate(WRITE_MAX as usize);
+                let len = data.len() as u32;
+                let r = self
+                    .check_write(id)
+                    .and_then(|()| self.with_handle(id, |h| {
+                        h.file.seek(SeekFrom::Start(offset))?;
+                        h.file.write_all(&data)?;
+                        Ok(())
+                    }));
+                match r {
+                    Ok(()) => {
+                        let entry = stat_handle(self, id).ok();
+                        Some(DiskMsg::WriteReply {
+                            req,
+                            written: len,
+                            entry,
+                            error: None,
+                        })
+                    }
+                    Err(e) => Some(DiskMsg::WriteReply {
+                        req,
+                        written: 0,
+                        entry: None,
+                        error: Some(e),
+                    }),
+                }
+            }
+            DiskMsg::Truncate { req, id, size } => {
+                let r = self
+                    .check_write(id)
+                    .and_then(|()| self.with_handle(id, |h| {
+                        h.file.set_len(size)?;
+                        Ok(())
+                    }));
+                Some(match r {
+                    Ok(()) => DiskMsg::Reply {
+                        req,
+                        entry: stat_handle(self, id).ok(),
+                        error: None,
+                    },
+                    Err(e) => DiskMsg::Reply {
+                        req,
+                        entry: None,
+                        error: Some(e),
+                    },
+                })
+            }
+            DiskMsg::Rename {
+                req,
+                from,
+                to,
+                replace,
+            } => {
+                let r = (|| {
+                    let a = self.resolve(&from)?;
+                    let b = self.resolve(&to)?;
+                    if !self.writable(&a) {
+                        return Err(DiskError::ReadOnly);
+                    }
+                    if !replace && b.exists() {
+                        return Err(DiskError::Exists);
+                    }
+                    rename(&a, &b).map_err(|e| io_error(&e))
+                })();
+                Some(DiskMsg::Reply {
+                    req,
+                    entry: None,
+                    error: r.err(),
+                })
+            }
+            DiskMsg::Remove { req, path, dir } => {
+                let r = (|| {
+                    let p = self.resolve(&path)?;
+                    if !self.writable(&p) {
+                        return Err(DiskError::ReadOnly);
+                    }
+                    let res = if dir {
+                        std::fs::remove_dir(&p)
+                    } else {
+                        std::fs::remove_file(&p)
+                    };
+                    res.map_err(|e| io_error(&e))
+                })();
+                Some(DiskMsg::Reply {
+                    req,
+                    entry: None,
+                    error: r.err(),
+                })
+            }
+            DiskMsg::Mkdir { req, path } => {
+                let r = (|| {
+                    let p = self.resolve(&path)?;
+                    if !self.writable(&p) {
+                        return Err(DiskError::ReadOnly);
+                    }
+                    std::fs::create_dir(&p).map_err(|e| io_error(&e))
+                })();
+                Some(DiskMsg::Reply {
+                    req,
+                    entry: None,
+                    error: r.err(),
+                })
+            }
+            DiskMsg::Close { id } => {
+                self.state.lock().unwrap().handles.remove(&id);
+                None
+            }
+            // 回答不该到这儿来（控制端的请求才有）
+            _ => None,
+        }
+    }
+
+    /// 相对路径 → 本机路径。不在任何共享根里、路径不合规矩：`Invalid`（或 `Denied`）
+    fn resolve(&self, path: &str) -> Result<PathBuf, DiskError> {
+        if !airhand_proto::disk::valid_path(path) {
+            return Err(DiskError::Invalid);
+        }
+        let root_label = root_of(path);
+        let roots = self.state.lock().unwrap().roots.clone();
+        let root = roots
+            .iter()
+            .find(|r| r.label == root_label)
+            .ok_or(DiskError::NotFound)?;
+        // 空的相对路径是根自己：`resolve` 传进来的是 `""`，段里的 `C:` 单独处理
+        let mut p = root.base.clone();
+        for seg in path.split('/') {
+            if seg.is_empty() || is_drive(seg) {
+                continue;
+            }
+            p.push(seg);
+        }
+        Ok(p)
+    }
+
+    /// 这个本机路径在哪个共享根里、那个根让不让写
+    fn writable(&self, p: &Path) -> bool {
+        let roots = self.state.lock().unwrap().roots.clone();
+        roots
+            .iter()
+            .any(|r| r.write && p.starts_with(&r.base))
+    }
+
+    fn open(
+        &self,
+        path: &str,
+        write: bool,
+        create: bool,
+        dir: bool,
+        truncate: bool,
+    ) -> Result<(u32, DiskEntry), DiskError> {
+        let p = self.resolve(path)?;
+        if write && !self.writable(&p) {
+            return Err(DiskError::ReadOnly);
+        }
+        if create {
+            match (dir, &p) {
+                (true, _) => {
+                    if !p.exists() {
+                        std::fs::create_dir(&p).map_err(|e| io_error(&e))?;
+                    }
+                }
+                (false, _) => {
+                    if !p.exists() {
+                        if let Some(parent) = p.parent() {
+                            let _ = std::fs::create_dir_all(parent);
+                        }
+                        std::fs::File::create(&p).map_err(|e| io_error(&e))?;
+                    }
+                }
+            }
+        }
+        let handle = if dir {
+            Handle {
+                // 目录也用文件句柄占位：读、写都会被拒绝
+                file: File::open(&p).map_err(|e| io_error(&e))?,
+                path: p.clone(),
+                dir: true,
+                write: false,
+            }
+        } else {
+            let mut opt = OpenOptions::new();
+            opt.read(true);
+            if write {
+                opt.write(true);
+            }
+            if truncate {
+                if !write {
+                    return Err(DiskError::ReadOnly);
+                }
+                opt.truncate(true);
+            }
+            Handle {
+                file: opt.open(&p).map_err(|e| io_error(&e))?,
+                path: p.clone(),
+                dir: false,
+                write,
+            }
+        };
+        let entry = stat(&p)?;
+        let mut st = self.state.lock().unwrap();
+        let id = st.next;
+        st.next = st.next.wrapping_add(1).max(1);
+        st.handles.insert(id, handle);
+        Ok((id, entry))
+    }
+
+    /// 这个句柄能不能写（只读的共享、只读打开的都不能）
+    fn check_write(&self, id: u32) -> Result<(), DiskError> {
+        let st = self.state.lock().unwrap();
+        match st.handles.get(&id) {
+            Some(h) if h.write => Ok(()),
+            Some(_) => Err(DiskError::ReadOnly),
+            None => Err(DiskError::Closed),
+        }
+    }
+
+    fn with_handle<F>(&self, id: u32, f: F) -> Result<(), DiskError>
+    where
+        F: FnOnce(&mut Handle) -> std::io::Result<()>,
+    {
+        let mut st = self.state.lock().unwrap();
+        let Some(h) = st.handles.get_mut(&id) else {
+            return Err(DiskError::Closed);
+        };
+        if h.dir {
+            return Err(DiskError::Invalid);
+        }
+        f(h).map_err(|e| io_error(&e))
+    }
+}
+
+fn stat_handle(inner: &Inner, id: u32) -> Result<DiskEntry, DiskError> {
+    let path = {
+        let st = inner.state.lock().unwrap();
+        st.handles.get(&id).map(|h| h.path.clone())
+    };
+    match path {
+        Some(p) => stat(&p),
+        None => Err(DiskError::Closed),
+    }
+}
+
+/// 路径的第一段是哪个盘：`"C:/Windows"` 的第一段是 `C:`，`"/home"`（Linux）的第一段就是 `/`
+fn root_of(path: &str) -> String {
+    let first = path.split('/').next().unwrap_or("");
+    if is_drive(first) {
+        first.to_string()
+    } else {
+        // 没有盘符的（Linux/macOS 的 `/`）：只有 `/` 这一个根
+        "/".to_string()
+    }
+}
+
+fn is_drive(seg: &str) -> bool {
+    seg.len() == 2 && seg.ends_with(':') && seg.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+}
+
+fn io_error(e: &std::io::Error) -> DiskError {
+    match e.kind() {
+        std::io::ErrorKind::NotFound => DiskError::NotFound,
+        std::io::ErrorKind::PermissionDenied => DiskError::Denied,
+        std::io::ErrorKind::AlreadyExists => DiskError::Exists,
+        std::io::ErrorKind::DirectoryNotEmpty => DiskError::NotEmpty,
+        _ => match e.raw_os_error() {
+            // ERROR_DIR_NOT_EMPTY / ENOTEMPTY
+            Some(145) | Some(39) => DiskError::NotEmpty,
+            Some(5) | Some(13) => DiskError::Denied,
+            Some(2) | Some(3) => DiskError::NotFound,
+            _ => DiskError::Io,
+        },
+    }
+}
+
+fn mtime_of(md: &std::fs::Metadata) -> u64 {
+    md.modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn ctime_of(md: &std::fs::Metadata) -> u64 {
+    md.created()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn stat(p: &Path) -> Result<DiskEntry, DiskError> {
+    let md = std::fs::symlink_metadata(p).map_err(|e| io_error(&e))?;
+    let name = p
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| p.to_string_lossy().to_string());
+    let is_dir = md.is_dir();
+    Ok(DiskEntry {
+        name,
+        dir: is_dir,
+        size: if is_dir { 0 } else { md.len() },
+        mtime: mtime_of(&md),
+        ctime: ctime_of(&md),
+        readonly: md.permissions().readonly(),
+        hidden: false,
+    })
+}
+
+fn list(p: &Path) -> Result<(Vec<DiskEntry>, bool), DiskError> {
+    let rd = std::fs::read_dir(p).map_err(|e| io_error(&e))?;
+    let mut out = Vec::new();
+    let mut more = false;
+    for ent in rd.flatten() {
+        if out.len() >= MAX_LIST {
+            more = true;
+            break;
+        }
+        let Ok(md) = ent.metadata() else { continue };
+        let name = ent.file_name().to_string_lossy().to_string();
+        // 隐藏、系统文件也照列（Explorer 自己会按属性隐藏）
+        let is_dir = md.is_dir();
+        out.push(DiskEntry {
+            name,
+            dir: is_dir,
+            size: if is_dir { 0 } else { md.len() },
+            mtime: mtime_of(&md),
+            ctime: ctime_of(&md),
+            readonly: md.permissions().readonly(),
+            hidden: false,
+        });
+    }
+    Ok((out, more))
+}
+
+fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::rename(from, to)
+}
+
+#[cfg(windows)]
+fn capacity(base: &Path) -> (u64, u64) {
+    let _ = base;
+    (0, 0)
+}
+
+#[cfg(not(windows))]
+fn capacity(base: &Path) -> (u64, u64) {
+    let _ = base;
+    (0, 0)
+}
+
+/// 本机有哪些盘可以共享（Windows：`C:`、`D:`……；别的系统：`/`）
+pub fn local_roots() -> Vec<(String, PathBuf)> {
+    #[cfg(windows)]
+    {
+        let mut out = Vec::new();
+        for c in 'C'..='Z' {
+            let p = PathBuf::from(format!("{c}:\\"));
+            if p.exists() {
+                out.push((format!("{c}:"), p));
+            }
+        }
+        out
+    }
+    #[cfg(not(windows))]
+    {
+        vec![("/".to_string(), PathBuf::from("/"))]
+    }
+}

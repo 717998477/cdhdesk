@@ -1,0 +1,692 @@
+//! 把被控端共享的盘挂成盘符（WinFsp）：一个远程文件系统，每次回调都问被控端（[`DiskClient`]）。
+//!
+//! 回调都在 WinFsp 自己的线程上同步地跑：`DiskClient::call_blocking` 在那里等一个往返（`None`：会话断了
+//! 或者等太久，换成 `STATUS_IO_TIMEOUT`，Explorer 显示"设备未就绪"而不是一直转圈）。
+//!
+//! 文件句柄就是 [`DiskMsg::Open`] 返回的编号（[`DiskMsg::Close`] 关掉）；目录也照样开一个（WinFsp 要先 open
+//! 再列）。目录的条目列表平时不用缓存，`read_directory` 第一次被调用时整份填进 `DirBuffer` 交给 WinFsp。
+
+use std::ffi::OsStr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::time::Duration;
+
+use airhand_link::controller::disk::DiskClient;
+use airhand_proto::disk::{DiskEntry, DiskError, DiskMsg, DiskRoot, READ_MAX, WRITE_MAX};
+use winfsp::filesystem::{
+    DirBuffer, DirInfo, DirMarker, FileInfo, FileSecurity, FileSystemContext, OpenFileInfo,
+    VolumeInfo, WideNameInfo,
+};
+use winfsp::host::{CoarseGuard, FileSystemHost, VolumeParams};
+use winfsp::{FspError, Result, U16CStr};
+
+// NTSTATUS：只用到这几个，直接写值，免得再引一份 windows 绑定
+const STATUS_OBJECT_NAME_NOT_FOUND: i32 = 0xC000_0034u32 as i32;
+const STATUS_OBJECT_NAME_COLLISION: i32 = 0xC000_0035u32 as i32;
+const STATUS_ACCESS_DENIED: i32 = 0xC000_0022u32 as i32;
+const STATUS_NOT_EMPTY: i32 = 0x8000_000Du32 as i32;
+const STATUS_INVALID_PARAMETER: i32 = 0xC000_000Du32 as i32;
+const STATUS_DISK_FULL: i32 = 0xC000_007Fu32 as i32;
+const STATUS_DEVICE_BUSY: i32 = 0x8000_0011u32 as i32;
+const STATUS_UNEXPECTED_IO_ERROR: i32 = 0xC000_00E9u32 as i32;
+const STATUS_IO_TIMEOUT: i32 = 0xC000_00B5u32 as i32;
+const STATUS_MEDIA_WRITE_PROTECTED: i32 = 0xC000_00A2u32 as i32;
+
+// 文件属性
+const FILE_ATTRIBUTE_READONLY: u32 = 0x1;
+const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
+const FILE_ATTRIBUTE_ARCHIVE: u32 = 0x20;
+
+// open 的 create_options / granted_access 里用得着的位
+const FILE_DIRECTORY_FILE: u32 = 0x0000_0001;
+const FILE_WRITE_DATA: u32 = 0x0000_0002;
+const FILE_APPEND_DATA: u32 = 0x0000_0004;
+const FILE_WRITE_EA: u32 = 0x0000_0010;
+const FILE_WRITE_ATTRIBUTES: u32 = 0x0000_0100;
+const DELETE: u32 = 0x0001_0000;
+
+/// 一个打开着的文件 / 目录（WinFsp 的 FileContext）
+pub struct Handle {
+    id: u32,
+    path: String,
+    dir: bool,
+    /// 目录的条目表（列目录时填一次，之后 WinFsp 自己从里面翻页）
+    listing: Option<DirBuffer>,
+    /// 关掉时要顺便删掉（`set_delete` 打上的标记，`cleanup` 时删）
+    delete: AtomicBool,
+}
+
+/// 远程文件系统
+pub struct RemoteFs {
+    disk: DiskClient,
+    /// 挂的是对方的哪个共享根（`"C:"`）：发过去的路径都以它开头，一个会话挂好几个盘时被控端靠它找根
+    root_name: String,
+    /// 本机这边只挂成只读（共享的盘本身也可能是只读，那边还会再拒一次写）
+    read_only: bool,
+    /// 这个共享根有多大 / 还剩多少（挂载时从被控端问到的）
+    size: u64,
+    free: u64,
+}
+
+fn nt(status: i32) -> FspError {
+    FspError::NTSTATUS(status)
+}
+
+fn map_err(e: DiskError) -> FspError {
+    match e {
+        DiskError::NotFound => nt(STATUS_OBJECT_NAME_NOT_FOUND),
+        DiskError::Denied => nt(STATUS_ACCESS_DENIED),
+        DiskError::Exists => nt(STATUS_OBJECT_NAME_COLLISION),
+        DiskError::NotEmpty => nt(STATUS_NOT_EMPTY),
+        DiskError::Invalid => nt(STATUS_INVALID_PARAMETER),
+        DiskError::Io => nt(STATUS_UNEXPECTED_IO_ERROR),
+        DiskError::ReadOnly => nt(STATUS_MEDIA_WRITE_PROTECTED),
+        DiskError::TooLarge => nt(STATUS_DISK_FULL),
+        DiskError::Busy => nt(STATUS_DEVICE_BUSY),
+        DiskError::Closed => nt(STATUS_OBJECT_NAME_NOT_FOUND),
+        DiskError::Unknown(_) => nt(STATUS_UNEXPECTED_IO_ERROR),
+    }
+}
+
+/// WinFsp 给的路径（`\Windows\System32`）换成协议里的（`Windows/System32`）；根是空字符串
+fn to_path(name: &U16CStr) -> String {
+    let raw = String::from_utf16_lossy(name.as_slice());
+    let mut out = raw.trim_start_matches('\\').replace('\\', "/");
+    while out.ends_with('/') {
+        out.pop();
+    }
+    // 开头的盘符（`C:`）是共享根的一部分，不要
+    let bytes = out.as_bytes();
+    if bytes.len() > 2 && bytes[1] == b':' && bytes[2] == b'/' {
+        out = out[3..].to_string();
+    }
+    out
+}
+
+/// Unix 毫秒 → Windows 的 FILETIME（1601 年以来的 100ns）
+fn filetime(ms: u64) -> u64 {
+    116_444_736_000_000_000u64.saturating_add(ms.saturating_mul(10_000))
+}
+
+/// 一个条目在 Explorer 里应该有的属性
+fn attrs(e: &DiskEntry) -> u32 {
+    let mut a = if e.dir {
+        FILE_ATTRIBUTE_DIRECTORY
+    } else {
+        FILE_ATTRIBUTE_ARCHIVE
+    };
+    if e.readonly {
+        a |= FILE_ATTRIBUTE_READONLY;
+    }
+    if e.hidden {
+        a |= FILE_ATTRIBUTE_HIDDEN;
+    }
+    a
+}
+
+/// 把条目填进 WinFsp 的 FileInfo
+fn fill(e: &DiskEntry, info: &mut FileInfo) {
+    info.file_attributes = attrs(e);
+    info.reparse_tag = 0;
+    info.allocation_size = e.size_bytes().div_ceil(4096) * 4096;
+    info.file_size = e.size_bytes();
+    info.creation_time = filetime(if e.ctime == 0 { e.mtime } else { e.ctime });
+    info.last_access_time = filetime(e.mtime);
+    info.last_write_time = filetime(e.mtime);
+    info.change_time = filetime(e.mtime);
+    info.index_number = 0;
+    info.hard_links = 0;
+    info.ea_size = 0;
+}
+
+/// 通配符匹配（`*`、`?`，不分大小写）：Explorer 列目录时带着 `dir *.*` 这样的模式
+fn matches(pattern: &str, name: &str) -> bool {
+    fn go(p: &[u8], n: &[u8]) -> bool {
+        match p.split_first() {
+            None => n.is_empty(),
+            Some((b'*', rest)) => go(rest, n) || (!n.is_empty() && go(p, &n[1..])),
+            Some((b'?', rest)) => !n.is_empty() && go(rest, &n[1..]),
+            Some((c, rest)) => {
+                !n.is_empty() && n[0].eq_ignore_ascii_case(c) && go(rest, &n[1..])
+            }
+        }
+    }
+    go(pattern.as_bytes(), name.as_bytes())
+}
+
+impl RemoteFs {
+    /// 相对的路径 → 发过去的（`"C:/Users/x"`）
+    fn wire(&self, rel: &str) -> String {
+        if self.root_name.is_empty() || !self.root_name.ends_with(':') {
+            return rel.to_string();
+        }
+        if rel.is_empty() {
+            self.root_name.clone()
+        } else {
+            format!("{}/{}", self.root_name, rel)
+        }
+    }
+
+    /// 发一个请求、等回答；会话没了 / 等太久算 SIO_TIMEOUT
+    fn call(&self, msg: DiskMsg) -> Result<DiskMsg> {
+        self.disk
+            .call_blocking(msg)
+            .ok_or_else(|| nt(STATUS_IO_TIMEOUT))
+    }
+
+    /// 看一项东西（`path` 是发过去的写法，`"C:/Users"`）
+    fn stat_wire(&self, path: &str) -> Result<DiskEntry> {
+        match self.call(DiskMsg::Stat {
+            req: 0,
+            path: path.to_string(),
+        })? {
+            DiskMsg::StatReply { entry, error, .. } => match (entry, error) {
+                (_, Some(e)) => Err(map_err(e)),
+                (Some(e), None) => Ok(e),
+                (None, None) => Err(nt(STATUS_OBJECT_NAME_NOT_FOUND)),
+            },
+            _ => Err(nt(STATUS_UNEXPECTED_IO_ERROR)),
+        }
+    }
+
+    /// 一般请求：成了就返回条目，不成就返回错误
+    fn simple(&self, msg: DiskMsg) -> Result<Option<DiskEntry>> {
+        match self.call(msg)? {
+            DiskMsg::Reply { entry, error, .. } => match error {
+                Some(e) => Err(map_err(e)),
+                None => Ok(entry),
+            },
+            _ => Err(nt(STATUS_UNEXPECTED_IO_ERROR)),
+        }
+    }
+
+    /// 往目录的条目表里写一项
+    fn write_entry(lock: &winfsp::filesystem::DirBufferLock<'_>, name: &str, e: &DiskEntry) -> bool {
+        let mut info = DirInfo::<255>::new();
+        if info.set_name(name).is_err() {
+            return true;
+        }
+        fill(e, info.file_info_mut());
+        lock.write(&mut info).is_ok()
+    }
+}
+
+impl FileSystemContext for RemoteFs {
+    type FileContext = Handle;
+
+    fn get_security_by_name(
+        &self,
+        file_name: &U16CStr,
+        _security_descriptor: Option<&mut [std::ffi::c_void]>,
+        _resolve_reparse_points: impl FnOnce(&U16CStr) -> Option<FileSecurity>,
+    ) -> Result<FileSecurity> {
+        let entry = self.stat_wire(&self.wire(&to_path(file_name)))?;
+        Ok(FileSecurity {
+            reparse: false,
+            sz_security_descriptor: 0,
+            attributes: attrs(&entry),
+        })
+    }
+
+    fn open(
+        &self,
+        file_name: &U16CStr,
+        create_options: u32,
+        granted_access: u32,
+        file_info: &mut OpenFileInfo,
+    ) -> Result<Self::FileContext> {
+        let path = to_path(file_name);
+        let dir = create_options & FILE_DIRECTORY_FILE != 0;
+        let write = !self.read_only
+            && granted_access
+                & (FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_WRITE_EA | FILE_WRITE_ATTRIBUTES
+                    | DELETE)
+                != 0;
+        let wire = self.wire(&path);
+        let (id, entry) = match self.call(DiskMsg::Open {
+            req: 0,
+            path: wire.clone(),
+            write,
+            create: false,
+            dir,
+            truncate: false,
+        })? {
+            DiskMsg::OpenReply {
+                id, entry, error, ..
+            } => match (id, entry, error) {
+                (_, _, Some(e)) => return Err(map_err(e)),
+                (Some(id), Some(e), None) => (id, e),
+                _ => return Err(nt(STATUS_UNEXPECTED_IO_ERROR)),
+            },
+            _ => return Err(nt(STATUS_UNEXPECTED_IO_ERROR)),
+        };
+        fill(&entry, file_info.as_mut());
+        Ok(Handle {
+            id,
+            dir: entry.dir,
+            path: wire,
+            listing: entry.dir.then(DirBuffer::new),
+            delete: AtomicBool::new(false),
+        })
+    }
+
+    fn close(&self, context: Self::FileContext) {
+        self.disk.close_handle(context.id);
+    }
+
+    fn create(
+        &self,
+        file_name: &U16CStr,
+        create_options: u32,
+        _granted_access: u32,
+        file_attributes: u32,
+        _security_descriptor: Option<&[std::ffi::c_void]>,
+        _allocation_size: u64,
+        _extra_buffer: Option<&[u8]>,
+        _extra_buffer_is_reparse_point: bool,
+        file_info: &mut OpenFileInfo,
+    ) -> Result<Self::FileContext> {
+        if self.read_only {
+            return Err(nt(STATUS_MEDIA_WRITE_PROTECTED));
+        }
+        let path = to_path(file_name);
+        let dir = file_attributes & FILE_ATTRIBUTE_DIRECTORY != 0
+            || create_options & FILE_DIRECTORY_FILE != 0;
+        let wire = self.wire(&path);
+        let (id, entry) = match self.call(DiskMsg::Open {
+            req: 0,
+            path: wire.clone(),
+            write: true,
+            create: true,
+            dir,
+            truncate: false,
+        })? {
+            DiskMsg::OpenReply {
+                id, entry, error, ..
+            } => match (id, entry, error) {
+                (_, _, Some(e)) => return Err(map_err(e)),
+                (Some(id), Some(e), None) => (id, e),
+                _ => return Err(nt(STATUS_UNEXPECTED_IO_ERROR)),
+            },
+            _ => return Err(nt(STATUS_UNEXPECTED_IO_ERROR)),
+        };
+        fill(&entry, file_info.as_mut());
+        Ok(Handle {
+            id,
+            dir: entry.dir,
+            path,
+            listing: entry.dir.then(DirBuffer::new),
+            delete: AtomicBool::new(false),
+        })
+    }
+
+    fn cleanup(&self, context: &Self::FileContext, _file_name: Option<&U16CStr>, _flags: u32) {
+        if context.delete.load(Ordering::Relaxed) {
+            let _ = self.simple(DiskMsg::Remove {
+                req: 0,
+                path: context.path.clone(),
+                dir: context.dir,
+            });
+        }
+    }
+
+    fn set_delete(
+        &self,
+        context: &Self::FileContext,
+        _file_name: &U16CStr,
+        delete_file: bool,
+    ) -> Result<()> {
+        if delete_file && self.read_only {
+            return Err(nt(STATUS_MEDIA_WRITE_PROTECTED));
+        }
+        context.delete.store(delete_file, Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn flush(&self, _context: Option<&Self::FileContext>, _file_info: &mut FileInfo) -> Result<()> {
+        Ok(())
+    }
+
+    fn get_file_info(&self, context: &Self::FileContext, file_info: &mut FileInfo) -> Result<()> {
+        let entry = self.stat_wire(&context.path)?;
+        fill(&entry, file_info);
+        Ok(())
+    }
+
+    fn overwrite(
+        &self,
+        context: &Self::FileContext,
+        _file_attributes: u32,
+        _replace_file_attributes: bool,
+        allocation_size: u64,
+        _extra_buffer: Option<&[u8]>,
+        _file_info: &mut FileInfo,
+    ) -> Result<()> {
+        if self.read_only {
+            return Err(nt(STATUS_MEDIA_WRITE_PROTECTED));
+        }
+        self.simple(DiskMsg::Truncate {
+            req: 0,
+            id: context.id,
+            size: allocation_size,
+        })?;
+        Ok(())
+    }
+
+    fn read_directory(
+        &self,
+        context: &Self::FileContext,
+        pattern: Option<&U16CStr>,
+        marker: DirMarker,
+        buffer: &mut [u8],
+    ) -> Result<u32> {
+        let Some(listing) = context.listing.as_ref() else {
+            return Err(nt(STATUS_INVALID_PARAMETER));
+        };
+        if marker.is_none() {
+            let entries = match self.call(DiskMsg::List {
+                req: 0,
+                path: context.path.clone(),
+            })? {
+                DiskMsg::ListReply { entries, error, .. } => match error {
+                    Some(e) => return Err(map_err(e)),
+                    None => entries,
+                },
+                _ => return Err(nt(STATUS_UNEXPECTED_IO_ERROR)),
+            };
+            let lock = listing.acquire(true, Some(entries.len() as u32))?;
+            let me = self.stat_wire(&context.path).ok();
+            let parent = match context.path.rfind('/') {
+                Some(i) => self.stat_wire(&context.path[..i]).ok(),
+                None => me.clone(),
+            };
+            if let Some(entry) = &me {
+                let _ = Self::write_entry(&lock, ".", entry);
+            }
+            if let Some(entry) = &parent {
+                let _ = Self::write_entry(&lock, "..", entry);
+            }
+            for entry in &entries {
+                if let Some(p) = pattern
+                    && !matches(&String::from_utf16_lossy(p.as_slice()), &entry.name)
+                {
+                    continue;
+                }
+                if !Self::write_entry(&lock, &entry.name, entry) {
+                    break;
+                }
+            }
+            drop(lock);
+        }
+        Ok(listing.read(marker, buffer))
+    }
+
+    fn rename(
+        &self,
+        context: &Self::FileContext,
+        _file_name: &U16CStr,
+        new_file_name: &U16CStr,
+        replace_if_exists: bool,
+    ) -> Result<()> {
+        if self.read_only {
+            return Err(nt(STATUS_MEDIA_WRITE_PROTECTED));
+        }
+        self.simple(DiskMsg::Rename {
+            req: 0,
+            from: context.path.clone(),
+            to: self.wire(&to_path(new_file_name)),
+            replace: replace_if_exists,
+        })?;
+        Ok(())
+    }
+
+    fn set_basic_info(
+        &self,
+        _context: &Self::FileContext,
+        _file_attributes: u32,
+        _creation_time: u64,
+        _last_access_time: u64,
+        _last_write_time: u64,
+        _last_change_time: u64,
+        _file_info: &mut FileInfo,
+    ) -> Result<()> {
+        // 属性 / 时间的修改不往下传（自用先用着）：改时间失败比整个复制失败强
+        Ok(())
+    }
+
+    fn set_file_size(
+        &self,
+        context: &Self::FileContext,
+        new_size: u64,
+        _set_allocation_size: bool,
+        _file_info: &mut FileInfo,
+    ) -> Result<()> {
+        if self.read_only {
+            return Err(nt(STATUS_MEDIA_WRITE_PROTECTED));
+        }
+        match self.call(DiskMsg::Truncate {
+            req: 0,
+            id: context.id,
+            size: new_size,
+        })? {
+            DiskMsg::Reply { error, .. } => match error {
+                Some(e) => Err(map_err(e)),
+                None => Ok(()),
+            },
+            _ => Err(nt(STATUS_UNEXPECTED_IO_ERROR)),
+        }
+    }
+
+    fn get_volume_info(&self, out: &mut VolumeInfo) -> Result<()> {
+        out.total_size = if self.size == 0 { 1 << 40 } else { self.size };
+        out.free_size = if self.free == 0 { 1 << 40 } else { self.free };
+        out.set_volume_label("CDHDesk");
+        Ok(())
+    }
+
+    fn read(&self, context: &Self::FileContext, buffer: &mut [u8], offset: u64) -> Result<u32> {
+        let mut got = 0usize;
+        while got < buffer.len() {
+            let want = (buffer.len() - got).min(READ_MAX as usize) as u32;
+            let data = match self.call(DiskMsg::Read {
+                req: 0,
+                id: context.id,
+                offset: offset + got as u64,
+                len: want,
+            })? {
+                DiskMsg::ReadReply { data, error, .. } => match error {
+                    Some(e) => return Err(map_err(e)),
+                    None => data,
+                },
+                _ => return Err(nt(STATUS_UNEXPECTED_IO_ERROR)),
+            };
+            if data.is_empty() {
+                break;
+            }
+            let n = data.len().min(buffer.len() - got);
+            buffer[got..got + n].copy_from_slice(&data[..n]);
+            got += n;
+            if (n as u32) < want {
+                break; // 到底了
+            }
+        }
+        Ok(got as u32)
+    }
+
+    fn write(
+        &self,
+        context: &Self::FileContext,
+        buffer: &[u8],
+        offset: u64,
+        _write_to_eof: bool,
+        _constrained_io: bool,
+        file_info: &mut FileInfo,
+    ) -> Result<u32> {
+        if self.read_only {
+            return Err(nt(STATUS_MEDIA_WRITE_PROTECTED));
+        }
+        let mut done = 0usize;
+        while done < buffer.len() {
+            let n = (buffer.len() - done).min(WRITE_MAX as usize);
+            let (written, entry) = match self.call(DiskMsg::Write {
+                req: 0,
+                id: context.id,
+                offset: offset + done as u64,
+                data: buffer[done..done + n].to_vec(),
+            })? {
+                DiskMsg::WriteReply {
+                    written,
+                    entry,
+                    error,
+                    ..
+                } => match error {
+                    Some(e) => return Err(map_err(e)),
+                    None => (written as usize, entry),
+                },
+                _ => return Err(nt(STATUS_UNEXPECTED_IO_ERROR)),
+            };
+            if written == 0 {
+                break;
+            }
+            if let Some(entry) = &entry {
+                fill(entry, file_info);
+            }
+            done += written.min(n);
+            if written < n {
+                break;
+            }
+        }
+        Ok(done as u32)
+    }
+}
+
+/// 挂着的盘：要卸载时通知挂载线程，等它退出来
+pub struct Mounted {
+    pub letter: String,
+    pub root: String,
+    pub read_only: bool,
+    stop: mpsc::Sender<()>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Mounted {
+    pub fn unmount(&mut self) {
+        let _ = self.stop.send(());
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+impl Drop for Mounted {
+    fn drop(&mut self) {
+        self.unmount();
+    }
+}
+
+/// 找一个空着的盘符（从 Z 往下找）
+fn find_free_drive() -> Option<String> {
+    for c in (b'D'..=b'Z').rev() {
+        let letter = format!("{}:", c as char);
+        let root = format!("{letter}\\");
+        if std::path::Path::new(&root).exists() {
+            continue;
+        }
+        return Some(letter);
+    }
+    None
+}
+
+/// 挂上去：起一个线程跑 WinFsp，等它真的挂上了再返回（挂不上就把错误带回来）
+pub fn mount(
+    disk: DiskClient,
+    root: DiskRoot,
+    letter: Option<String>,
+    read_only: bool,
+) -> Result<Mounted, String> {
+    let letter = match letter {
+        Some(l) if !l.is_empty() => l,
+        _ => find_free_drive().ok_or_else(|| "没有空闲的盘符可以挂".to_string())?,
+    };
+    let label = root.name.clone();
+    let (ready_tx, ready_rx) = mpsc::channel::<Result<String, String>>();
+    let (stop_tx, stop_rx) = mpsc::channel::<()>();
+    let mount_letter = letter.clone();
+    let root_name = root.name.clone();
+    let fs = RemoteFs {
+        root_name: root_name.clone(),
+        read_only: read_only || !root.write,
+        disk,
+        size: root.size,
+        free: root.free,
+    };
+    let thread = std::thread::Builder::new()
+        .name(format!("winfsp {mount_letter}"))
+        .spawn(move || {
+            let result = run(fs, &mount_letter, stop_rx);
+            match result {
+                Ok(()) => {
+                    let _ = ready_tx.send(Ok(mount_letter.clone()));
+                }
+                Err(e) => {
+                    let _ = ready_tx.send(Err(e));
+                }
+            }
+        })
+        .map_err(|e| format!("起不了挂载线程：{e}"))?;
+    match ready_rx.recv_timeout(Duration::from_secs(15)) {
+        Ok(Ok(_)) => Ok(Mounted {
+            letter,
+            root: label,
+            read_only,
+            stop: stop_tx,
+            thread: Some(thread),
+        }),
+        Ok(Err(e)) => {
+            let _ = stop_tx.send(());
+            Err(e)
+        }
+        Err(_) => {
+            let _ = stop_tx.send(());
+            Err("等 WinFsp 挂载超时（装好 WinFsp 了吗？）".to_string())
+        }
+    }
+}
+
+/// 挂载线程：初始化、挂、开始收请求，一直跑到让停
+fn run(fs: RemoteFs, letter: &str, stop: mpsc::Receiver<()>) -> Result<(), String> {
+    // WinFsp 的 DLL：先找程序目录里的，再找系统装的那份
+    let _init = winfsp::winfsp_init().map_err(|e| {
+        format!("加载 winfsp-x64.dll 失败（没装 WinFsp？）：{e}")
+    })?;
+    let mut params = VolumeParams::new();
+    params
+        .filesystem_name("CDHDesk")
+        .sector_size(512)
+        .sectors_per_allocation_unit(1)
+        .max_component_length(255)
+        .case_preserved_names(true)
+        .unicode_on_disk(true)
+        .file_info_timeout(1000)
+        .volume_creation_time(filetime(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0),
+        ))
+        .volume_serial_number(0x4344_4850);
+    if fs.read_only {
+        params.read_only_volume(true);
+    }
+    let mut host = FileSystemHost::<RemoteFs, CoarseGuard>::new(params, fs)
+        .map_err(|e| format!("WinFsp 建不了文件系统：{e}"))?;
+    host.mount(OsStr::new(letter))
+        .map_err(|e| format!("挂不到 {}：{e}", letter))?;
+    host.start()
+        .map_err(|e| format!("WinFsp 开始收请求失败：{e}"))?;
+    let _ = stop.recv();
+    host.unmount();
+    host.stop();
+    Ok(())
+}

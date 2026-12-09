@@ -196,6 +196,12 @@ pub struct Settings {
     /// 本机用户自定义的控制码（`[code] custom`，码表 6 位字符对应的码值）。模板里没有它：在设置里填写时写入（[`save_custom_code`]）。
     /// `None`：让服务器随机分配。改完要重新注册才生效（见 `host::HostService::set_custom_code`）
     pub custom_code: Option<u32>,
+    /// 把本机的盘共享给控制端（`share_disks`，模板里没有它，默认共享）。关掉时控制端挂不上任何盘
+    pub share_disk: bool,
+    /// 共享的盘可以让控制端写（`share_disk_write`，默认可以）。写成 `false` 就是只读
+    pub share_disk_write: bool,
+    /// 只共享这几个盘（`share_disk_only`，例如 `["C:","D:"]`；空的是全部）
+    pub share_disk_only: Vec<String>,
     /// 总是使用 Airhand 的虚拟显示器（`always_virtual`，Windows 被控端，见 `host::virtual_display`）。
     /// 开着时桌面上只留虚拟显示器（本机的显示器撤下桌面），没有会话时也留着。模板里没有它：在设置里切换时写入
     /// （[`save_always_virtual`]）
@@ -232,6 +238,9 @@ impl Default for Settings {
             #[cfg(target_os = "linux")]
             vaapi_device: None,
             custom_code: None,
+            share_disk: true,
+            share_disk_write: true,
+            share_disk_only: Vec::new(),
             always_virtual: false,
             virtual_sound: true,
             self_name: String::new(),
@@ -367,6 +376,18 @@ fn parse(text: &str) -> Result<Settings> {
     }
     if let Some(v) = doc.get("remote_terminal").and_then(|v| v.as_bool()) {
         s.remote_terminal = v;
+    }
+    if let Some(v) = doc.get("share_disks").and_then(|v| v.as_bool()) {
+        s.share_disk = v;
+    }
+    if let Some(v) = doc.get("share_disk_write").and_then(|v| v.as_bool()) {
+        s.share_disk_write = v;
+    }
+    if let Some(v) = doc.get("share_disk_only").and_then(|v| v.as_array()) {
+        s.share_disk_only = v
+            .iter()
+            .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
+            .collect();
     }
     if let Some(v) = doc.get("terminal_shell").and_then(|v| v.as_str())
         && !v.trim().is_empty()

@@ -15,6 +15,9 @@ use crate::merge::Video;
 use crate::paths::{DatagramSender, Paths};
 use crate::secure::Sealer;
 use crate::transport::write_lane;
+use airhand_proto::disk::DiskMsg;
+use airhand_proto::framing;
+use airhand_proto::handshake::SEAL_OVERHEAD;
 use airhand_proto::media::{self, VideoHeader};
 use airhand_proto::session::{
     ByeReason, Codec, ControllerDatagram, ControllerMsg, DirectOffer, DisplayInfo, GamepadSupport,
@@ -513,6 +516,8 @@ pub(super) struct SessionIo {
     pub mic: (u64, mpsc::Receiver<Bytes>, Sealer),
     /// 剪贴板文件会话和收文件流的任务。
     pub files: (Files, OwnedTask<()>),
+    /// 共享磁盘：请求排队、回答交回（见 [`super::disk`]）
+    pub disk: (super::disk::DiskClient, mpsc::Receiver<DiskMsg>),
     /// 被控端剪贴板里最新的文件（网页版、Android 从这里取）
     pub remote: Arc<std::sync::Mutex<Option<RemoteOffer>>>,
 }
@@ -556,6 +561,7 @@ pub(super) async fn run(
         },
         mic: (session_id, mut mic_rx, mut mic_sealer),
         files: (files, _files_task),
+        disk: (disk_in, mut disk_rx),
         remote,
     } = io;
     let mut file_notices = files.notices();
@@ -613,6 +619,25 @@ pub(super) async fn run(
             // 队列失败了、会话结束了：写任务会结束会话
             let _ = pads_tx.refresh_pads();
         }
+    };
+    // 共享磁盘的请求：排进会话（控制通道经命令队列，大块通道上的数据经大块通道）
+    let disk_tx = tx.clone();
+    let disk_bulk = bulk_tx.clone();
+    let disk_close = disk_in.clone();
+    let disk_pump = async move {
+        while let Some(m) = disk_rx.recv().await {
+            let msg = ControllerMsg::Disk(Some(m));
+            match msg.lane() {
+                airhand_proto::SessionLane::Bulk => {
+                    let b = framing::encode_with_spare(&msg, SEAL_OVERHEAD);
+                    let _ = disk_bulk.try_send(Bytes::from(b));
+                }
+                _ => {
+                    let _ = disk_tx.send(msg);
+                }
+            }
+        }
+        std::future::pending::<Result<()>>().await
     };
     let acker = feedback.clone();
     let on_direct = video_direct.clone();
@@ -764,6 +789,9 @@ pub(super) async fn run(
                         }
                     }
                 }
+                HostMsg::Disk(Some(m)) => disk_in.handle(m),
+                // 对方版本新增的磁盘消息：跳过
+                HostMsg::Disk(None) => {}
                 HostMsg::Files(Some(m)) => {
                     if let Some(offer) = files_in.handle(m) {
                         *remote.lock().unwrap() = Some(offer.clone());
@@ -1056,11 +1084,13 @@ pub(super) async fn run(
         () = mic => Ok(()),
         () = notices => Ok(()),
         () = pads => Ok(()),
+        r = disk_pump => r,
         r = writer => r.and(Err(Problem::SessionEnded.into())),
         r = bulk_writer => r.and(Err(Problem::SessionEnded.into())),
     };
     // 停下给到一半的、取到一半的（本机剪贴板里留着的公告之后再读也只是失败）
     files.close();
+    disk_close.close();
     let reason = match result {
         Ok(()) => Problem::SessionEnded,
         Err(e) => Problem::from_error(e, Problem::failed),

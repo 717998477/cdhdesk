@@ -35,6 +35,7 @@ mod fullscreen;
 pub mod host;
 #[cfg(target_os = "macos")]
 mod login_item;
+mod mount;
 mod pointer;
 mod popout;
 mod single_instance;
@@ -1202,6 +1203,29 @@ fn update_set_auto_check(app: AppHandle, on: bool) {
 
 // ───────────────────────────── 入口 ─────────────────────────────
 
+/// 按 config.toml 把这台电脑的盘共享给控制端（见 `airhand_link::disk`）
+fn share_disks() -> anyhow::Result<()> {
+    use airhand_link::disk::{share, ShareRoot};
+    let settings = config::settings();
+    if !settings.share_disk {
+        share(Vec::new());
+        return Ok(());
+    }
+    let mut roots = Vec::new();
+    for (label, base) in airhand_link::disk::local_roots() {
+        if settings.share_disk_only.iter().any(|c| c == &label) || settings.share_disk_only.is_empty() {
+            roots.push(ShareRoot {
+                label,
+                base,
+                write: settings.share_disk_write,
+            });
+        }
+    }
+    info!(count = roots.len(), "sharing local disks with controllers");
+    share(roots);
+    Ok(())
+}
+
 pub fn run() {
     // Windows：安装程序给卸载程序的环境变量不往下传（见 winsvc::forget_installer_env）
     #[cfg(windows)]
@@ -1283,6 +1307,10 @@ pub fn run() {
     #[cfg(target_os = "linux")]
     clipfiles::linux::sweep_stale();
 
+    // 共享磁盘：把这台电脑的盘给控制端挂（config.toml 的 `share_disk` 关掉时什么也不共享）
+    if let Err(e) = share_disks() {
+        warn!("can't share the local disks: {e:#}");
+    }
     let hub = status::new_hub();
     hub.send_modify(|s| s.update = update::initial(&update_target));
     #[cfg(windows)]

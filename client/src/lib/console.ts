@@ -13,6 +13,8 @@ import type {
   Codec,
   Command,
   ConnectOptions,
+  DiskMount,
+  DiskRoot,
   FileEntry,
   FileError,
   Problem,
@@ -480,6 +482,26 @@ export class ConsoleLink {
 
   remoteClose(sid: number, file: number) {
     if (this.connected) this.post({ t: "send", text: JSON.stringify({ cmd: "remoteClose", sid, file }) });
+  }
+
+  // ───────────────────────── 远程磁盘（见 src-tauri/src/mount.rs） ─────────────────────────
+
+  async diskRoots(sid: number): Promise<DiskRoot[]> {
+    const r = await this.call<{ roots: DiskRoot[]; error: FileError | null }>("diskRoots", { sid });
+    if (r.error) throw r.error;
+    return r.roots;
+  }
+
+  diskMount(sid: number, root: string, letter?: string | null, readOnly = false): Promise<DiskMount> {
+    return this.call<DiskMount>("diskMount", { sid, root, letter: letter ?? null, readOnly });
+  }
+
+  async diskUnmount(sid: number): Promise<void> {
+    await this.call<void>("diskUnmount", { sid });
+  }
+
+  diskMounts(sid: number): Promise<DiskMount[]> {
+    return this.call<DiskMount[]>("diskMounts", { sid });
   }
 
   /** 对会话的操作。输入这类高频消息不等回复 */

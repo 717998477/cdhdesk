@@ -75,6 +75,7 @@
 //! 会话断了照常重连，带着 [`SessionEvent::TerminalOpened`] 给的 `token` 和收到了哪里再开，就接回原来的终端。
 
 mod cursor;
+pub mod disk;
 mod link;
 mod queue;
 mod receiver;
@@ -401,6 +402,8 @@ struct SessionHandle {
     feedback: Arc<session::Feedback>,
     mic: Mic,
     files: Files,
+    /// 共享磁盘（见 [`disk`]）
+    disk: disk::DiskClient,
     /// 本机刚公告了文件、对方还没放好时扣住的输入（见 [`ControllerService::command`] 的输入）
     held: Arc<Mutex<Option<VecDeque<ControllerMsg>>>>,
     /// 被控端剪贴板里最新的文件（网页版、Android 从这里取，见 [`ControllerService::remote_files`]）
@@ -594,6 +597,7 @@ impl ControllerService {
                 let _ = answer.send(ControllerMsg::Direct(offer));
             }),
         });
+        let (disk, disk_rx) = disk::DiskClient::new(64, self.inner.rt.clone());
         let (mode, clipboard) = match frontend {
             Frontend::Desktop { clipboard, sync } => {
                 let enabled = Arc::new(AtomicBool::new(sync));
@@ -621,6 +625,7 @@ impl ControllerService {
             },
             mic: (grant.session_id, mic_rx, link.mic),
             files: (files.clone(), files_task),
+            disk: (disk.clone(), disk_rx),
             remote: remote.clone(),
         };
         let registration = link.registration;
@@ -646,6 +651,7 @@ impl ControllerService {
                 feedback,
                 mic,
                 files,
+                disk,
                 held: Arc::default(),
                 remote,
             },
@@ -831,6 +837,16 @@ impl ControllerService {
     }
 
     /// 界面这边复制了文件（由 `provider` 读）：公告给被控端，它粘贴时才来取。
+    /// 这个会话的共享磁盘（用来挂成盘符）。没有这个会话时 `None`
+    pub fn disk(&self, sid: u32) -> Option<disk::DiskClient> {
+        self.inner
+            .sessions
+            .lock()
+            .unwrap()
+            .get(&sid)
+            .map(|s| s.disk.clone())
+    }
+
     pub fn offer_files(&self, sid: u32, provider: Arc<dyn Provider>) -> Result<(), Problem> {
         let sessions = self.inner.sessions.lock().unwrap();
         let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
