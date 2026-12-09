@@ -724,7 +724,7 @@ impl Accounts {
                         kind: d.kind.clone(),
                         code: d.code.clone(),
                         seen: d.seen,
-                        online: now - d.seen as i64 < ONLINE_WITHIN,
+                        online: (now - d.seen as i64) < ONLINE_WITHIN,
                     })
                     .collect(),
             })
