@@ -78,7 +78,7 @@ fun AccountCard(modifier: Modifier = Modifier, onConnect: (String, String?) -> U
         val ready = Code.parse(d.code)
         if (d.hosting && ready != null) {
             // 同账号：带着对方报上来的配对码连，对方直接放行（不用再让人输配对码）
-            onConnect(ready, d.pairing.ifBlank { null })
+            onConnect(ready, d.pairing.takeIf { it.isNotBlank() })
             return
         }
         scope.launch {
@@ -97,7 +97,7 @@ fun AccountCard(modifier: Modifier = Modifier, onConnect: (String, String?) -> U
                 val code = now?.takeIf { it.hosting }?.let { Code.parse(it.code) }
                 if (code != null) {
                     waking = null
-                    onConnect(code, now?.pairing?.ifBlank { null })
+                    onConnect(code, now?.pairing?.takeIf { it.isNotBlank() })
                     return@launch
                 }
             }

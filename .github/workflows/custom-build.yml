@@ -157,4 +157,4 @@ jobs:
           file: web/Dockerfile
           platforms: linux/amd64
           push: true
-          tags: ghcr.io/717998477/airhand-web:custom
+          tags: ghcr.io/717998477/airhand2-web:custom

@@ -33,6 +33,8 @@ data class AccountDevice(
     val online: Boolean,
     /** 现在开着共享（能被直接连）吗 */
     val hosting: Boolean = false,
+    /** 这台机器现在用的配对码：同账号点一下直连时带着它，对方直接放行（不用人再输配对码） */
+    val pairing: String = "",
 ) {
     companion object {
         fun parse(o: JSONObject) = AccountDevice(
@@ -43,6 +45,7 @@ data class AccountDevice(
             seenAgo = o.optLong("seen_ago"),
             online = o.optBoolean("online"),
             hosting = o.optBoolean("hosting"),
+            pairing = o.optString("pairing"),
         )
     }
 }

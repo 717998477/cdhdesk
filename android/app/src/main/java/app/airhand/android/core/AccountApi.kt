@@ -104,6 +104,7 @@ object AccountApi {
         kind: String,
         code: String,
         hosting: Boolean,
+        pairing: String = "",
     ): Beat = withContext(Dispatchers.IO) {
         val body = JSONObject()
             .put("id", device)
@@ -111,9 +112,22 @@ object AccountApi {
             .put("kind", kind)
             .put("code", code)
             .put("hosting", hosting)
+            .put("pairing", pairing)
         val reply = call("${base(base)}/api/heartbeat", "POST", token, body)
         Beat(parseDevices(reply), reply.optBoolean("wake"))
     }
+
+    /** 给同账号里的某台设备改名（`name` 留空 = 用它自己报的名字） */
+    suspend fun rename(base: String, token: String, id: String, name: String): List<AccountDevice> =
+        withContext(Dispatchers.IO) {
+            val reply = call(
+                "${base(base)}/api/devices/rename",
+                "POST",
+                token,
+                JSONObject().put("id", id).put("name", name),
+            )
+            parseDevices(reply)
+        }
 
     /** 在列表里点了同账号的一台：请它把共享打开（它下次心跳收到 wake 就会自己开） */
     suspend fun wake(base: String, token: String, id: String): List<AccountDevice> = withContext(Dispatchers.IO) {
