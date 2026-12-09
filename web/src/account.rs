@@ -606,10 +606,12 @@ async fn account_rename(State(app): State<Arc<App>>, headers: HeaderMap, body: B
     }
     let key = name.to_lowercase();
     let mut inner = accounts.inner.lock().unwrap();
+    // 查重要在改之前做（借用检查）
+    let taken = inner.store.users.iter().any(|o| o.key == key && o.id != user);
     match inner.store.users.iter_mut().find(|u| u.id == user) {
         Some(u) => {
             if u.key != key {
-                if inner.store.users.iter().any(|o| o.key == key && o.id != user) {
+                if taken {
                     return fail(StatusCode::CONFLICT, "这个用户名已经有人用了");
                 }
                 u.key = key;
