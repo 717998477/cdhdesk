@@ -244,7 +244,7 @@ impl HostView {
             prevent_sleep: h.prevent_sleep,
             always_virtual: h.always_virtual,
             virtual_sound: h.virtual_sound,
-            virtual_sound_problem: h.virtual_sound_problem,
+            virtual_sound_problem: h.virtual_sound_problem.clone(),
             pause_awdl: awdl(),
             permissions: permissions(hosting),
             windows_to_go: windows_to_go(),
