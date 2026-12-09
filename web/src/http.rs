@@ -31,12 +31,16 @@ use tower_http::services::ServeDir;
 use tracing::{debug, warn};
 
 use crate::account;
+use crate::admin;
 use crate::auth::{self, Auth};
 use crate::console;
 
 pub struct App {
     pub link: Arc<LinkConfig>,
-    pub auth: Option<Auth>,
+    /// 控制台的访问密码（`None`：不设密码）。可以在网页的"管理"里改，见 [`crate::admin`]
+    pub auth: std::sync::Mutex<Option<Arc<Auth>>>,
+    /// 改过的密码写在这里（重启之后还是新的）；`None`：不改（只用环境变量）
+    pub password_file: Option<std::path::PathBuf>,
     /// 账号与"我的设备"（见 [`crate::account`]）
     pub accounts: Arc<account::Accounts>,
     /// 网页控制台的身份（端到端加密，见 [`crate::identity`]）：所有标签页共用，配对过的电脑靠它认出这个控制台
@@ -60,6 +64,7 @@ pub fn router(app: Arc<App>, root: &Path) -> Router {
     let api: Router<Arc<App>> = account::router();
     let console: Router<Arc<App>> = Router::new()
         .route("/ws", get(console::upgrade))
+        .merge(admin::router())
         .fallback_service(ServeDir::new(root))
         .layer(middleware::from_fn_with_state(app.clone(), auth::check));
     api.merge(console)

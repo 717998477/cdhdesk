@@ -1,4 +1,5 @@
 import { AccountSettings } from "./AccountPanel";
+import { AdminPanel } from "./AdminPanel";
 import { LockSettings } from "./ClientLockSettings";
 import { codeChars, codeToNumber } from "../lib/code";
 // 设置：齿轮按钮打开，占满窗口（不是弹出层），左边是各部分，右边是内容。Esc 或"返回"回到原来的页面。
@@ -41,6 +42,8 @@ const SECTIONS: { id: SettingsSection; label: MsgKey; icon: typeof IconSettings 
   { id: "general", label: "settings.general", icon: IconSettings },
   { id: "host", label: "settings.host", icon: IconMonitor },
   { id: "server", label: "settings.server", icon: IconServer },
+  // 网页控制台才有：管理已注册的账号、删占着控制码的旧设备、改访问密码
+  { id: "admin", label: "settings.admin", icon: IconSettings },
   { id: "updates", label: "settings.updates", icon: IconDownload },
   { id: "about", label: "settings.about", icon: IconInfo },
 ];
@@ -52,7 +55,9 @@ export function SettingsView() {
   const update = useStore((s) => s.update);
   const hasHost = !!api.host && !!host?.available;
   const hasUpdates = !!api.updates && !!update?.enabled;
-  const shown = SECTIONS.filter((s) => (s.id === "host" ? hasHost : s.id === "updates" ? hasUpdates : true));
+  const shown = SECTIONS.filter((s) =>
+    s.id === "host" ? hasHost : s.id === "updates" ? hasUpdates : s.id === "admin" ? api.kind === "web" : true,
+  );
   // 这一部分没有了（例如网页版没有本机）：显示第一部分
   const section = shown.some((s) => s.id === current) ? current : "general";
 
@@ -95,6 +100,7 @@ export function SettingsView() {
           {section === "general" && <GeneralPage />}
           {section === "host" && host && <HostPage host={host} />}
           {section === "server" && <ServerPage />}
+          {section === "admin" && <AdminPage />}
           {section === "updates" && update && <UpdatesPage u={update} />}
           {section === "about" && <AboutPage />}
         </div>
@@ -515,6 +521,11 @@ function HostPage({ host }: { host: HostState }) {
 }
 
 // ───────────────────────── 服务器 ─────────────────────────
+
+/** 网页控制台的"管理"（只有网页版有这个部分） */
+function AdminPage() {
+  return <AdminPanel />;
+}
 
 function ServerPage() {
   const t = useT();

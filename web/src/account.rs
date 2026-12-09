@@ -671,6 +671,94 @@ async fn account_password(State(app): State<Arc<App>>, headers: HeaderMap, body:
     reply(StatusCode::OK, SignedIn { token, username: name })
 }
 
+
+// ───────────────────────────── 后台管理（网页控制台的"管理"） ─────────────────────────────
+
+/// 后台管理看到的一台设备
+#[derive(Serialize)]
+pub struct AdminDevice {
+    pub id: String,
+    /// 它自己报的名字
+    pub name: String,
+    /// 列表里给它起的名字（空 = 用它自己报的）
+    pub label: String,
+    pub kind: String,
+    pub code: String,
+    /// 最后一次心跳的时刻（Unix 秒，0 = 没报过）
+    pub seen: u64,
+    pub online: bool,
+}
+
+/// 后台管理看到的一个账号
+#[derive(Serialize)]
+pub struct AdminUser {
+    pub id: String,
+    pub name: String,
+    /// 注册时间（Unix 秒）
+    pub created: u64,
+    pub devices: Vec<AdminDevice>,
+}
+
+impl Accounts {
+    /// 所有账号和它们的设备（控制台的管理页用）
+    pub fn admin_users(&self) -> Vec<AdminUser> {
+        let inner = self.inner.lock().unwrap();
+        let now = now() as i64;
+        inner
+            .store
+            .users
+            .iter()
+            .map(|u| AdminUser {
+                id: u.id.clone(),
+                name: u.name.clone(),
+                created: u.created,
+                devices: inner
+                    .store
+                    .devices
+                    .iter()
+                    .filter(|d| d.user == u.id)
+                    .map(|d| AdminDevice {
+                        id: d.id.clone(),
+                        name: d.name.clone(),
+                        label: d.label.clone(),
+                        kind: d.kind.clone(),
+                        code: d.code.clone(),
+                        seen: d.seen,
+                        online: now - d.seen as i64 < ONLINE_WITHIN,
+                    })
+                    .collect(),
+            })
+            .collect()
+    }
+
+    /// 后台管理：从账号里删掉一台设备（它那个控制码的记录也跟着没了；那台再回来会重新登记）
+    /// 返回删掉的数量
+    pub fn admin_delete_device(&self, id: &str) -> usize {
+        let mut inner = self.inner.lock().unwrap();
+        let before = inner.store.devices.len();
+        inner.store.devices.retain(|d| d.id != id);
+        let gone = before - inner.store.devices.len();
+        if gone > 0 {
+            self.save(&inner);
+            info!(device = id, "device removed from an account (admin)");
+        }
+        gone
+    }
+
+    /// 后台管理：整个账号删掉（它的设备记录、登录会话一起清掉）。返回删掉的设备数
+    pub fn admin_delete_user(&self, id: &str) -> usize {
+        let mut inner = self.inner.lock().unwrap();
+        let before = inner.store.devices.len();
+        inner.store.devices.retain(|d| d.user != id);
+        let gone = before - inner.store.devices.len();
+        inner.store.users.retain(|u| u.id != id);
+        inner.sessions.retain(|_, (user, _)| user != id);
+        self.save(&inner);
+        info!(user = id, devices = gone, "account removed (admin)");
+        gone
+    }
+}
+
 /// `/api` 下的路由（不经过网页的访问密码：账号自己就是凭据）
 pub fn router() -> Router<Arc<App>> {
     Router::new()

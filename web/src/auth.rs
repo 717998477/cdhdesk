@@ -4,7 +4,7 @@
 //! 并不是所有浏览器都会在 WebSocket 握手时带上 Basic 凭据，Cookie 则一定会带。
 //! Cookie 的值由密码推导而来，所以服务重启后不用重新登录；改密码后旧的 Cookie 立即失效。
 
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use axum::extract::{Request, State};
@@ -20,27 +20,51 @@ use crate::http::{App, Conn};
 const COOKIE_NAME: &str = "airhand_auth";
 
 pub struct Auth {
-    password: String,
-    token: String,
+    /// 密码可以在网页控制台里改（见 `crate::admin`）：改了之后旧的 Cookie 立即失效
+    password: RwLock<String>,
 }
 
 impl Auth {
     pub fn new(password: String) -> Self {
-        let token = hex(&Sha256::digest(
-            [b"airhand-web-session\0".as_slice(), password.as_bytes()].concat(),
-        ));
-        Self { password, token }
+        Self {
+            password: RwLock::new(password),
+        }
+    }
+
+    /// 现在的密码
+    fn current(&self) -> String {
+        self.password.read().map(|p| p.clone()).unwrap_or_default()
+    }
+
+    /// 换密码（网页控制台里改的）
+    pub fn update(&self, next: String) {
+        if let Ok(mut p) = self.password.write() {
+            *p = next;
+        }
+    }
+
+    /// `given` 是不是现在的密码
+    pub fn verify(&self, given: &str) -> bool {
+        same(given, &self.current())
+    }
+
+    /// Cookie 的值由密码推导而来：改密码后旧的 Cookie 就不认了
+    fn token(&self) -> String {
+        hex(&Sha256::digest(
+            [b"airhand-web-session\0".as_slice(), self.current().as_bytes()].concat(),
+        ))
     }
 
     /// 请求带着有效的 Cookie
     fn cookie_ok(&self, headers: &HeaderMap) -> bool {
+        let token = self.token();
         headers
             .get_all(COOKIE)
             .iter()
             .filter_map(|v| v.to_str().ok())
             .flat_map(|v| v.split(';'))
             .filter_map(|kv| kv.trim().strip_prefix(COOKIE_NAME)?.strip_prefix('='))
-            .any(|v| same(v, &self.token))
+            .any(|v| same(v, &token))
     }
 
     /// `None`：没有提供密码；`Some(ok)`：提供了，是否正确
@@ -56,14 +80,14 @@ impl Auth {
         let decoded = String::from_utf8_lossy(&decoded);
         // 用户名随意，只看密码
         let password = decoded.split_once(':').map_or("", |(_, p)| p);
-        Some(same(password, &self.password))
+        Some(self.verify(password))
     }
 
     fn set_cookie(&self, secure: bool) -> HeaderValue {
         let secure = if secure { "; Secure" } else { "" };
         HeaderValue::from_str(&format!(
             "{COOKIE_NAME}={}; Path=/; HttpOnly; SameSite=Strict{secure}",
-            self.token
+            self.token()
         ))
         .expect("valid cookie")
     }
@@ -71,7 +95,8 @@ impl Auth {
 
 /// 中间件：没有设置密码时直接放行
 pub async fn check(State(app): State<Arc<App>>, req: Request, next: Next) -> Response {
-    let Some(auth) = &app.auth else {
+    let auth = app.auth.lock().ok().and_then(|a| a.clone());
+    let Some(auth) = auth else {
         return next.run(req).await;
     };
     if auth.cookie_ok(req.headers()) {
@@ -154,5 +179,9 @@ mod tests {
         assert!(!auth.cookie_ok(&HeaderMap::new()));
         // 换了密码，旧 Cookie 失效
         assert!(!Auth::new("other".into()).cookie_ok(&headers(&[(COOKIE, pair)])));
+        auth.update("other".into());
+        assert!(auth.verify("other"));
+        assert!(!auth.verify("s3cret:x"));
+        assert!(!auth.cookie_ok(&headers(&[(COOKIE, pair)])));
     }
 }

@@ -25,6 +25,7 @@
 //! * `RUST_LOG`                日志级别，默认 `info`
 
 mod account;
+mod admin;
 mod auth;
 mod console;
 mod http;
@@ -106,7 +107,25 @@ async fn main() -> Result<()> {
     };
     info!("HTTPS certificate SHA-256 fingerprint: {}", tls.fingerprint);
 
-    let password = env("AIRHAND_WEB_PASSWORD");
+    let data = env("AIRHAND_WEB_DATA").map(PathBuf::from);
+    let password_file = env("AIRHAND_WEB_PASSWORD_FILE").map(PathBuf::from).or_else(|| {
+        data.clone()
+            .map(|d| d.join("console-password.txt"))
+            .or_else(|| {
+                env("AIRHAND_WEB_CERT")
+                    .and_then(|c| Some(Path::new(&c).parent()?.join("console-password.txt")))
+            })
+    });
+    // 网页里改过的密码优先（改的时候写在这个文件里），其次是环境变量里的初始密码
+    let saved_password = password_file
+        .as_deref()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let password = saved_password.or_else(|| env("AIRHAND_WEB_PASSWORD"));
+    if password.is_some() {
+        info!("console password is in effect (change it in the web console's 管理 page)");
+    }
     if password.is_none() {
         info!(
             "AIRHAND_WEB_PASSWORD is not set: anyone who can reach this port can use the console (a control code is still needed for each computer)"
@@ -116,14 +135,14 @@ async fn main() -> Result<()> {
         env("AIRHAND_WEB_CERT")
             .and_then(|c| Some(Path::new(&c).parent()?.join("controller-key.txt")))
     });
-    let data = env("AIRHAND_WEB_DATA").map(PathBuf::from);
     let accounts = account::Accounts::load(account::store_path(
         env("AIRHAND_WEB_CERT").as_deref().map(Path::new),
         data.as_deref(),
     ));
     let app = Arc::new(http::App {
         link: Arc::new(link),
-        auth: password.map(auth::Auth::new),
+        auth: std::sync::Mutex::new(password.map(|p| Arc::new(auth::Auth::new(p)))),
+        password_file,
         accounts,
         identity: identity::load(identity_file.as_deref()),
     });

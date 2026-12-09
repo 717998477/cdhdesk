@@ -32,7 +32,7 @@ export const isDesktop = (s: Session): s is RemoteSession => s.kind === "desktop
 export type View = "home" | "grid" | "settings" | string;
 
 /** 设置页的各部分 */
-export type SettingsSection = "general" | "host" | "server" | "updates" | "about";
+export type SettingsSection = "general" | "host" | "server" | "admin" | "updates" | "about";
 
 /** 主页上"连接"里正在输入的内容（切到别的标签再回来时还在） */
 export interface Draft {
