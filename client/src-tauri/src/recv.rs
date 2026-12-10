@@ -47,25 +47,65 @@ fn home() -> PathBuf {
 fn dirs_download() -> Option<PathBuf> {
     #[cfg(windows)]
     {
-        // 下载文件夹的位置可能被用户挪过：注册表里记着（User Shell Folders）
-        use winreg::RegKey;
-        let key = RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
-            .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders")
-            .ok()?;
-        let v: String = key.get_value("{374DE290-123F-4565-9164-39C4925E467B}").ok()?;
-        let expanded = if let Some(rest) = v.strip_prefix("%USERPROFILE%") {
-            format!("{}{rest}", home().display())
-        } else {
-            v
-        };
-        let p = PathBuf::from(expanded);
-        return p.is_dir().then_some(p);
+        if let Some(p) = shell_download() {
+            return Some(p);
+        }
+        // 服务里的被控端是 SYSTEM：它自己的 HKCU 里没有"下载"，按这个会话登录的用户找
+        session_user_download()
     }
     #[cfg(not(windows))]
     {
         let p = home().join("Downloads");
         p.is_dir().then_some(p)
     }
+}
+
+/// 注册表里记着的"下载"（用户把它挪过也能找到）
+#[cfg(windows)]
+fn shell_download() -> Option<PathBuf> {
+    use winreg::RegKey;
+    let key = RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
+        .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders")
+        .ok()?;
+    let v: String = key.get_value("{374DE290-123F-4565-9164-39C4925E467B}").ok()?;
+    let expanded = if let Some(rest) = v.strip_prefix("%USERPROFILE%") {
+        format!("{}{rest}", home().display())
+    } else {
+        v
+    };
+    let p = PathBuf::from(expanded);
+    p.is_dir().then_some(p)
+}
+
+/// 这个进程所在的会话里登录的用户的"下载"（以 SYSTEM 跑的被我端用）
+#[cfg(windows)]
+fn session_user_download() -> Option<PathBuf> {
+    use windows::Win32::Foundation::{HLOCAL, LocalFree};
+    use windows::Win32::System::RemoteDesktop::{
+        ProcessIdToSessionId, WTS_CURRENT_SERVER_HANDLE, WTSQuerySessionInformationW, WTSUserName,
+    };
+
+    let mut session = 0u32;
+    unsafe { ProcessIdToSessionId(std::process::id(), &mut session) }.ok()?;
+    let mut buf = windows::core::PWSTR::null();
+    let mut len = 0u32;
+    unsafe {
+        WTSQuerySessionInformationW(Some(WTS_CURRENT_SERVER_HANDLE), session, WTSUserName, &mut buf, &mut len)
+    }
+    .ok()?;
+    let name = if buf.is_null() || len == 0 {
+        String::new()
+    } else {
+        unsafe { buf.to_string() }.unwrap_or_default()
+    };
+    unsafe {
+        let _ = LocalFree(Some(HLOCAL(buf.as_ptr().cast())));
+    }
+    if name.trim().is_empty() {
+        return None;
+    }
+    let p = PathBuf::from(format!(r"C:\Users\{name}\Downloads"));
+    p.is_dir().then_some(p)
 }
 
 /// 相对路径拆成一段一段（`/` 或 `\` 都认；空段丢掉）

@@ -489,6 +489,8 @@ impl ClipSync {
         }
         writer().supersede();
         *self.applied.lock().unwrap() = Some(offer.clone());
+        // 本机没开界面时没人收：自己存进下载文件夹（见 autorecv）
+        crate::autorecv::attach(&offer);
         crate::clipfiles::apply(offer);
     }
 

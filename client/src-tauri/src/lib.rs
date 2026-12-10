@@ -29,6 +29,7 @@ mod config;
 mod console;
 mod devices;
 mod disks;
+mod autorecv;
 mod recv;
 #[cfg(test)]
 mod e2e;
