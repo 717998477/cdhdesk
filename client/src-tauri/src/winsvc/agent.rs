@@ -63,6 +63,12 @@ pub fn run(args: &[String]) -> i32 {
         warn!("can't create config.toml: {e:#}");
     }
     config::keep_file();
+    // 把本机的盘共享给控制端（远程磁盘）：被控端跑在这个进程里（服务模式），
+    // 所以要在起 HostService 之前做，之后盯着配置文件跟着变（设置界面在托盘的进程里）
+    if let Err(e) = crate::share_disks() {
+        warn!("can't share the local disks: {e:#}");
+    }
+    crate::watch_shared_disks();
     let hub = status::new_hub();
     let host = HostService::start(hub.clone(), HostCode::default());
     let agent = super::ipc::Agent {

@@ -44,7 +44,7 @@ import {
   type FileEntry,
   type FileError,
 } from "./api";
-import { download as downloadFiles, LocalFiles } from "./files";
+import { download as downloadFiles, downloadToFolder, LocalFiles, type ReceiveControl } from "./files";
 import * as media from "./media";
 import { AudioOutput } from "./audio";
 import { MicCapture, type MicError } from "./mic";
@@ -189,6 +189,12 @@ export class RemoteSession implements GamepadTarget {
   remoteFiles: { clip: number; items: FileEntry[] } | null = null;
   /** 正在把对方复制的文件取下来：已经取了多少、一共多少（字节） */
   download: { done: number; total: number } | null = null;
+  /** 桌面版：对方发来的文件正在直接写进本机"下载"文件夹（暂停中、收下来的文件） */
+  receive: { done: number; total: number; name: string; paused: boolean } | null = null;
+  /** 收下来的文件放在哪（收完显示，点一下能打开） */
+  receivedTo: string | null = null;
+  /** 接收的控制（暂停 / 取消，见 files.ts） */
+  private receiving: ReceiveControl | null = null;
   /** 音画同步统计（约每秒更新） */
   syncStats: AvSyncStats = { skewMs: null, videoDelayMs: 0, extraMs: 0 };
   retries = 0;
@@ -724,6 +730,8 @@ export class RemoteSession implements GamepadTarget {
         return;
       case "clipboardFiles":
         this.remoteFiles = { clip: ev.clip, items: ev.items };
+        // 桌面版：不用点下载，直接收进本机的"下载"文件夹（能暂停、能取消，见 files.ts）
+        if (api.recv) void this.receiveFiles();
         break;
       case "fileError":
         this.notice = { kind: "fileError", name: ev.name, error: ev.error };
@@ -1662,8 +1670,69 @@ export class RemoteSession implements GamepadTarget {
     }
   }
 
+  /**
+   * 桌面版：把对方发来的文件直接收进本机的"下载"文件夹（不用点下载、不用选文件夹）。
+   * 网页版没有 `api.recv`，还是点"下载"（`downloadRemoteFiles`）
+   */
+  async receiveFiles() {
+    const offer = this.remoteFiles;
+    if (!offer || this.sid === null || !api.recv || this.receiving) return;
+    const ctl: ReceiveControl = { paused: false, cancelled: false };
+    this.receiving = ctl;
+    this.receive = { done: 0, total: 0, name: "", paused: false };
+    this.receivedTo = null;
+    this.emit();
+    let last = 0;
+    try {
+      const saved = await downloadToFolder(api, this.sid, offer.clip, offer.items, ctl, (p) => {
+        this.receive = { done: p.done, total: p.total, name: p.name, paused: ctl.paused };
+        const now = performance.now();
+        if (now - last > 150) {
+          last = now;
+          this.emit();
+        }
+      });
+      if (saved) {
+        this.receivedTo = saved[0] ?? null;
+        if (this.remoteFiles === offer) this.remoteFiles = null;
+      }
+    } catch (e) {
+      if (!ctl.cancelled) {
+        const error = typeof e === "string" ? (e as FileError) : "io";
+        const name = offer.items.length === 1 ? offer.items[0].path[0] : `${offer.items.length}`;
+        this.notice = { kind: "fileError", name, error };
+      }
+    } finally {
+      this.receiving = null;
+      this.receive = null;
+      this.emit();
+    }
+  }
+
+  /** 暂停 / 继续收（桌面版） */
+  toggleReceivePause() {
+    const ctl = this.receiving;
+    if (!ctl) return;
+    ctl.paused = !ctl.paused;
+    if (this.receive) this.receive.paused = ctl.paused;
+    this.emit();
+  }
+
+  /** 取消收：写了一半的文件删掉（桌面版） */
+  cancelReceive() {
+    const ctl = this.receiving;
+    if (!ctl) return;
+    ctl.cancelled = true;
+    ctl.paused = false;
+    this.receiving = null;
+    this.remoteFiles = null;
+    this.receive = null;
+    this.emit();
+  }
+
   /** 不要对方复制的文件了（关掉下载的提示） */
   dismissRemoteFiles() {
+    if (this.receiving) this.cancelReceive();
     this.remoteFiles = null;
     this.emit();
   }

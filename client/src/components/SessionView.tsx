@@ -841,7 +841,25 @@ export function SessionView({ s }: { s: RemoteSession }) {
           </div>
         )}
         {live && s.gamePaused && <div className="lock-hint">{t("session.clickToLock")}</div>}
-        {s.remoteFiles && (
+        {s.receive && (
+          <div className="files-bar">
+            <span className="files-bar-text">
+              {s.receive.paused
+                ? t("files.paused", { name: s.receive.name })
+                : t("files.receiving", {
+                    name: s.receive.name,
+                    pct: s.receive.total > 0 ? Math.floor((s.receive.done * 100) / s.receive.total) : 0,
+                  })}
+            </span>
+            <button className="ghost-btn small" onClick={() => s.toggleReceivePause()}>
+              {s.receive.paused ? t("files.resume") : t("files.pause")}
+            </button>
+            <button className="ghost-btn small" onClick={() => s.cancelReceive()}>
+              {t("files.cancel")}
+            </button>
+          </div>
+        )}
+        {!s.receive && s.remoteFiles && (
           <div className="files-bar">
             <span className="files-bar-text">
               {s.download
@@ -917,7 +935,43 @@ function FileMenu({ s, onClose }: { s: RemoteSession; onClose: () => void }) {
       {needSync && <div className="dd-foot small warn">{t("files.needSync")}</div>}
 
       <div className="dd-sep" />
-      {incoming ? (
+      {s.receive ? (
+        <>
+          <div className="dd-foot small">
+            {s.receive.paused
+              ? t("files.paused", { name: s.receive.name })
+              : t("files.receiving", {
+                  name: s.receive.name,
+                  pct: s.receive.total > 0 ? Math.floor((s.receive.done * 100) / s.receive.total) : 0,
+                })}
+          </div>
+          <div className="dd-row">
+            <button className="primary-btn small" onClick={() => s.toggleReceivePause()}>
+              {s.receive.paused ? t("files.resume") : t("files.pause")}
+            </button>
+            <button className="ghost-btn small" onClick={() => s.cancelReceive()}>
+              {t("files.cancel")}
+            </button>
+          </div>
+        </>
+      ) : api.recv && s.remoteFiles ? (
+        <>
+          <div className="dd-foot small">
+            {t("files.incoming", {
+              n: s.remoteFiles.items.length,
+              names: s.remoteFiles.items.slice(0, 3).map((i) => i.path[0]).join("、"),
+            })}
+          </div>
+          <div className="dd-row">
+            <button className="primary-btn small" onClick={() => void s.receiveFiles()}>
+              {t("files.startReceive")}
+            </button>
+            <button className="ghost-btn small" onClick={() => s.dismissRemoteFiles()}>
+              {t("files.discard")}
+            </button>
+          </div>
+        </>
+      ) : incoming ? (
         <>
           <div className="dd-foot small">
             {t("files.incoming", { n: incoming.items.length, names: incoming.items.slice(0, 3).map((i) => i.path[0]).join("、") })}
@@ -938,6 +992,8 @@ function FileMenu({ s, onClose }: { s: RemoteSession; onClose: () => void }) {
             </button>
           </div>
         </>
+      ) : s.receivedTo ? (
+        <div className="dd-foot small">{t("files.savedTo", { path: s.receivedTo })}</div>
       ) : (
         <div className="dd-foot small muted">{t("files.none")}</div>
       )}

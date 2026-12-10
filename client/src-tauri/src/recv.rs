@@ -1,0 +1,156 @@
+//! 收下来的文件往哪儿写（见 `client/src/lib/files.ts` 的 `downloadToFolder`）。
+//!
+//! 桌面版不用浏览器的文件选择框：对方的文件直接写进本机的"下载"文件夹（`下载\Airhand\`），
+//! 界面那边一块一块地送过来，能暂停、能取消（取消时把写了一半的文件删掉）。
+//! 这里只管文件：路径的拼接、重名、建目录都在这里做，界面不碰文件系统。
+
+use std::collections::HashMap;
+use std::fs::{self, File};
+use std::io::{BufWriter, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+/// 收下来的东西放在"下载"文件夹的这个子目录里
+const FOLDER: &str = "Airhand";
+
+struct Sink {
+    out: BufWriter<File>,
+    path: PathBuf,
+}
+
+static SINKS: Mutex<Option<HashMap<u32, Sink>>> = Mutex::new(None);
+static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+
+/// 本机的"下载"文件夹（找不到就用家目录），不存在就建好
+pub fn dir() -> std::io::Result<PathBuf> {
+    let base = dirs_download().unwrap_or_else(|| home());
+    let dir = base.join(FOLDER);
+    fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
+fn home() -> PathBuf {
+    #[cfg(windows)]
+    {
+        std::env::var_os("USERPROFILE")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."))
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."))
+    }
+}
+
+fn dirs_download() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        // 下载文件夹的位置可能被用户挪过：注册表里记着（User Shell Folders）
+        use winreg::RegKey;
+        let key = RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
+            .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders")
+            .ok()?;
+        let v: String = key.get_value("{374DE290-123F-4565-9164-39C4925E467B}").ok()?;
+        let expanded = if let Some(rest) = v.strip_prefix("%USERPROFILE%") {
+            format!("{}{rest}", home().display())
+        } else {
+            v
+        };
+        let p = PathBuf::from(expanded);
+        return p.is_dir().then_some(p);
+    }
+    #[cfg(not(windows))]
+    {
+        let p = home().join("Downloads");
+        p.is_dir().then_some(p)
+    }
+}
+
+/// 相对路径拆成一段一段（`/` 或 `\` 都认；空段丢掉）
+fn parts(rel: &str) -> Vec<String> {
+    rel.split(['/', '\\'])
+        .filter(|p| !p.is_empty() && *p != "." && *p != "..")
+        .map(str::to_string)
+        .collect()
+}
+
+/// 目标文件（重名时在扩展名前加" (n)"）
+fn target(root: &Path, rel: &str) -> PathBuf {
+    let ps = parts(rel);
+    let mut path = root.to_path_buf();
+    for p in &ps[..ps.len().saturating_sub(1)] {
+        path.push(p);
+    }
+    let name = ps.last().cloned().unwrap_or_else(|| "file".into());
+    let (stem, ext) = match name.rfind('.') {
+        Some(i) if i > 0 => (name[..i].to_string(), name[i..].to_string()),
+        _ => (name.clone(), String::new()),
+    };
+    let mut candidate = path.join(&name);
+    let mut n = 1;
+    while candidate.exists() && n < 1000 {
+        candidate = path.join(format!("{stem} ({n}){ext}"));
+        n += 1;
+    }
+    candidate
+}
+
+/// 开始写一个文件：建好上级目录，返回句柄号
+pub fn begin(rel: &str) -> std::io::Result<u32> {
+    let root = dir()?;
+    let path = target(&root, rel);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let file = File::create(&path)?;
+    let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut guard = SINKS.lock().unwrap_or_else(|e| e.into_inner());
+    guard
+        .get_or_insert_with(HashMap::new)
+        .insert(id, Sink { out: BufWriter::new(file), path });
+    Ok(id)
+}
+
+/// 只有目录（空的文件夹）：建出来
+pub fn mkdir(rel: &str) -> std::io::Result<()> {
+    let root = dir()?;
+    let mut path = root;
+    for p in parts(rel) {
+        path.push(p);
+    }
+    fs::create_dir_all(path)
+}
+
+pub fn write(id: u32, data: &[u8]) -> std::io::Result<()> {
+    let mut guard = SINKS.lock().unwrap_or_else(|e| e.into_inner());
+    let sink = guard
+        .as_mut()
+        .and_then(|m| m.get_mut(&id))
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no such file"))?;
+    sink.out.write_all(data)
+}
+
+/// 写完了：返回落在了哪个文件
+pub fn end(id: u32) -> std::io::Result<String> {
+    let mut guard = SINKS.lock().unwrap_or_else(|e| e.into_inner());
+    let sink = guard
+        .as_mut()
+        .and_then(|m| m.remove(&id))
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no such file"))?;
+    let mut sink = sink;
+    sink.out.flush()?;
+    Ok(sink.path.display().to_string())
+}
+
+/// 不要了：把写了一半的删掉
+pub fn abort(id: u32) {
+    let mut guard = SINKS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(mut sink) = guard.as_mut().and_then(|m| m.remove(&id)) {
+        let _ = sink.out.flush();
+        let path = sink.path.clone();
+        drop(sink);
+        let _ = fs::remove_file(path);
+    }
+}

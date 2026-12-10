@@ -29,6 +29,7 @@ mod config;
 mod console;
 mod devices;
 mod disks;
+mod recv;
 #[cfg(test)]
 mod e2e;
 mod ephemeral;
@@ -1122,6 +1123,44 @@ async fn console_url(app: AppHandle, state: tauri::State<'_, AppState>) -> Resul
         .map_err(Problem::failed)
 }
 
+/// 对方的文件收下来放在哪儿（桌面版：本机"下载"文件夹里的 Airhand）
+#[tauri::command]
+fn recv_dir() -> Result<String, Problem> {
+    recv::dir()
+        .map(|p| p.display().to_string())
+        .map_err(|e| Problem::failed(format!("{e:#}")))
+}
+
+/// 开始收一个文件（`rel`：对方那里的相对路径），返回句柄号
+#[tauri::command]
+fn recv_begin(rel: String) -> Result<u32, Problem> {
+    recv::begin(&rel).map_err(|e| Problem::failed(format!("{e:#}")))
+}
+
+/// 只建目录（对方发来的是空文件夹）
+#[tauri::command]
+fn recv_mkdir(rel: String) -> Result<(), Problem> {
+    recv::mkdir(&rel).map_err(|e| Problem::failed(format!("{e:#}")))
+}
+
+/// 写一块
+#[tauri::command]
+fn recv_write(id: u32, data: Vec<u8>) -> Result<(), Problem> {
+    recv::write(id, &data).map_err(|e| Problem::failed(format!("{e:#}")))
+}
+
+/// 写完了，返回落在了哪个文件
+#[tauri::command]
+fn recv_end(id: u32) -> Result<String, Problem> {
+    recv::end(id).map_err(|e| Problem::failed(format!("{e:#}")))
+}
+
+/// 不要了（删掉写了一半的）
+#[tauri::command]
+fn recv_abort(id: u32) {
+    recv::abort(id);
+}
+
 /// 读取本机剪贴板文本（用于"粘贴到远端"）
 #[tauri::command]
 fn clipboard_text() -> Result<String, Problem> {
@@ -1227,7 +1266,7 @@ fn update_set_auto_check(app: AppHandle, on: bool) {
 
 /// 盯着 config.toml 里的共享盘设置：在设置界面（可能是托盘的进程）里改过之后，
 /// 运行被控端的进程（为所有用户安装时是系统服务）跟着改，不用重启
-fn watch_shared_disks() {
+pub fn watch_shared_disks() {
     std::thread::spawn(move || {
         let mut last = config::settings_now();
         loop {
@@ -1250,7 +1289,7 @@ fn watch_shared_disks() {
 }
 
 /// 按 config.toml 把这台电脑的盘共享给控制端（见 `airhand_link::disk`）
-fn share_disks() -> anyhow::Result<()> {
+pub fn share_disks() -> anyhow::Result<()> {
     use airhand_link::disk::{share, ShareRoot};
     // 每次重新读配置文件：设置界面里改过（可能是另一个进程）也能马上用上（见 watch_shared_disks）
     let settings = config::settings_now();
@@ -1393,6 +1432,12 @@ pub fn run() {
             host_state,
             app_action,
             clipboard_text,
+            recv_dir,
+            recv_begin,
+            recv_mkdir,
+            recv_write,
+            recv_end,
+            recv_abort,
             set_fullscreen,
             window_fullscreen,
             warp_pointer,

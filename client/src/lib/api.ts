@@ -258,6 +258,20 @@ export type HostAction =
   | { cmd: "uninstall" }
   | { cmd: "quit" };
 
+/** 收文件往本机的"下载"文件夹里写（见 src-tauri/src/recv.rs） */
+export interface RecvApi {
+  /** 放在哪个文件夹（本机"下载"里的 Airhand） */
+  dir(): Promise<string>;
+  /** 开始一个文件（`rel` 是对方那里的相对路径），返回句柄 */
+  begin(rel: string): Promise<number>;
+  /** 只建目录（空文件夹） */
+  mkdir(rel: string): Promise<void>;
+  write(id: number, data: Uint8Array): Promise<void>;
+  /** 返回落在了哪个文件 */
+  end(id: number): Promise<string>;
+  abort(id: number): Promise<void>;
+}
+
 /** 桌面版：本机的被控端（见 src-tauri/src/status.rs 的 HostView） */
 export interface LocalHost {
   state(): Promise<HostState>;
@@ -654,6 +668,8 @@ export interface Backend {
   appInfo(): Promise<AppInfo>;
   /** 本机设置（桌面版有；网页版没有） */
   readonly device?: DeviceApi;
+  /** 收下来的文件直接写进本机的"下载"文件夹（桌面版有；网页版用浏览器的下载） */
+  readonly recv?: RecvApi;
   serverStatus(): Promise<ServerState>;
   /** 返回取消订阅的函数 */
   onServerStatus(cb: (s: ServerState) => void): () => void;

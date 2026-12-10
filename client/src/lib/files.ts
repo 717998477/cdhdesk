@@ -24,6 +24,8 @@ export const FILE_ERRORS: FileError[] = [
 
 /** 一次取多少 */
 const CHUNK = 1 << 20;
+/** 桌面版写盘时一块多少（见 downloadToFolder） */
+const WRITE_CHUNK = 256 * 1024;
 /** 在内存里拼的（没有文件夹选择器的浏览器）最多这么大 */
 const MAX_IN_MEMORY = 1 << 30;
 
@@ -199,12 +201,13 @@ async function fetchFile(
   w: Wanted,
   sink: (chunk: Uint8Array) => Promise<void>,
   progress: (n: number) => void,
+  chunkSize = CHUNK,
 ) {
   const file = nextFile++;
   try {
     let offset = 0;
     while (offset < w.size) {
-      const chunk = await api.remoteRead(sid, clip, file, w.path, w.size, w.mtime, offset, Math.min(CHUNK, w.size - offset));
+      const chunk = await api.remoteRead(sid, clip, file, w.path, w.size, w.mtime, offset, Math.min(chunkSize, w.size - offset));
       if (chunk.length === 0) throw "io";
       await sink(chunk);
       offset += chunk.length;
@@ -299,6 +302,85 @@ export async function download(
   const first = items[0]?.path[0] ?? "files";
   save(zip.finish(), `${items.length === 1 ? first : "airhand-files"}.zip`);
   return true;
+}
+
+/** 收文件的控制（暂停、取消） */
+export interface ReceiveControl {
+  paused: boolean;
+  cancelled: boolean;
+}
+
+/** 边收边写的进度 */
+export interface ReceiveProgress {
+  done: number;
+  total: number;
+  /** 正在收的那个文件的名字 */
+  name: string;
+}
+
+/** 暂停在这里等：恢复也走它（`onPause` 用来让界面刷新） */
+async function waitWhile(ctl: ReceiveControl) {
+  while (ctl.paused && !ctl.cancelled) await new Promise((r) => setTimeout(r, 200));
+  if (ctl.cancelled) throw "closed";
+}
+
+/**
+ * 桌面版：把对方的文件直接收进本机的"下载"文件夹（本机下载里的 Airhand，`api.recv` 见 recv.rs）。
+ * 收的时候能暂停、能取消；取消时删掉写了一半的。返回收下来的文件路径（取消时为 null）
+ */
+export async function downloadToFolder(
+  api: Backend,
+  sid: number,
+  clip: number,
+  items: FileEntry[],
+  ctl: ReceiveControl,
+  progress: (p: ReceiveProgress) => void,
+): Promise<string[] | null> {
+  const recv = api.recv;
+  if (!recv) throw "invalid";
+  // 先建好目录、列好要取的东西：一开始就能知道一共多大
+  await recv.dir();
+  const wanted = await plan(api, sid, clip, items);
+  const total = wanted.reduce((n, w) => n + w.size, 0);
+  let done = 0;
+  const saved: string[] = [];
+  let handle: number | null = null;
+  try {
+    for (const w of wanted) {
+      await waitWhile(ctl);
+      const rel = w.path.join("/");
+      progress({ done, total, name: w.path[w.path.length - 1] });
+      if (w.kind === "dir") {
+        await recv.mkdir(rel);
+        continue;
+      }
+      handle = await recv.begin(rel);
+      const keep = handle;
+      await fetchFile(
+        api,
+        sid,
+        clip,
+        w,
+        async (chunk) => {
+          await waitWhile(ctl);
+          await recv.write(keep, chunk);
+        },
+        (n) => {
+          done += n;
+          progress({ done, total, name: w.path[w.path.length - 1] });
+        },
+        // 每一块都要过一遍 Tauri 的 IPC（JSON），小一点更快
+        WRITE_CHUNK,
+      );
+      saved.push(await recv.end(handle));
+      handle = null;
+    }
+    return saved;
+  } catch (e) {
+    if (handle !== null) await recv.abort(handle).catch(() => {});
+    if (ctl.cancelled) return null;
+    throw e;
+  }
 }
 
 function save(blob: Blob, name: string) {

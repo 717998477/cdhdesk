@@ -136,6 +136,15 @@ class DesktopConsole extends ConsoleLink implements Backend {
     unmount: (sid: number) => this.diskUnmount(sid),
     mounts: (sid: number) => this.diskMounts(sid),
   };
+  readonly recv = {
+    dir: () => invoke<string>("recv_dir"),
+    begin: (rel: string) => invoke<number>("recv_begin", { rel }),
+    mkdir: (rel: string) => invoke<void>("recv_mkdir", { rel }),
+    write: (id: number, data: Uint8Array) =>
+      invoke<void>("recv_write", { id, data: Array.from(data) }),
+    end: (id: number) => invoke<string>("recv_end", { id }),
+    abort: (id: number) => invoke<void>("recv_abort", { id }),
+  };
   readonly device = device;
 
   constructor() {
