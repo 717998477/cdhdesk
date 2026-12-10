@@ -80,6 +80,16 @@
     !define AIRHAND_USBIP_SETUP "${__FILEDIR__}\usbip\usbip-win2-setup.exe"
   !endif
 !endif
+; WinFsp（把对方的盘挂成本机的盘符要的组件，见 src-tauri/windows/winfsp/README.md）：下载好了才带上
+!if /FileExists "${__FILEDIR__}\winfsp\winfsp.msi"
+  !if /FileExists "${__FILEDIR__}\winfsp\winfsp.nsh"
+    !include "${__FILEDIR__}\winfsp\winfsp.nsh"
+    !define AIRHAND_WINFSP_MSI "${__FILEDIR__}\winfsp\winfsp.msi"
+  !endif
+!endif
+; WinFsp 的卸载信息（它的 MSI 写的）：有就是装了
+!define AIRHAND_WINFSP_UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\WinFsp"
+
 ; usbip-win2 的卸载信息（它的 Inno Setup 安装程序的 AppId）：有就是装了
 !define AIRHAND_USBIP_UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\{199505b0-b93d-4521-a8c7-897818e0205a}_is1"
 
@@ -139,6 +149,8 @@ LangString AirhandAskUsbip 1033 "Install the gamepad and microphone driver usbip
 LangString AirhandUsbipNeedsAdmin 2052 "安装它需要管理员权限：Windows 会请你确认（普通账户要输入管理员密码）。"
 LangString AirhandUsbipNeedsAdmin 1033 "Installing it needs administrator rights: Windows will ask you to confirm (other accounts need an administrator password)."
 LangString AirhandUsbipFailed 2052 "没能安装 usbip-win2（$0），这台电脑暂时不能接控制端的手柄和麦克风。$\r$\n$\r$\n以后可以重新运行 Airhand 的安装程序再装，或者从 github.com/vadimgrn/usbip-win2/releases 下载安装。"
+LangString AirhandWinFspFailed 2052 "没能安装 WinFsp（$0），这台电脑暂时不能把对方的盘挂成盘符；以后可以重新运行 Airhand 的安装程序，或者从 winfsp.dev 下载安装。"
+LangString AirhandWinFspFailed 1033 "Couldn't install WinFsp ($0), so this computer can't mount the other side's disks as drive letters for now; run the Airhand installer again later, or install it from winfsp.dev."
 LangString AirhandUsbipFailed 1033 "Couldn't install usbip-win2 ($0), so this computer can't take the controller's gamepads and microphone for now.$\r$\n$\r$\nYou can run the Airhand installer again later, or install it from github.com/vadimgrn/usbip-win2/releases."
 
 ; 选择安装目录的页面：说明两种方式各能装在哪里（不符合时"下一步"不能点，见 .onVerifyInstDir）
@@ -388,6 +400,25 @@ Function AirhandUsbipMissing
 FunctionEnd
 !endif
 
+!ifdef AIRHAND_WINFSP_VERSION
+; 这台电脑装没装 WinFsp（见文件开头），结果在 $0（1：还没装）
+Function AirhandWinFspMissing
+  Push $1
+  StrCpy $0 0
+  SetRegView 64
+  ReadRegStr $1 HKLM "${AIRHAND_WINFSP_UNINSTKEY}" "UninstallString"
+  SetRegView 32
+  ${If} $1 == ""
+    ReadRegStr $1 HKLM "${AIRHAND_WINFSP_UNINSTKEY}" "UninstallString"
+  ${EndIf}
+  SetRegView default
+  ${If} $1 == ""
+    StrCpy $0 1
+  ${EndIf}
+  Pop $1
+FunctionEnd
+!endif
+
 ; 静默安装在复制文件之前失败：模板已经用 SetOutPath 建好了安装目录，空着的话删掉，然后退出
 Function AirhandQuitBeforeInstall
   SetOutPath $TEMP
@@ -491,6 +522,30 @@ FunctionEnd
         ${Else}
           DetailPrint "usbip-win2 couldn't be installed ($0)"
           MessageBox MB_ICONEXCLAMATION "$(AirhandUsbipFailed)" /SD IDOK
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+  !endif
+  ; WinFsp（远程磁盘要的）：装过就不动，没装过、有管理员权限才安静地装（MSI 要提升权限）
+  !ifdef AIRHAND_WINFSP_VERSION
+    Call AirhandWinFspMissing
+    ${If} $0 == 1
+      ${AndIf} $AirhandAdmin == 1
+        DetailPrint "Installing WinFsp ${AIRHAND_WINFSP_VERSION} (needed for mounting the other side's disks)…"
+        InitPluginsDir
+        File "/oname=$PLUGINSDIR\winfsp.msi" "${AIRHAND_WINFSP_MSI}"
+        ClearErrors
+        ExecWait '"$SYSDIR\msiexec.exe" /i "$PLUGINSDIR\winfsp.msi" /qn /norestart' $0
+        ${If} ${Errors}
+          StrCpy $0 "can't run msiexec"
+        ${EndIf}
+        Delete "$PLUGINSDIR\winfsp.msi"
+        ${If} $0 == 0
+        ${OrIf} $0 == 3010
+          DetailPrint "WinFsp is installed"
+        ${Else}
+          DetailPrint "WinFsp couldn't be installed ($0)"
+          MessageBox MB_ICONEXCLAMATION "$(AirhandWinFspFailed)" /SD IDOK
         ${EndIf}
       ${EndIf}
     ${EndIf}

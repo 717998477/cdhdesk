@@ -658,7 +658,9 @@ pub fn mount(
 fn run(fs: RemoteFs, letter: &str, stop: mpsc::Receiver<()>) -> std::result::Result<(), String> {
     // WinFsp 的 DLL：先找程序目录里的，再找系统装的那份
     let _init = winfsp::winfsp_init().map_err(|e| {
-        format!("加载 winfsp-x64.dll 失败（没装 WinFsp？）：{e}")
+        format!(
+            "这台电脑没装 WinFsp（远程磁盘要用它）：重新运行 Airhand 的安装程序，或者到 winfsp.dev 下载安装。{e}"
+        )
     })?;
     let mut params = VolumeParams::new();
     params

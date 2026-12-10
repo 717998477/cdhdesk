@@ -159,8 +159,24 @@ pub struct HostView {
     pub windows_to_go: bool,
     /// Windows：仅为当前用户安装（不能控制锁屏和 UAC）
     pub user_install: bool,
+    /// 共享磁盘（把本机的盘给控制端挂）：本机有哪些盘、哪些共享着
+    pub disks: Option<DisksView>,
     /// macOS：可以在设置里卸载（是从 App 运行的）
     pub can_uninstall: bool,
+}
+
+/// 设置 → 本机：共享磁盘
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DisksView {
+    /// 总开关：不共享任何盘
+    pub share: bool,
+    /// 共享的盘可以让控制端写
+    pub write: bool,
+    /// 本机的盘（`"C:"` 这样）
+    pub local: Vec<String>,
+    /// 勾选共享的（空的是全部；`share` 关着时没有意义）
+    pub only: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -250,8 +266,27 @@ impl HostView {
             windows_to_go: windows_to_go(),
             user_install: user_install(st),
             can_uninstall: can_uninstall(),
+            disks: disks(),
         }
     }
+}
+
+/// 共享磁盘（Windows 才有盘符）：每次都重新读配置（界面里刚改过的话马上就能看到）
+fn disks() -> Option<DisksView> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let local: Vec<String> = crate::disks::local().into_iter().map(|d| d.name).collect();
+    if local.is_empty() {
+        return None;
+    }
+    let s = crate::config::settings_now();
+    Some(DisksView {
+        share: s.share_disk,
+        write: s.share_disk_write,
+        local,
+        only: s.share_disk_only,
+    })
 }
 
 #[cfg(windows)]

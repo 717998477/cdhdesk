@@ -28,6 +28,7 @@ mod clipfiles;
 mod config;
 mod console;
 mod devices;
+mod disks;
 #[cfg(test)]
 mod e2e;
 mod ephemeral;
@@ -552,6 +553,12 @@ enum Action {
     SetVirtualSound {
         on: bool,
     },
+    /// Windows：把本机的哪些盘共享给控制端（`only` 空的是全部，`on` 关着就不共享）
+    SetShareDisks {
+        on: bool,
+        write: bool,
+        only: Vec<String>,
+    },
     /// 开机 / 登录时自动启动（Windows、macOS）
     SetAutostart {
         on: bool,
@@ -641,6 +648,21 @@ fn do_action(app: &AppHandle, action: Action) {
             if let Some(h) = &state.services.lock().unwrap().host {
                 h.set_always_virtual(&state.hub, on);
             }
+        }
+        Action::SetShareDisks { on, write, only } => {
+            let hub = state.hub.clone();
+            std::thread::spawn(move || {
+                match config::save_share_disks(on, write, &only) {
+                    Ok(()) => {
+                        if let Err(e) = share_disks() {
+                            warn!("can't share the local disks: {e:#}");
+                        }
+                        info!(on, write, "shared disks changed");
+                        hub.send_modify(|_| {});
+                    }
+                    Err(e) => warn!("can't save the shared disks: {e:#}"),
+                }
+            });
         }
         Action::SetAutostart { on } => set_autostart(app, on),
         Action::StartService => {
@@ -1203,10 +1225,35 @@ fn update_set_auto_check(app: AppHandle, on: bool) {
 
 // ───────────────────────────── 入口 ─────────────────────────────
 
+/// 盯着 config.toml 里的共享盘设置：在设置界面（可能是托盘的进程）里改过之后，
+/// 运行被控端的进程（为所有用户安装时是系统服务）跟着改，不用重启
+fn watch_shared_disks() {
+    std::thread::spawn(move || {
+        let mut last = config::settings_now();
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(30));
+            let now = config::settings_now();
+            if now.share_disk == last.share_disk
+                && now.share_disk_write == last.share_disk_write
+                && now.share_disk_only == last.share_disk_only
+            {
+                continue;
+            }
+            last = now;
+            if let Err(e) = share_disks() {
+                warn!("can't share the local disks: {e:#}");
+            } else {
+                info!("shared disks changed");
+            }
+        }
+    });
+}
+
 /// 按 config.toml 把这台电脑的盘共享给控制端（见 `airhand_link::disk`）
 fn share_disks() -> anyhow::Result<()> {
     use airhand_link::disk::{share, ShareRoot};
-    let settings = config::settings();
+    // 每次重新读配置文件：设置界面里改过（可能是另一个进程）也能马上用上（见 watch_shared_disks）
+    let settings = config::settings_now();
     if !settings.share_disk {
         share(Vec::new());
         return Ok(());
@@ -1307,10 +1354,11 @@ pub fn run() {
     #[cfg(target_os = "linux")]
     clipfiles::linux::sweep_stale();
 
-    // 共享磁盘：把这台电脑的盘给控制端挂（config.toml 的 `share_disk` 关掉时什么也不共享）
+    // 共享磁盘：把这台电脑的盘给控制端挂（config.toml 的 `share_disks` 关掉时什么也不共享）
     if let Err(e) = share_disks() {
         warn!("can't share the local disks: {e:#}");
     }
+    watch_shared_disks();
     let hub = status::new_hub();
     hub.send_modify(|s| s.update = update::initial(&update_target));
     #[cfg(windows)]

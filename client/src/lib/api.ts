@@ -220,6 +220,20 @@ export interface HostState {
   userInstall: boolean;
   /** macOS：可以在设置里卸载 */
   canUninstall: boolean;
+  /** Windows：把本机的盘共享给控制端（设置 → 本机里勾选）。null：这里没有这一项（没有盘符的系统） */
+  disks: HostDisks | null;
+}
+
+/** 设置 → 本机：共享磁盘 */
+export interface HostDisks {
+  /** 总开关：不共享任何盘 */
+  share: boolean;
+  /** 共享的盘可以让控制端写 */
+  write: boolean;
+  /** 本机的盘（`"C:"` 这样） */
+  local: string[];
+  /** 勾选共享的（空的是全部） */
+  only: string[];
 }
 
 /** 主窗口里对本机和 Airhand 本身的操作（与 Rust 的 Action 对应，以 cmd 区分） */
@@ -235,6 +249,7 @@ export type HostAction =
   | { cmd: "setPreventSleep"; on: boolean }
   | { cmd: "setAlwaysVirtual"; on: boolean }
   | { cmd: "setVirtualSound"; on: boolean }
+  | { cmd: "setShareDisks"; on: boolean; write: boolean; only: string[] }
   | { cmd: "setAutostart"; on: boolean }
   | { cmd: "startService" }
   | { cmd: "setPauseAwdl"; on: boolean }

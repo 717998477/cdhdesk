@@ -38,6 +38,7 @@ import {
   IconPower,
   IconRefresh,
   IconDrive,
+  IconFolder,
   IconShield,
   IconShieldOff,
   IconShrink,
@@ -114,6 +115,7 @@ const combosFor = (platform: Platform | null, os: string) => {
 
 type Menu =
   | null
+  | "files"
   | "disk"
   | "quality"
   | "mouse"
@@ -694,6 +696,19 @@ export function SessionView({ s }: { s: RemoteSession }) {
               {menu === "mouse" && <MouseMenu s={s} onClose={closeMenu} />}
             </div>
           )}
+          {s.hostPlatform !== "android" && s.hostPlatform !== "ios" && (
+            // 文件互传：选文件发给对方，对方发来的在这里下载（见 files.ts；剪贴板里的文件是同一套通道）
+            <div className="menu-anchor">
+              <button
+                className={`tb-btn icon ${menu === "files" || s.remoteFiles ? "on" : ""}`}
+                title={t("files.title")}
+                onClick={() => toggleMenu("files")}
+              >
+                <IconFolder size={17} />
+              </button>
+              {menu === "files" && <FileMenu s={s} onClose={closeMenu} />}
+            </div>
+          )}
           {api.disk && (
             // 远程磁盘（驱动版）：把对方共享的盘挂成本机的盘符（见 src-tauri/src/mount/windows.rs）
             <div className="menu-anchor">
@@ -853,6 +868,82 @@ export function SessionView({ s }: { s: RemoteSession }) {
         {toast && <div className="toast">{toast}</div>}
       </div>
     </div>
+  );
+}
+
+/** 文件互传：选文件发给对方；对方发来的在这里下载（改配置、等对方接收都不用） */
+function FileMenu({ s, onClose }: { s: RemoteSession; onClose: () => void }) {
+  const t = useT();
+  const [sent, setSent] = useState<number | null>(null);
+  const [needSync, setNeedSync] = useState(false);
+  const offer = (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    const local = LocalFiles.fromFiles(Array.from(files));
+    if (!local) {
+      setNeedSync(false);
+      return;
+    }
+    if (s.offerFiles(local)) {
+      setSent(files.length);
+      setNeedSync(false);
+    } else {
+      // 剪贴板同步关着或者还没连上（见 RemoteSession.offerFiles）
+      setSent(null);
+      setNeedSync(true);
+    }
+  };
+  const incoming = s.remoteFiles;
+  return (
+    <Popover className="dropdown file-menu" onClose={onClose}>
+      <div className="dd-title pop-title">{t("files.title")}</div>
+
+      <label className="dd-item mode">
+        <IconFolder size={18} />
+        <span>
+          {t("files.pick")}
+          <span className="muted small block">{t("files.pickHint")}</span>
+        </span>
+        <input
+          type="file"
+          multiple
+          hidden
+          onChange={(e) => {
+            offer(e.target.files);
+            e.target.value = "";
+          }}
+        />
+      </label>
+      {sent !== null && <div className="dd-foot small">{t("files.sent", { n: sent })}</div>}
+      {needSync && <div className="dd-foot small warn">{t("files.needSync")}</div>}
+
+      <div className="dd-sep" />
+      {incoming ? (
+        <>
+          <div className="dd-foot small">
+            {t("files.incoming", { n: incoming.items.length, names: incoming.items.slice(0, 3).map((i) => i.path[0]).join("、") })}
+          </div>
+          {s.download && (
+            <div className="dd-foot small">
+              {t("session.downloading", {
+                pct: s.download.total > 0 ? Math.floor((s.download.done * 100) / s.download.total) : 0,
+              })}
+            </div>
+          )}
+          <div className="dd-row">
+            <button className="primary-btn small" disabled={s.download !== null} onClick={() => void s.downloadRemoteFiles()}>
+              {t("session.download")}
+            </button>
+            <button className="ghost-btn small" disabled={s.download !== null} onClick={() => s.dismissRemoteFiles()}>
+              {t("files.discard")}
+            </button>
+          </div>
+        </>
+      ) : (
+        <div className="dd-foot small muted">{t("files.none")}</div>
+      )}
+      <div className="dd-sep" />
+      <div className="dd-foot muted small">{t("files.hint")}</div>
+    </Popover>
   );
 }
 

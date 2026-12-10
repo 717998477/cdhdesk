@@ -65,6 +65,23 @@ export class LocalFiles {
     this.roots = roots;
   }
 
+  /** 文件选择框里挑的文件（没有目录） */
+  static fromFiles(files: File[]): LocalFiles | null {
+    const roots = new Map<string, Node>();
+    for (const f of files) {
+      if (!validName(f.name) || roots.has(f.name)) continue;
+      roots.set(f.name, {
+        kind: "file",
+        name: f.name,
+        file: f,
+        entry: null,
+        size: f.size,
+        mtime: f.lastModified,
+      });
+    }
+    return roots.size > 0 ? new LocalFiles(roots) : null;
+  }
+
   /**
    * 粘贴、拖放带来的文件（要在事件里同步地调用：事件结束后 DataTransfer 就空了）。目录只有拖放才拿得到。
    * 一个都没有时为 null

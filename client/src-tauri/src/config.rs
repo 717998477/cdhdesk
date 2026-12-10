@@ -1447,6 +1447,46 @@ fn always_virtual_note() -> String {
 }
 
 /// 保存"使用虚拟声卡"（主窗口的设置里切换的）
+/// 保存"把本机的盘共享给控制端"（设置 → 本机里切换的）：共享哪些盘、能不能写
+pub fn save_share_disks(enabled: bool, write: bool, only: &[String]) -> Result<()> {
+    edit(|doc| {
+        put_setting(doc, "share_disks", toml_edit::value(enabled), share_disks_note);
+        put_setting(
+            doc,
+            "share_disk_write",
+            toml_edit::value(write),
+            share_disk_write_note,
+        );
+        let mut arr = toml_edit::Array::new();
+        for d in only {
+            arr.push(d.as_str());
+        }
+        put_setting(doc, "share_disk_only", toml_edit::value(arr), share_disk_only_note);
+        Ok(())
+    })
+}
+
+fn share_disks_note() -> String {
+    tr!(
+        "# 把本机的盘共享给控制端：控制端可以把它们挂成盘符（\"此电脑\" 里多一个盘），像本机磁盘一样浏览、复制、改名。在设置 → 本机里勾选哪些盘时记下\n",
+        "# Share this computer's disks with controllers: they can mount them as drive letters and browse, copy and rename like local disks. Saved when you tick which disks in Settings → This device\n"
+    )
+}
+
+fn share_disk_write_note() -> String {
+    tr!(
+        "# 共享的盘允许控制端写（改成 false 就是只读）\n",
+        "# Let controllers write to the shared disks (false: read-only)\n"
+    )
+}
+
+fn share_disk_only_note() -> String {
+    tr!(
+        "# 只共享这几个盘（\"C:\" 这样写；空的是共享全部）。在设置 → 本机里勾选的\n",
+        "# Share only these disks (written as \"C:\"; empty shares all). Ticked in Settings → This device\n"
+    )
+}
+
 pub fn save_virtual_sound(on: bool) -> Result<()> {
     edit(|doc| {
         put_virtual_sound(doc, on);

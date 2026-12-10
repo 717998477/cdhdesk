@@ -364,6 +364,53 @@ export function LangSwitch() {
 
 // ───────────────────────── 本机 ─────────────────────────
 
+/** 设置 → 本机：把本机的哪些盘共享给控制端（勾选即生效，不用改配置文件） */
+function DiskSharing({ disks }: { disks: NonNullable<HostState["disks"]> }) {
+  const t = useT();
+  // 空的是"全部"：界面上都是勾上的
+  const on = (name: string) => disks.only.length === 0 || disks.only.includes(name);
+  const save = (share: boolean, write: boolean, only: string[]) =>
+    hostAction({ cmd: "setShareDisks", on: share, write, only });
+
+  const toggle = (name: string, checked: boolean) => {
+    const now = disks.local.filter((d) => (checked ? true : on(d)));
+    // 勾上的正好是全部时写空的（以后加盘自动共享）
+    const list = checked ? [...new Set([...now, name])] : now.filter((d) => d !== name);
+    const only = list.length === disks.local.length ? [] : list;
+    save(disks.share, disks.write, only);
+  };
+
+  return (
+    <Group title={t("disks.title")}>
+      <ToggleRow
+        title={t("disks.share")}
+        desc={t("disks.hint")}
+        checked={disks.share}
+        onChange={(share) => save(share, disks.write, disks.only)}
+      />
+      {disks.share && (
+        <>
+          {disks.local.map((name) => (
+            <ToggleRow
+              key={name}
+              title={name}
+              desc={t("disks.drive")}
+              checked={on(name)}
+              onChange={(checked) => toggle(name, checked)}
+            />
+          ))}
+          <ToggleRow
+            title={t("disks.write")}
+            desc={t("disks.writeHint")}
+            checked={disks.write}
+            onChange={(write) => save(true, write, disks.only)}
+          />
+        </>
+      )}
+    </Group>
+  );
+}
+
 function HostPage({ host }: { host: HostState }) {
   const t = useT();
   const awdl = host.pauseAwdl;
@@ -399,6 +446,8 @@ function HostPage({ host }: { host: HostState }) {
           />
         </Group>
       )}
+
+      {host.disks && <DiskSharing disks={host.disks} />}
 
       {(host.lockOnEnd !== null ||
         host.alwaysVirtual !== null ||
