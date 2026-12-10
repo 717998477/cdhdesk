@@ -577,6 +577,7 @@ impl Mounted {
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
+        release(&self.letter);
     }
 }
 
@@ -606,10 +607,39 @@ pub fn mount(
     letter: Option<String>,
     read_only: bool,
 ) -> std::result::Result<Mounted, String> {
-    let letter = match letter {
-        Some(l) if !l.is_empty() => l,
-        _ => find_free_drive().ok_or_else(|| "没有空闲的盘符可以挂".to_string())?,
-    };
+    let want = letter.filter(|l| !l.is_empty());
+    // 最多试几个盘符：要求的那个被占用（以前挂过没卸干净、别的程序占了）就往后找空的
+    for attempt in 0..4 {
+        let letter = if attempt == 0 {
+            match &want {
+                Some(l) => l.clone(),
+                None => find_free_drive().ok_or_else(|| "没有空闲的盘符可以挂".to_string())?,
+            }
+        } else {
+            find_free_drive().ok_or_else(|| "没有空闲的盘符可以挂".to_string())?
+        };
+        match mount_one(disk.clone(), root.clone(), letter, read_only) {
+            Ok(m) => {
+                take(&m.letter);
+                return Ok(m);
+            }
+            // 盘符被别人用着：换一个再挂
+            Err(e) if attempt < 3 && (e.contains("已存在") || e.contains("ALREADY") || e.contains("0xD0000035")) => {
+                continue;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Err("没有空闲的盘符可以挂".to_string())
+}
+
+/// 按一个盘符试挂
+fn mount_one(
+    disk: DiskClient,
+    root: DiskRoot,
+    letter: String,
+    read_only: bool,
+) -> std::result::Result<Mounted, String> {
     let label = root.name.clone();
     let (ready_tx, ready_rx) = mpsc::channel::<std::result::Result<String, String>>();
     let (stop_tx, stop_rx) = mpsc::channel::<()>();

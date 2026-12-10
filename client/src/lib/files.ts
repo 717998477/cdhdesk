@@ -212,6 +212,8 @@ async function fetchFile(
       await sink(chunk);
       offset += chunk.length;
       progress(chunk.length);
+      // 慢一点：全速收大文件会把画面那条通道挤满，远端会话会掉（1 MiB 一块时 6ms）
+      if (chunk.length >= WRITE_CHUNK) await new Promise((r) => setTimeout(r, 6));
     }
   } finally {
     api.remoteClose(sid, file);

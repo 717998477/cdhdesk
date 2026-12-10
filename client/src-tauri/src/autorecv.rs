@@ -18,14 +18,22 @@ const CHUNK: usize = airhand_proto::files::CHUNK as usize;
 /// 收文件：本机没有界面进程时（无头虚拟机、只跑服务的机器）自己把文件取下来存进"下载\Airhand"
 /// 界面开着就交给界面（它有进度、能暂停、能取消）
 pub fn attach(offer: &RemoteOffer) {
+    log(&format!("attach: {} 项", offer.items().len()));
     if ui_attached() {
+        log("有界面在跑，交给界面收");
         return;
     }
     let offer = offer.clone();
     tauri::async_runtime::spawn(async move {
         match save(&offer).await {
-            Ok(paths) => info!(count = paths, "received files without a UI (saved to Downloads)"),
-            Err(e) => warn!("can't save the files the other side sent: {e:#}"),
+            Ok(paths) => {
+                log(&format!("收完了：{paths} 个"));
+                info!(count = paths, "received files without a UI (saved to Downloads)")
+            }
+            Err(e) => {
+                log(&format!("收文件失败：{e:#}"));
+                warn!("can't save the files the other side sent: {e:#}")
+            }
         }
     });
 }
@@ -136,11 +144,35 @@ async fn save_file(offer: &RemoteOffer, entry: &FileEntry, rel: &str) -> anyhow:
                 return Err(file_error(e));
             }
         }
-        // 让对方喘口气：别把一条通道全占了
-        tokio::time::sleep(Duration::from_millis(1)).await;
+        // 让对方喘口气：别把一条通道全占了（太快的话画面和大文件抢带宽，会话会掉）
+        tokio::time::sleep(Duration::from_millis(8)).await;
     }
     crate::recv::end(id).map_err(io)?;
     Ok(1)
+}
+
+/// 往 %ProgramData%\Airhand\recv.log 记一行（出了问题能看出断在哪一步）
+pub fn log(msg: &str) {
+    use std::io::Write;
+    let dir = std::env::var_os("ProgramData")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\ProgramData"))
+        .join("Airhand");
+    let _ = std::fs::create_dir_all(&dir);
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("recv.log"))
+    {
+        let _ = writeln!(f, "[{}] {msg}", chrono_like());
+    }
+}
+
+fn chrono_like() -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    format!("{}s", now.as_secs())
 }
 
 fn io(e: std::io::Error) -> anyhow::Error {
