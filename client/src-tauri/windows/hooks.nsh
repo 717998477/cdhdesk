@@ -419,6 +419,38 @@ Function AirhandWinFspMissing
 FunctionEnd
 !endif
 
+!ifdef AIRHAND_WINFSP_VERSION
+; 装 WinFsp（见文件开头）：装过、没有管理员权限就算了
+Function AirhandInstallWinFsp
+  Call AirhandWinFspMissing
+  ${If} $0 != 1
+    Return
+  ${EndIf}
+  ${If} $AirhandAdmin != 1
+    Return
+  ${EndIf}
+  DetailPrint "Installing WinFsp ${AIRHAND_WINFSP_VERSION} (needed for mounting the other side's disks)"
+  InitPluginsDir
+  File "/oname=$PLUGINSDIR\winfsp.msi" "${AIRHAND_WINFSP_MSI}"
+  ClearErrors
+  ExecWait '"$SYSDIR\msiexec.exe" /i "$PLUGINSDIR\winfsp.msi" /qn /norestart' $0
+  ${If} ${Errors}
+    StrCpy $0 "can't run msiexec"
+  ${EndIf}
+  Delete "$PLUGINSDIR\winfsp.msi"
+  ${If} $0 == "0"
+    DetailPrint "WinFsp is installed"
+    Return
+  ${EndIf}
+  ${If} $0 == "3010"
+    DetailPrint "WinFsp is installed (restart to finish)"
+    Return
+  ${EndIf}
+  DetailPrint "WinFsp couldn't be installed ($0)"
+  MessageBox MB_ICONEXCLAMATION "$(AirhandWinFspFailed)" /SD IDOK
+FunctionEnd
+!endif
+
 ; 静默安装在复制文件之前失败：模板已经用 SetOutPath 建好了安装目录，空着的话删掉，然后退出
 Function AirhandQuitBeforeInstall
   SetOutPath $TEMP
@@ -526,29 +558,9 @@ FunctionEnd
       ${EndIf}
     ${EndIf}
   !endif
-  ; WinFsp（远程磁盘要的）：装过就不动，没装过、有管理员权限才安静地装（MSI 要提升权限）
+  ; WinFsp（远程磁盘要的，见文件开头）：装过就不动，没装过、有管理员权限才安静地装（MSI 要提升权限）
   !ifdef AIRHAND_WINFSP_VERSION
-    Call AirhandWinFspMissing
-    ${If} $0 == 1
-      ${AndIf} $AirhandAdmin == 1
-        DetailPrint "Installing WinFsp ${AIRHAND_WINFSP_VERSION} (needed for mounting the other side's disks)…"
-        InitPluginsDir
-        File "/oname=$PLUGINSDIR\winfsp.msi" "${AIRHAND_WINFSP_MSI}"
-        ClearErrors
-        ExecWait '"$SYSDIR\msiexec.exe" /i "$PLUGINSDIR\winfsp.msi" /qn /norestart' $0
-        ${If} ${Errors}
-          StrCpy $0 "can't run msiexec"
-        ${EndIf}
-        Delete "$PLUGINSDIR\winfsp.msi"
-        ${If} $0 == 0
-        ${OrIf} $0 == 3010
-          DetailPrint "WinFsp is installed"
-        ${Else}
-          DetailPrint "WinFsp couldn't be installed ($0)"
-          MessageBox MB_ICONEXCLAMATION "$(AirhandWinFspFailed)" /SD IDOK
-        ${EndIf}
-      ${EndIf}
-    ${EndIf}
+    Call AirhandInstallWinFsp
   !endif
   ${If} $MultiUser.InstallMode == "CurrentUser"
     DetailPrint "Setting up Airhand for this user…"

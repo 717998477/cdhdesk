@@ -121,7 +121,15 @@ jobs:
 
       - name: Build
         working-directory: android
-        run: ./gradlew assembleRelease -Pkotlin.compiler.execution.strategy=in-process
+        # Kotlin 的 Gradle 插件偶尔在某些镜像上抓不到（几个仓库同时 404 / 限流）：重试三次
+        run: |
+          n=0
+          until ./gradlew assembleRelease -Pkotlin.compiler.execution.strategy=in-process; do
+            n=$((n+1))
+            if [ $n -ge 3 ]; then exit 1; fi
+            echo "gradle failed, retry $n"
+            sleep 45
+          done
 
       - name: Collect
         run: |
