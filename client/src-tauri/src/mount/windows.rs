@@ -624,17 +624,7 @@ pub fn mount(
     };
     let thread = std::thread::Builder::new()
         .name(format!("winfsp {mount_letter}"))
-        .spawn(move || {
-            let result = run(fs, &mount_letter, stop_rx);
-            match result {
-                Ok(()) => {
-                    let _ = ready_tx.send(Ok(mount_letter.clone()));
-                }
-                Err(e) => {
-                    let _ = ready_tx.send(Err(e));
-                }
-            }
-        })
+        .spawn(move || run(fs, &mount_letter, stop_rx, ready_tx))
         .map_err(|e| format!("起不了挂载线程：{e}"))?;
     match ready_rx.recv_timeout(Duration::from_secs(15)) {
         Ok(Ok(_)) => Ok(Mounted {
@@ -680,15 +670,30 @@ fn preload() {
     }
 }
 
-/// 挂载线程：初始化、挂、开始收请求，一直跑到让停
-fn run(fs: RemoteFs, letter: &str, stop: mpsc::Receiver<()>) -> std::result::Result<(), String> {
+/// 挂载线程：初始化、挂、开始收请求（挂上就告诉调用方，之后一直跑到让停）
+fn run(
+    fs: RemoteFs,
+    letter: &str,
+    stop: mpsc::Receiver<()>,
+    ready: mpsc::Sender<std::result::Result<String, String>>,
+) {
+    let fail = |ready: &mpsc::Sender<std::result::Result<String, String>>, e: String| {
+        let _ = ready.send(Err(e));
+    };
     // WinFsp 的 DLL：先找程序目录里的，再找系统装的那份
     preload();
-    let _init = winfsp::winfsp_init().map_err(|e| {
-        format!(
-            "这台电脑没装 WinFsp（远程磁盘要用它）：重新运行 Airhand 的安装程序，或者到 winfsp.dev 下载安装。{e}"
-        )
-    })?;
+    let hold = match winfsp::winfsp_init() {
+        Ok(h) => h,
+        Err(e) => {
+            return fail(
+                &ready,
+                format!(
+                    "这台电脑没装 WinFsp（远程磁盘要用它）：重新运行 Airhand 的安装程序，或者到 winfsp.dev 下载安装。{e}"
+                ),
+            );
+        }
+    };
+    let _init = hold;
     let mut params = VolumeParams::new();
     params
         .filesystem_name("CDHDesk")
@@ -708,16 +713,24 @@ fn run(fs: RemoteFs, letter: &str, stop: mpsc::Receiver<()>) -> std::result::Res
     if fs.read_only {
         params.read_only_volume(true);
     }
-    let mut host = FileSystemHost::<RemoteFs, CoarseGuard>::new(params, fs)
-        .map_err(|e| format!("WinFsp 建不了文件系统：{e}"))?;
-    host.mount(OsStr::new(letter))
-        .map_err(|e| format!("挂不到 {}：{e}", letter))?;
-    host.start()
-        .map_err(|e| format!("WinFsp 开始收请求失败：{e}"))?;
+    let mut host = match FileSystemHost::<RemoteFs, CoarseGuard>::new(params, fs) {
+        Ok(h) => h,
+        Err(e) => {
+            return fail(&ready, format!("WinFsp 建不了文件系统：{e}"));
+        }
+    };
+    if let Err(e) = host.mount(OsStr::new(letter)) {
+        return fail(&ready, format!("挂不到 {}：{e}", letter));
+    }
+    if let Err(e) = host.start() {
+        let _ = host.unmount();
+        return fail(&ready, format!("WinFsp 开始收请求失败：{e}"));
+    }
+    // 真的挂上了（start 只是把分发线程拉起来，不等它返回）
+    let _ = ready.send(Ok(letter.to_string()));
     let _ = stop.recv();
     host.unmount();
     host.stop();
-    Ok(())
 }
 
 /// 反向共享：对方共享过来的盘逐个挂成本机的盘符；对方断开就把它们卸掉

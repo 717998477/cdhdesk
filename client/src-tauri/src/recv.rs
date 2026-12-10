@@ -51,7 +51,12 @@ fn dirs_download() -> Option<PathBuf> {
             return Some(p);
         }
         // 服务里的被控端是 SYSTEM：它自己的 HKCU 里没有"下载"，按这个会话登录的用户找
-        session_user_download()
+        if let Some(p) = session_user_download() {
+            return Some(p);
+        }
+        // 都找不到（没有用户登录、查不到）：放公共的"下载"，至少大家都能看到
+        let public = PathBuf::from(r"C:\Users\Public\Downloads");
+        public.is_dir().then_some(public)
     }
     #[cfg(not(windows))]
     {
