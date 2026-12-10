@@ -577,7 +577,7 @@ impl Mounted {
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
-        release(&self.letter);
+        forget(&self.letter);
     }
 }
 
@@ -588,9 +588,35 @@ impl Drop for Mounted {
 }
 
 /// 找一个空着的盘符（从 Z 往下找）
-fn find_free_drive() -> Option<String> {
+/// 本进程已经挂着的盘符：WinFsp 挂上的盘用 `exists()` 认不出来（根上的 stat 走的是我们的回调），
+/// 只看 `exists()` 会挑到刚挂上的那个，第二次挂就报"对象名已存在"
+static USED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+fn used(letter: &str) -> bool {
+    USED.lock().map(|v| v.iter().any(|l| l == letter)).unwrap_or(false)
+}
+
+fn remember(letter: &str) {
+    if let Ok(mut v) = USED.lock() {
+        if !v.iter().any(|l| l == letter) {
+            v.push(letter.to_string());
+        }
+    }
+}
+
+fn forget(letter: &str) {
+    if let Ok(mut v) = USED.lock() {
+        v.retain(|l| l != letter);
+    }
+}
+
+/// 找一个空着的盘符（从 Z 往下找），跳过这个进程已经挂着的和试过的
+fn find_free_drive(except: &[String]) -> Option<String> {
     for c in (b'D'..=b'Z').rev() {
         let letter = format!("{}:", c as char);
+        if used(&letter) || except.iter().any(|l| l == &letter) {
+            continue;
+        }
         let root = format!("{letter}\\");
         if std::path::Path::new(&root).exists() {
             continue;
@@ -608,19 +634,21 @@ pub fn mount(
     read_only: bool,
 ) -> std::result::Result<Mounted, String> {
     let want = letter.filter(|l| !l.is_empty());
+    let mut tried: Vec<String> = Vec::new();
     // 最多试几个盘符：要求的那个被占用（以前挂过没卸干净、别的程序占了）就往后找空的
     for attempt in 0..4 {
         let letter = if attempt == 0 {
             match &want {
                 Some(l) => l.clone(),
-                None => find_free_drive().ok_or_else(|| "没有空闲的盘符可以挂".to_string())?,
+                None => find_free_drive(&tried).ok_or_else(|| "没有空闲的盘符可以挂".to_string())?,
             }
         } else {
-            find_free_drive().ok_or_else(|| "没有空闲的盘符可以挂".to_string())?
+            find_free_drive(&tried).ok_or_else(|| "没有空闲的盘符可以挂".to_string())?
         };
+        tried.push(letter.clone());
         match mount_one(disk.clone(), root.clone(), letter, read_only) {
             Ok(m) => {
-                take(&m.letter);
+                remember(&m.letter);
                 return Ok(m);
             }
             // 盘符被别人用着：换一个再挂
