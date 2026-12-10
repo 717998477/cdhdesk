@@ -54,6 +54,11 @@ ureq = { version = "3", default-features = false, features = ["rustls", "platfor
 semver = "1"
 sha2 = "0.10"
 
+[target.'cfg(windows)'.build-dependencies]
+# build.rs 里要让链接器给 winfsp-x64.dll 加 /DELAYLOAD。这个函数在 winfsp 的 build 模块里，
+# 而 build script 只能用 build-dependencies 里的 crate（普通 dependencies 它看不见）
+winfsp = "0.13"
+
 [target.'cfg(windows)'.dependencies]
 # 远程磁盘：把对方的盘挂成本机的盘符（WinFsp，见 src/mount/windows.rs）
 winfsp = "0.13"
