@@ -1,7 +1,13 @@
 package app.airhand.android.ui.session
 
 import android.view.HapticFeedbackConstants
+import android.content.Intent
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import app.airhand.android.core.ClipFiles
+import org.json.JSONArray
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -41,6 +47,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
@@ -159,7 +166,7 @@ private fun initialMode(setting: TouchMode, os: OsKind) = when (setting) {
     TouchMode.AUTO -> if (os == OsKind.ANDROID || os == OsKind.IOS) UiMode.TOUCH else UiMode.TRACKPAD
 }
 
-private enum class Page { MAIN, VIDEO, AUDIO, MOUSE_TOUCH, KEYBOARD, ON_SCREEN_KEYS, HELP }
+private enum class Page { MAIN, VIDEO, AUDIO, MOUSE_TOUCH, KEYBOARD, ON_SCREEN_KEYS, HELP, FILES }
 
 /**
  * 手机上的远程画面。
@@ -496,6 +503,9 @@ fun PhoneSession(
                             ) { v -> app.updateSettings { it.copy(navKeys = v) } }
                         }
                     }
+                    Page.FILES -> SubPage(stringResource(R.string.cat_files), { page = Page.MAIN }) {
+                        FilesPage(session, onClose = { menu = false })
+                    }
                     Page.HELP -> SubPage(stringResource(R.string.menu_help), { page = Page.MAIN }) {
                         GestureHelp(gm)
                     }
@@ -771,6 +781,7 @@ private fun MainMenu(
         Action(Icons.AutoMirrored.Outlined.VolumeUp, stringResource(R.string.cat_audio), cell, active = avSyncOn && audioOn) { onPage(Page.AUDIO) }
         Action(Icons.Outlined.Mouse, stringResource(R.string.cat_mouse_touch), cell, active = mouseLock) { onPage(Page.MOUSE_TOUCH) }
         Action(Icons.Outlined.KeyboardCommandKey, stringResource(R.string.cat_keyboard), cell) { onPage(Page.KEYBOARD) }
+        Action(Icons.Outlined.FolderOpen, stringResource(R.string.cat_files), cell, active = session.lastFilesKey != null) { onPage(Page.FILES) }
         Action(Icons.Outlined.SportsEsports, stringResource(R.string.cat_on_screen_keys), cell, active = gameOn) { onPage(Page.ON_SCREEN_KEYS) }
         Action(Icons.AutoMirrored.Outlined.HelpOutline, stringResource(R.string.menu_help), cell) { onPage(Page.HELP) }
     }
@@ -843,6 +854,45 @@ private fun SubPage(title: String, onBack: () -> Unit, content: @Composable () -
     }
     Spacer(Modifier.height(4.dp))
     content()
+}
+
+/** 分类：文件互传（手机发给电脑 / 从电脑下载到手机），照 UU 远程那个页面 */
+@Composable
+private fun FilesPage(session: RemoteSession, onClose: () -> Unit) {
+    val ctx = LocalContext.current
+    val key = session.lastFilesKey
+    // 发送：系统的文件选择器，选中的文件进对方的剪贴板（对方粘贴时才传）
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (!uris.isNullOrEmpty()) {
+            val send: (JSONArray) -> Boolean = { files -> session.offerFiles(files) }
+            if (!ClipFiles.offer(ctx, uris, send)) {
+                Toast.makeText(ctx, R.string.files_send_failed, Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(ctx, R.string.files_sent, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+    MenuRow(stringResource(R.string.files_send), stringResource(R.string.files_send_desc)) {
+        runCatching { pick.launch(arrayOf("*/*")) }
+        onClose()
+    }
+    // 下载：对方刚发来的那批，存进手机的"下载/Airhand"
+    MenuRow(
+        stringResource(R.string.files_download),
+        if (key != null) stringResource(R.string.files_download_desc) else stringResource(R.string.files_none),
+    ) {
+        if (key != null) {
+            ClipFiles.save(ctx, key)
+            Toast.makeText(ctx, R.string.files_saved, Toast.LENGTH_SHORT).show()
+        }
+        onClose()
+    }
+    Text(
+        stringResource(R.string.files_note),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
+    )
 }
 
 /** 控制 Mac 时互换外接键盘的 Ctrl 和 ⌘：只换键盘上的键，下面的快捷键和键盘上方的特殊键不变。按设备记住 */

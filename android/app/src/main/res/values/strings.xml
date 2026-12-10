@@ -633,4 +633,14 @@
     <string name="tv_scale_fit">Fit</string>
     <string name="tv_scale_fill">Fill (crop edges)</string>
     <string name="tv_scale_stretch">Stretch</string>
+    <string name="cat_files">Files</string>
+    <string name="files_send">Send files</string>
+    <string name="files_send_desc">Pick files on the phone and send them to the other side</string>
+    <string name="files_download">Download from PC</string>
+    <string name="files_download_desc">Save what the PC just sent into Downloads/Airhand</string>
+    <string name="files_none">The PC hasn\'t sent anything yet</string>
+    <string name="files_saved">Saved to Downloads/Airhand</string>
+    <string name="files_sent">Sent</string>
+    <string name="files_send_failed">Couldn\'t send (not connected?)</string>
+    <string name="files_note">Files copied or sent on the PC show up here; files picked on the phone go to the PC\'s clipboard.</string>
 </resources>

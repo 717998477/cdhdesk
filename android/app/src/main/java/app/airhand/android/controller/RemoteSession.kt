@@ -564,7 +564,11 @@ class RemoteSession(
                 scope.launch(Dispatchers.IO) {
                     val cmd = JSONObject().put("cmd", "remoteFiles").put("sid", s).put("clip", e.optInt("clip"))
                     val r = runCatching { JSONObject(Native.ctlCall(h, cmd.toString())) }.getOrNull() ?: return@launch
-                    if (r.has("ok")) ClipFiles.apply(app, r.getLong("ok"), items)
+                    if (r.has("ok")) {
+                        val key = r.getLong("ok")
+                        lastFilesKey = key
+                        ClipFiles.apply(app, key, items)
+                    }
                 }
             }
             "fileError" -> Log.w(TAG, "a clipboard file couldn't be transferred: ${e.optString("name")} (${e.optString("error")})")
@@ -588,6 +592,11 @@ class RemoteSession(
         gamepadState.value = null
         gamepadDetail.value = null
     }
+
+    /** 对方最近发来的那批文件（[ClipFiles.offer] 的 key）：菜单里"从电脑下载文件"用它 */
+    @Volatile
+    var lastFilesKey: Long? = null
+        private set
 
     /** 这里的手柄的输入（[Gamepads] 拼好的）：只看画面的会话也发；`now=false` 的和后面的合并 */
     fun gamepad(events: List<Any>, now: Boolean) {

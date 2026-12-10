@@ -496,8 +496,8 @@ export class ConsoleLink {
     return this.call<DiskMount>("diskMount", { sid, root, letter: letter ?? null, readOnly });
   }
 
-  async diskUnmount(sid: number): Promise<void> {
-    await this.call<void>("diskUnmount", { sid });
+  async diskUnmount(sid: number, root?: string): Promise<void> {
+    await this.call<void>("diskUnmount", { sid, root: root ?? "" });
   }
 
   diskMounts(sid: number): Promise<DiskMount[]> {

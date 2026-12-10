@@ -665,7 +665,7 @@ export interface DiskApi {
   roots(sid: number): Promise<DiskRoot[]>;
   /** 挂上一个（`letter` 不给就自己挑一个空着的盘符） */
   mount(sid: number, root: string, letter?: string | null, readOnly?: boolean): Promise<DiskMount>;
-  unmount(sid: number): Promise<void>;
+  unmount(sid: number, root?: string): Promise<void>;
   mounts(sid: number): Promise<DiskMount[]>;
 }
 

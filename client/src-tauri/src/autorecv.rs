@@ -15,10 +15,12 @@ use tracing::{info, warn};
 /// 一次读多少（和界面的块一样大，见 `airhand_proto::files::CHUNK`）
 const CHUNK: usize = airhand_proto::files::CHUNK as usize;
 
-/// 收文件：不管本机有没有界面，被控端自己把文件取下来存进"下载\Airhand"。
-///
-/// （界面开着也由这里落地，界面上只显示对方发来的东西，不再自动下载：两边都收会出现两份。）
+/// 收文件：本机没有界面进程时（无头虚拟机、只跑服务的机器）自己把文件取下来存进"下载\Airhand"
+/// 界面开着就交给界面（它有进度、能暂停、能取消）
 pub fn attach(offer: &RemoteOffer) {
+    if ui_attached() {
+        return;
+    }
     let offer = offer.clone();
     tauri::async_runtime::spawn(async move {
         match save(&offer).await {
@@ -28,8 +30,7 @@ pub fn attach(offer: &RemoteOffer) {
     });
 }
 
-/// 本机还有别的 Airhand 界面进程吗（现在不用它决定收不收，留着排查用）
-#[allow(dead_code)]
+/// 本机还有别的 Airhand 界面进程吗（有的话界面自己收文件）
 fn ui_attached() -> bool {
     #[cfg(windows)]
     {

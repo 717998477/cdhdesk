@@ -9,8 +9,8 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { closeTab, fmtCode, toggleFullscreen } from "../lib/actions";
-import { api, MOUSE_MODES, type DiskMount, type DiskRoot, type MouseMode, type Platform } from "../lib/api";
+import { closeTab, fmtCode, hostAction, toggleFullscreen } from "../lib/actions";
+import { api, MOUSE_MODES, type DiskMount, type DiskRoot, type HostState, type MouseMode, type Platform } from "../lib/api";
 import { type MsgKey, t, useT } from "../lib/i18n";
 import { LocalFiles } from "../lib/files";
 import { gamepads } from "../lib/gamepad";
@@ -1010,6 +1010,8 @@ function DiskMenu({ sid, onClose }: { sid: number; onClose: () => void }) {
   const [mounted, setMounted] = useState<DiskMount[]>([]);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  // 反向：本机的盘挂到对方电脑上（和设置 → 本机的开关是同一份设置）
+  const [local, setLocal] = useState<HostState["disks"]>(null);
   const refresh = useCallback(() => {
     disk.mounts(sid).then(setMounted, () => setMounted([]));
   }, [disk, sid]);
@@ -1020,10 +1022,27 @@ function DiskMenu({ sid, onClose }: { sid: number; onClose: () => void }) {
       (e) => live && setErr(errorText(e)),
     );
     refresh();
+    const off = api.host?.onChanged((st) => live && setLocal(st.disks ?? null));
+    api.host?.state().then((st) => live && setLocal(st.disks ?? null), () => {});
     return () => {
       live = false;
+      off?.();
     };
   }, [disk, sid, refresh]);
+  /** 反向共享：本机的哪个盘挂在对方电脑上 */
+  const revOn = (name: string) =>
+    !!local && local.toRemote && (local.toRemoteOnly.length === 0 || local.toRemoteOnly.includes(name));
+  const revToggle = (name: string, checked: boolean) => {
+    if (!local) return;
+    const now = local.local.filter((d) => revOn(d));
+    const list = checked ? [...new Set([...now, name])] : now.filter((d) => d !== name);
+    const only = list.length === local.local.length ? [] : list;
+    rev({ on: true, write: local.toRemoteWrite, only });
+  };
+  const rev = (a: { on: boolean; write: boolean; only: string[] }) => {
+    hostAction({ cmd: "setShareToRemote", ...a });
+    setLocal((v) => (v ? { ...v, toRemote: a.on, toRemoteWrite: a.write, toRemoteOnly: a.only } : v));
+  };
   const running = (id: string) => mounted.find((m) => m.root === id);
   return (
     <Popover className="dropdown disk-menu" onClose={onClose}>
@@ -1046,8 +1065,9 @@ function DiskMenu({ sid, onClose }: { sid: number; onClose: () => void }) {
                   disabled={busy}
                   onClick={() => {
                     setBusy(true);
+                    setErr(null);
                     disk
-                      .unmount(sid)
+                      .unmount(sid, r.name)
                       .then(refresh, (e) => setErr(errorText(e)))
                       .finally(() => setBusy(false));
                   }}
@@ -1088,6 +1108,31 @@ function DiskMenu({ sid, onClose }: { sid: number; onClose: () => void }) {
               {t("disk.mountedAt", { letter: m.letter, root: m.root })}
             </div>
           ))}
+        </>
+      )}
+      {local && local.local.length > 0 && (
+        <>
+          <div className="dd-sep" />
+          <div className="dd-title pop-title small">{t("disks.reverseTitle")}</div>
+          <div className="dd-row">
+            <span className="dd-name">{t("disks.reverseShare")}</span>
+            <button
+              className={local.toRemote ? "ghost-btn small" : "primary-btn small"}
+              onClick={() => rev({ on: !local.toRemote, write: local.toRemoteWrite, only: local.toRemoteOnly })}
+            >
+              {local.toRemote ? t("common.off") : t("common.on")}
+            </button>
+          </div>
+          {local.local.map((name) => (
+            <div key={name} className="dd-row">
+              <span className="dd-name">{name}</span>
+              <span className="muted small">{t("disks.reverseDrive")}</span>
+              <button className="ghost-btn small" disabled={!local.toRemote} onClick={() => revToggle(name, !revOn(name))}>
+                {revOn(name) ? t("disk.mountedShort") : t("disk.mount")}
+              </button>
+            </div>
+          ))}
+          <div className="dd-foot muted small">{t("disks.reverseHint")}</div>
         </>
       )}
       <div className="dd-sep" />

@@ -38,7 +38,8 @@ pub fn mounter() -> Option<Arc<dyn DiskMounter>> {
 
 #[derive(Default)]
 pub struct Mounter {
-    mounts: Mutex<HashMap<u32, Mounted>>,
+    /// 一个会话可以同时挂好几个盘：键是（会话，共享根的标签）
+    mounts: Mutex<HashMap<(u32, String), Mounted>>,
 }
 
 impl DiskMounter for Mounter {
@@ -52,8 +53,10 @@ impl DiskMounter for Mounter {
     ) -> Result<MountInfo, String> {
         #[cfg(windows)]
         {
+            let key = (sid, root.name.clone());
             let mut mounts = self.mounts.lock().unwrap();
-            if let Some(mut old) = mounts.remove(&sid) {
+            // 同一个根再挂一次就换掉旧的，别的盘不动
+            if let Some(mut old) = mounts.remove(&key) {
                 old.unmount();
             }
             let mounted = windows::mount(disk, root.clone(), letter, read_only)?;
@@ -63,7 +66,7 @@ impl DiskMounter for Mounter {
                 root: root.name.clone(),
                 read_only: mounted.read_only,
             };
-            mounts.insert(sid, mounted);
+            mounts.insert(key, mounted);
             Ok(info)
         }
         #[cfg(not(windows))]
@@ -75,8 +78,21 @@ impl DiskMounter for Mounter {
 
     fn unmount(&self, sid: u32) -> Result<(), String> {
         let mut mounts = self.mounts.lock().unwrap();
-        if let Some(mut m) = mounts.remove(&sid) {
-            m.unmount();
+        let keys: Vec<_> = mounts.keys().filter(|(s, _)| *s == sid).cloned().collect();
+        for key in keys {
+            if let Some(mut m) = mounts.remove(&key) {
+                m.unmount();
+            }
+        }
+        Ok(())
+    }
+
+    fn unmount_root(&self, sid: u32, root: &str) -> Result<(), String> {
+        let mut mounts = self.mounts.lock().unwrap();
+        for key in [(sid, root.to_string())] {
+            if let Some(mut m) = mounts.remove(&key) {
+                m.unmount();
+            }
         }
         Ok(())
     }
@@ -84,14 +100,14 @@ impl DiskMounter for Mounter {
     fn mounts(&self, sid: u32) -> Vec<MountInfo> {
         let mounts = self.mounts.lock().unwrap();
         mounts
-            .get(&sid)
-            .map(|m| MountInfo {
+            .iter()
+            .filter(|((s, _), _)| *s == sid)
+            .map(|(_, m)| MountInfo {
                 sid,
                 letter: m.letter.clone(),
                 root: m.root.clone(),
                 read_only: m.read_only,
             })
-            .into_iter()
             .collect()
     }
 

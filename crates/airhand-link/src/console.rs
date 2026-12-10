@@ -140,6 +140,11 @@ pub trait DiskMounter: Send + Sync {
         read_only: bool,
     ) -> Result<MountInfo, String>;
     fn unmount(&self, sid: u32) -> Result<(), String>;
+    /// 只卸掉某个共享根（`root` 是共享根的标签，比如 `"C:"`）；不实现就是全部卸掉
+    fn unmount_root(&self, sid: u32, root: &str) -> Result<(), String> {
+        let _ = root;
+        self.unmount(sid)
+    }
     fn mounts(&self, sid: u32) -> Vec<MountInfo>;
     /// 会话结束了：它的盘全部卸掉
     fn closed(&self, sid: u32);
@@ -283,9 +288,11 @@ pub enum Call {
         #[serde(default)]
         read_only: bool,
     },
-    /// 卸掉这个会话挂着的盘
+    /// 卸掉这个会话挂着的盘（`root` 空着是全部，给了就只卸那一个）
     DiskUnmount {
         sid: u32,
+        #[serde(default)]
+        root: String,
     },
     /// 这个会话挂着的盘
     DiskMounts {
@@ -893,9 +900,9 @@ impl Console {
                 });
                 return;
             }
-            Call::DiskUnmount { sid } => match &self.mount {
+            Call::DiskUnmount { sid, root } => match &self.mount {
                 Some(mounter) => mounter
-                    .unmount(sid)
+                    .unmount_root(sid, &root)
                     .map(|()| Value::Null)
                     .map_err(|e| Problem::failed(anyhow!(e))),
                 None => Ok(Value::Null),

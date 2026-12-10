@@ -730,8 +730,8 @@ export class RemoteSession implements GamepadTarget {
         return;
       case "clipboardFiles":
         this.remoteFiles = { clip: ev.clip, items: ev.items };
-        // 自动落地由被控端自己做了（服务里的被控端在跑，见 Rust 的 autorecv）：这边只显示，
-        // 不再自动下载，免得收成两份。要手动收可以点面板上的"接收"
+        // 桌面版：不用点下载，直接收进本机的"下载"文件夹（能暂停、能取消，见 files.ts）
+        if (api.recv) void this.receiveFiles();
         break;
       case "fileError":
         this.notice = { kind: "fileError", name: ev.name, error: ev.error };

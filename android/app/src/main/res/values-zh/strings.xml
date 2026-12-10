@@ -626,4 +626,14 @@
     <string name="tv_scale_fit">完整显示</string>
     <string name="tv_scale_fill">铺满（裁掉边缘）</string>
     <string name="tv_scale_stretch">拉伸全屏</string>
+    <string name="cat_files">文件互传</string>
+    <string name="files_send">发送文件</string>
+    <string name="files_send_desc">选手机上的文件发给对方，对方粘贴时开始传</string>
+    <string name="files_download">从电脑下载文件</string>
+    <string name="files_download_desc">把电脑刚发来的文件保存到手机的“下载/Airhand”</string>
+    <string name="files_none">电脑还没发来文件</string>
+    <string name="files_saved">已保存到“下载/Airhand”</string>
+    <string name="files_sent">已发给对方</string>
+    <string name="files_send_failed">没能发出去（对方没连着？）</string>
+    <string name="files_note">电脑上的文件复制/发送后，这里就能下载；手机上选的文件会放进电脑的剪贴板，在电脑上粘贴即开始传。</string>
 </resources>
