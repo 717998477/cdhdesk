@@ -439,6 +439,17 @@ impl HostStreams {
         let (echoes_tx, echoes) = mpsc::channel(ECHO_QUEUE);
         let started = Arc::new(Notify::new());
         let disk = Some(crate::disk::Disk::start(out.clone()));
+        // 反向共享：控制端把它的盘共享过来，本机（被控端）把它挂成盘符
+        let (rdisk, mut rdisk_rx) =
+            crate::controller::disk::DiskClient::new(16, tokio::runtime::Handle::current());
+        let rdisk_out = out.clone();
+        let _rdisk_pump = OwnedTask(tokio::spawn(async move {
+            while let Some(m) = rdisk_rx.recv().await {
+                // 通道由消息自己挑（读写的字节走大块通道，见 queue 的 Place::of）
+                let _ = rdisk_out.send(&HostMsg::Disk(Some(m)));
+            }
+        }));
+        crate::host::call_remote_disk(session_id, rdisk.clone());
         let (files, files_task) = Files::start(
             session_id,
             paths.clone(),
@@ -468,6 +479,7 @@ impl HostStreams {
             bulk,
             files: Some(files.clone()),
             disk: disk.clone(),
+            rdisk: rdisk.clone(),
             datagrams: (inbox.datagrams, secured.datagrams.opener),
             mic: (inbox.audio, secured.audio.opener),
             express,
@@ -563,6 +575,8 @@ struct Readers {
     files: Option<Files>,
     /// 共享磁盘处理端。
     disk: Option<crate::disk::Disk>,
+    /// 反向：本机要读控制端共享过来的盘（挂成本机的盘符）
+    rdisk: crate::controller::disk::DiskClient,
     /// 控制数据报（Ping、确认、回声）：从哪条路来、整个数据报，和它们的解密端
     datagrams: (mpsc::Receiver<(Via, Bytes)>, Opener),
     /// 控制端麦克风的声音数据报（整个数据报，还是密文）和它们的解密端
@@ -588,6 +602,7 @@ async fn read_all(r: Readers) -> Result<()> {
         mut bulk,
         files,
         disk,
+        rdisk,
         datagrams: (mut datagrams, mut opener),
         mic: (mut mic_rx, mut mic_opener),
         express,
@@ -651,8 +666,15 @@ async fn read_all(r: Readers) -> Result<()> {
                 .and_then(|(files, f)| files.handle(f))
                 .map(Request::ClipboardFiles),
             ControllerMsg::Disk(d) => {
-                if let (Some(disk), Some(d)) = (&disk, d) {
-                    disk.handle(d);
+                // 请求：控制端要读本机的盘；回答：本机要读控制端共享过来的盘
+                if let Some(d) = d {
+                    if d.is_request() {
+                        if let Some(disk) = &disk {
+                            disk.handle(d);
+                        }
+                    } else {
+                        rdisk.handle(d);
+                    }
                 }
                 None
             }

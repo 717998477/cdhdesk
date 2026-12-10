@@ -411,6 +411,52 @@ function DiskSharing({ disks }: { disks: NonNullable<HostState["disks"]> }) {
   );
 }
 
+/** 反向共享：把我的盘挂到对方的电脑上（远程改的文件直接落到本机盘） */
+function DiskReverse({ disks }: { disks: NonNullable<HostState["disks"]> }) {
+  const t = useT();
+  const on = (name: string) =>
+    disks.toRemoteOnly.length === 0 || disks.toRemoteOnly.includes(name);
+  const save = (share: boolean, write: boolean, only: string[]) =>
+    hostAction({ cmd: "setShareToRemote", on: share, write, only });
+
+  const toggle = (name: string, checked: boolean) => {
+    const now = disks.local.filter((d) => (checked ? true : on(d)));
+    const list = checked ? [...new Set([...now, name])] : now.filter((d) => d !== name);
+    const only = list.length === disks.local.length ? [] : list;
+    save(disks.toRemote, disks.toRemoteWrite, only);
+  };
+
+  return (
+    <Group title={t("disks.reverseTitle")}>
+      <ToggleRow
+        title={t("disks.reverseShare")}
+        desc={t("disks.reverseHint")}
+        checked={disks.toRemote}
+        onChange={(share) => save(share, disks.toRemoteWrite, disks.toRemoteOnly)}
+      />
+      {disks.toRemote && (
+        <>
+          {disks.local.map((name) => (
+            <ToggleRow
+              key={name}
+              title={name}
+              desc={t("disks.reverseDrive")}
+              checked={on(name)}
+              onChange={(checked) => toggle(name, checked)}
+            />
+          ))}
+          <ToggleRow
+            title={t("disks.reverseWrite")}
+            desc={t("disks.reverseWriteHint")}
+            checked={disks.toRemoteWrite}
+            onChange={(write) => save(true, write, disks.toRemoteOnly)}
+          />
+        </>
+      )}
+    </Group>
+  );
+}
+
 function HostPage({ host }: { host: HostState }) {
   const t = useT();
   const awdl = host.pauseAwdl;
@@ -448,6 +494,7 @@ function HostPage({ host }: { host: HostState }) {
       )}
 
       {host.disks && <DiskSharing disks={host.disks} />}
+      {host.disks && <DiskReverse disks={host.disks} />}
 
       {(host.lockOnEnd !== null ||
         host.alwaysVirtual !== null ||

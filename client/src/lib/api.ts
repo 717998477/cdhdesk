@@ -234,6 +234,12 @@ export interface HostDisks {
   local: string[];
   /** 勾选共享的（空的是全部） */
   only: string[];
+  /** 反向：把这些盘挂到对方电脑上（总开关） */
+  toRemote: boolean;
+  /** 挂到对方电脑上的盘可以让对方写 */
+  toRemoteWrite: boolean;
+  /** 只挂这几个到对方电脑上（空的是全部） */
+  toRemoteOnly: string[];
 }
 
 /** 主窗口里对本机和 Airhand 本身的操作（与 Rust 的 Action 对应，以 cmd 区分） */
@@ -250,6 +256,7 @@ export type HostAction =
   | { cmd: "setAlwaysVirtual"; on: boolean }
   | { cmd: "setVirtualSound"; on: boolean }
   | { cmd: "setShareDisks"; on: boolean; write: boolean; only: string[] }
+  | { cmd: "setShareToRemote"; on: boolean; write: boolean; only: string[] }
   | { cmd: "setAutostart"; on: boolean }
   | { cmd: "startService" }
   | { cmd: "setPauseAwdl"; on: boolean }

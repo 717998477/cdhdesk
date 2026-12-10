@@ -202,6 +202,12 @@ pub struct Settings {
     pub share_disk_write: bool,
     /// 只共享这几个盘（`share_disk_only`，例如 `["C:","D:"]`；空的是全部）
     pub share_disk_only: Vec<String>,
+    /// 把我（控制端）的盘挂到对方电脑上（`share_to_remote`，默认开）。关掉时对方挂不上任何盘
+    pub share_to_remote: bool,
+    /// 挂到对方电脑上的盘可以让对方写（`share_to_remote_write`，默认开）
+    pub share_to_remote_write: bool,
+    /// 只挂这几个盘到对方电脑上（`share_to_remote_only`，空的是全部）
+    pub share_to_remote_only: Vec<String>,
     /// 总是使用 Airhand 的虚拟显示器（`always_virtual`，Windows 被控端，见 `host::virtual_display`）。
     /// 开着时桌面上只留虚拟显示器（本机的显示器撤下桌面），没有会话时也留着。模板里没有它：在设置里切换时写入
     /// （[`save_always_virtual`]）
@@ -241,6 +247,9 @@ impl Default for Settings {
             share_disk: true,
             share_disk_write: true,
             share_disk_only: Vec::new(),
+            share_to_remote: true,
+            share_to_remote_write: true,
+            share_to_remote_only: Vec::new(),
             always_virtual: false,
             virtual_sound: true,
             self_name: String::new(),
@@ -382,6 +391,18 @@ fn parse(text: &str) -> Result<Settings> {
     }
     if let Some(v) = doc.get("share_disk_write").and_then(|v| v.as_bool()) {
         s.share_disk_write = v;
+    }
+    if let Some(v) = doc.get("share_to_remote").and_then(|v| v.as_bool()) {
+        s.share_to_remote = v;
+    }
+    if let Some(v) = doc.get("share_to_remote_write").and_then(|v| v.as_bool()) {
+        s.share_to_remote_write = v;
+    }
+    if let Some(v) = doc.get("share_to_remote_only").and_then(|v| v.as_array()) {
+        s.share_to_remote_only = v
+            .iter()
+            .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
+            .collect();
     }
     if let Some(v) = doc.get("share_disk_only").and_then(|v| v.as_array()) {
         s.share_disk_only = v
@@ -1464,6 +1485,61 @@ pub fn save_share_disks(enabled: bool, write: bool, only: &[String]) -> Result<(
         put_setting(doc, "share_disk_only", toml_edit::value(arr), share_disk_only_note);
         Ok(())
     })
+}
+
+/// 保存"把我的盘挂到对方电脑上"三项（见设置 → 本机）
+pub fn save_share_to_remote(enabled: bool, write: bool, only: &[String]) -> Result<()> {
+    edit(|doc| {
+        put_setting(
+            doc,
+            "share_to_remote",
+            toml_edit::value(enabled),
+            share_to_remote_note,
+        );
+        put_setting(
+            doc,
+            "share_to_remote_write",
+            toml_edit::value(write),
+            share_to_remote_write_note,
+        );
+        let mut arr = toml_edit::Array::new();
+        for d in only {
+            arr.push(d.as_str());
+        }
+        put_setting(
+            doc,
+            "share_to_remote_only",
+            toml_edit::value(arr),
+            share_to_remote_only_note,
+        );
+        Ok(())
+    })
+}
+
+fn share_to_remote_note() -> String {
+    tr!(
+        "# 反向共享：把本机的盘挂到对方（被控端）的电脑上，远程改的文件直接落到本机盘里。关掉时对方挂不上任何盘
+",
+        "# Reverse sharing: mount this computer's disks on the remote (host) computer. Off: the remote can't mount any
+"
+    )
+}
+
+fn share_to_remote_write_note() -> String {
+    tr!(
+        "# 挂到对方电脑上的盘允许对方写（改成 false 就是只读）
+",
+        "# Let the remote computer write to the mounted disks (false: read-only)\n"
+    )
+}
+
+fn share_to_remote_only_note() -> String {
+    tr!(
+        "# 只把这几个盘挂到对方电脑上（例如 [\"C:\",\"D:\"]；空的是全部）
+",
+        "# Only mount these disks on the remote computer (empty: all)
+"
+    )
 }
 
 fn share_disks_note() -> String {

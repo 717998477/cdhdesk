@@ -620,6 +620,29 @@ pub(super) async fn run(
             let _ = pads_tx.refresh_pads();
         }
     };
+    // 反向共享磁盘：控制端自己的盘给被控端挂（请求由被控端发，这里答）
+    let serve_disk = {
+        let roots = crate::controller::disk::shared_local();
+        if roots.is_empty() {
+            None
+        } else {
+            let tx = tx.clone();
+            let bulk = bulk_tx.clone();
+            let send: crate::disk::Sender = Arc::new(move |m: airhand_proto::disk::DiskMsg| {
+                let msg = ControllerMsg::Disk(Some(m));
+                match msg.lane() {
+                    airhand_proto::SessionLane::Bulk => {
+                        let b = framing::encode_with_spare(&msg, SEAL_OVERHEAD);
+                        let _ = bulk.try_send(Bytes::from(b));
+                    }
+                    _ => {
+                        let _ = tx.send(msg);
+                    }
+                }
+            });
+            Some(crate::disk::Disk::start_with(roots, send))
+        }
+    };
     // 共享磁盘的请求：排进会话（控制通道经命令队列，大块通道上的数据经大块通道）
     let disk_tx = tx.clone();
     let disk_bulk = bulk_tx.clone();
@@ -789,7 +812,16 @@ pub(super) async fn run(
                         }
                     }
                 }
-                HostMsg::Disk(Some(m)) => disk_in.handle(m),
+                HostMsg::Disk(Some(m)) => {
+                    // 请求是被控端发来的（它要挂控制端的盘），回答才是控制端发的请求的回音
+                    if m.is_request() {
+                        if let Some(d) = &serve_disk {
+                            d.handle(m);
+                        }
+                    } else {
+                        disk_in.handle(m);
+                    }
+                }
                 // 对方版本新增的磁盘消息：跳过
                 HostMsg::Disk(None) => {}
                 HostMsg::Files(Some(m)) => {

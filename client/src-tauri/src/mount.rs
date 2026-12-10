@@ -99,3 +99,15 @@ impl DiskMounter for Mounter {
         let _ = self.unmount(sid);
     }
 }
+
+/// 反向共享：对方（控制端）把它的盘共享了过来——挂成本机的盘符，断开就卸
+///
+/// 由被控端会话在拿到对方共享的盘时调用（见 `airhand_link::host::on_remote_disk`）
+pub fn attach_reverse(session_id: u64, disk: DiskClient) {
+    #[cfg(windows)]
+    windows::reverse(session_id, disk);
+    #[cfg(not(windows))]
+    {
+        let _ = (session_id, disk);
+    }
+}

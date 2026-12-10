@@ -108,6 +108,7 @@ impl DiskEntry {
 
 /// 共享磁盘的消息（两个方向都在这里，`req` 由发起的一方分配，回答照抄）
 #[derive(Encode, Decode, Debug, Clone, PartialEq, Eq)]
+
 pub enum DiskMsg {
     /// 有哪些盘可以挂
     #[n(0)]
@@ -539,5 +540,28 @@ mod tests {
             .lane(),
             SessionLane::Control
         );
+    }
+}
+
+impl DiskMsg {
+    /// 这是请求（要对方做事）还是回答（回答前面的请求）？
+    ///
+    /// 会话两端都可能当"服务端"：被控端把本机的盘给控制端挂（请求由控制端发、被控端答），
+    /// 反过来控制端也能把自己的盘给被控端挂（请求由被控端发、控制端答）。
+    pub fn is_request(&self) -> bool {
+        matches!(
+            self,
+            Self::Roots { .. }
+                | Self::Stat { .. }
+                | Self::List { .. }
+                | Self::Open { .. }
+                | Self::Read { .. }
+                | Self::Write { .. }
+                | Self::Truncate { .. }
+                | Self::Rename { .. }
+                | Self::Remove { .. }
+                | Self::Mkdir { .. }
+                | Self::Close { .. }
+        )
     }
 }

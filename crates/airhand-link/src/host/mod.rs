@@ -26,6 +26,26 @@ mod cursor;
 pub mod pairing;
 pub mod queue;
 pub mod session;
+/// 反向共享磁盘：控制端把它的盘共享过来时，怎么挂到本机（由 client 装：它才会挂盘符）
+static REMOTE_DISK: std::sync::OnceLock<
+    Box<dyn Fn(u64, crate::controller::disk::DiskClient) + Send + Sync>,
+> = std::sync::OnceLock::new();
+
+/// 装一个：会话里控制端共享了盘就用它挂上（只装一次，后装的不生效）
+pub fn on_remote_disk(
+    f: impl Fn(u64, crate::controller::disk::DiskClient) + Send + Sync + 'static,
+) {
+    let _ = REMOTE_DISK.set(Box::new(f));
+}
+
+/// 会话开始了、控制端共享了盘：交给装的钩子
+pub(crate) fn call_remote_disk(session_id: u64, disk: crate::controller::disk::DiskClient) {
+    if let Some(f) = REMOTE_DISK.get() {
+        f(session_id, disk);
+    }
+}
+
+
 mod streams;
 pub mod terminal;
 mod write;

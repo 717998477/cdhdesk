@@ -13,6 +13,19 @@ use airhand_proto::disk::DiskMsg;
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::timeout;
 
+/// 控制端要共享给被控端的本机盘（反向：被控端把控制端的盘挂成盘符）
+static LOCAL: std::sync::RwLock<Vec<crate::disk::ShareRoot>> = std::sync::RwLock::new(Vec::new());
+
+/// 设成控制端现在愿意共享的本机盘（空：不共享）
+pub fn share_local(roots: Vec<crate::disk::ShareRoot>) {
+    *LOCAL.write().unwrap() = roots;
+}
+
+/// 控制端现在共享的本机盘
+pub fn shared_local() -> Vec<crate::disk::ShareRoot> {
+    LOCAL.read().unwrap().clone()
+}
+
 /// 一次请求最多等多久（网络断了、被控端卡住了：不能让 Explorer 一直转圈）
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(10);
 

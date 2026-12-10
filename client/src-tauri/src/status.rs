@@ -177,6 +177,12 @@ pub struct DisksView {
     pub local: Vec<String>,
     /// 勾选共享的（空的是全部；`share` 关着时没有意义）
     pub only: Vec<String>,
+    /// 反向：把这些盘挂到对方电脑上（总开关）
+    pub to_remote: bool,
+    /// 挂到对方电脑上的盘可以让对方写
+    pub to_remote_write: bool,
+    /// 只挂这几个到对方电脑上（空的是全部）
+    pub to_remote_only: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -286,6 +292,9 @@ fn disks() -> Option<DisksView> {
         write: s.share_disk_write,
         local,
         only: s.share_disk_only,
+        to_remote: s.share_to_remote,
+        to_remote_write: s.share_to_remote_write,
+        to_remote_only: s.share_to_remote_only,
     })
 }
 

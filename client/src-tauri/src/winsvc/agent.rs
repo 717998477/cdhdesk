@@ -69,6 +69,8 @@ pub fn run(args: &[String]) -> i32 {
         warn!("can't share the local disks: {e:#}");
     }
     crate::watch_shared_disks();
+    // 反向共享：本机的盘给控制端挂（这台机器也可能被当成控制端用）
+    crate::share_local_disks();
     let hub = status::new_hub();
     let host = HostService::start(hub.clone(), HostCode::default());
     let agent = super::ipc::Agent {

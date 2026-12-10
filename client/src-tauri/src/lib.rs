@@ -560,6 +560,12 @@ enum Action {
         write: bool,
         only: Vec<String>,
     },
+    /// 把我的盘挂到对方的电脑上（反向共享）
+    SetShareToRemote {
+        on: bool,
+        write: bool,
+        only: Vec<String>,
+    },
     /// 开机 / 登录时自动启动（Windows、macOS）
     SetAutostart {
         on: bool,
@@ -662,6 +668,19 @@ fn do_action(app: &AppHandle, action: Action) {
                         hub.send_modify(|_| {});
                     }
                     Err(e) => warn!("can't save the shared disks: {e:#}"),
+                }
+            });
+        }
+        Action::SetShareToRemote { on, write, only } => {
+            let hub = state.hub.clone();
+            std::thread::spawn(move || {
+                match config::save_share_to_remote(on, write, &only) {
+                    Ok(()) => {
+                        share_local_disks();
+                        info!(on, write, "disks shared to remote changed");
+                        hub.send_modify(|_| {});
+                    }
+                    Err(e) => warn!("can't save the disks shared to remote: {e:#}"),
                 }
             });
         }
@@ -1275,6 +1294,9 @@ pub fn watch_shared_disks() {
             if now.share_disk == last.share_disk
                 && now.share_disk_write == last.share_disk_write
                 && now.share_disk_only == last.share_disk_only
+                && now.share_to_remote == last.share_to_remote
+                && now.share_to_remote_write == last.share_to_remote_write
+                && now.share_to_remote_only == last.share_to_remote_only
             {
                 continue;
             }
@@ -1282,6 +1304,7 @@ pub fn watch_shared_disks() {
             if let Err(e) = share_disks() {
                 warn!("can't share the local disks: {e:#}");
             } else {
+                share_local_disks();
                 info!("shared disks changed");
             }
         }
@@ -1310,6 +1333,31 @@ pub fn share_disks() -> anyhow::Result<()> {
     info!(count = roots.len(), "sharing local disks with controllers");
     share(roots);
     Ok(())
+}
+
+/// 反向共享：把我（控制端）的盘给连着的被控端挂（对方那边挂成盘符）
+pub fn share_local_disks() {
+    use airhand_link::controller::disk::share_local;
+    use airhand_link::disk::ShareRoot;
+    let settings = config::settings_now();
+    if !settings.share_to_remote {
+        share_local(Vec::new());
+        return;
+    }
+    let mut roots = Vec::new();
+    for (label, base) in airhand_link::disk::local_roots() {
+        if settings.share_to_remote_only.iter().any(|c| c == &label)
+            || settings.share_to_remote_only.is_empty()
+        {
+            roots.push(ShareRoot {
+                label,
+                base,
+                write: settings.share_to_remote_write,
+            });
+        }
+    }
+    info!(count = roots.len(), "sharing my disks to the remote computer");
+    share_local(roots);
 }
 
 pub fn run() {
@@ -1397,6 +1445,8 @@ pub fn run() {
     if let Err(e) = share_disks() {
         warn!("can't share the local disks: {e:#}");
     }
+    // 反向：把本机的盘给连着的被控端挂（对方那边能看到 CDHDesk 的盘符）
+    share_local_disks();
     watch_shared_disks();
     let hub = status::new_hub();
     hub.send_modify(|s| s.update = update::initial(&update_target));

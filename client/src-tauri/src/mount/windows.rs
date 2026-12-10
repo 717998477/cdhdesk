@@ -18,6 +18,7 @@ use winfsp::filesystem::{
     VolumeInfo, WideNameInfo,
 };
 use winfsp::host::{CoarseGuard, FileSystemHost, VolumeParams};
+use tracing::{info, warn};
 use winfsp::{FspError, U16CStr};
 
 // NTSTATUS：只用到这几个，直接写值，免得再引一份 windows 绑定
@@ -691,4 +692,38 @@ fn run(fs: RemoteFs, letter: &str, stop: mpsc::Receiver<()>) -> std::result::Res
     host.unmount();
     host.stop();
     Ok(())
+}
+
+/// 反向共享：对方共享过来的盘逐个挂成本机的盘符；对方断开就把它们卸掉
+pub fn reverse(session_id: u64, disk: DiskClient) {
+    let _ = std::thread::Builder::new()
+        .name(format!("reverse disk {session_id}"))
+        .spawn(move || {
+            let roots = match disk.call_blocking(DiskMsg::Roots { req: 0 }) {
+                Some(DiskMsg::RootsReply { roots, .. }) => roots,
+                _ => return,
+            };
+            if roots.is_empty() {
+                return;
+            }
+            let mut mounted: Vec<Mounted> = Vec::new();
+            for root in roots {
+                let ro = !root.write;
+                match mount(disk.clone(), root.clone(), None, ro) {
+                    Ok(m) => {
+                        info!(letter = %m.letter, root = %root.name, "mounted a disk the other side shared");
+                        mounted.push(m);
+                    }
+                    Err(e) => warn!(root = %root.name, "can't mount the other side's disk: {e}"),
+                }
+            }
+            if mounted.is_empty() {
+                return;
+            }
+            // 那边会话断了（问不出来）就把盘卸掉
+            while disk.call_blocking(DiskMsg::Roots { req: 0 }).is_some() {
+                std::thread::sleep(Duration::from_secs(5));
+            }
+            info!("the other side is gone: unmounting its disks");
+        });
 }

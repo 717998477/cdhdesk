@@ -67,20 +67,30 @@ pub struct Disk {
     inner: Arc<Inner>,
 }
 
+/// 回答怎么发出去（被控端：会话的 `Outbox`；控制端：控制通道 / 大块通道）
+pub type Sender = Arc<dyn Fn(DiskMsg) + Send + Sync>;
+
 struct Inner {
-    out: Mutex<Option<Outbox>>,
+    out: Mutex<Option<Sender>>,
     state: Mutex<State>,
     ops: Arc<Semaphore>,
 }
 
 impl Disk {
-    /// 会话开始时建一个：`out` 是这个会话的发送端
+    /// 会话开始时建一个：`out` 是这个会话的发送端（被控端，共享的根由 [`share`] 设）
     pub fn start(out: Outbox) -> Self {
-        let roots = shared();
+        let send: Sender = Arc::new(move |m: DiskMsg| {
+            let _ = out.send(&HostMsg::Disk(Some(m)));
+        });
+        Self::start_with(shared(), send)
+    }
+
+    /// 同上，但根和发送端自己给：控制端也当服务端（把自己的盘给它连着的被控端挂）
+    pub fn start_with(roots: Vec<ShareRoot>, send: Sender) -> Self {
         debug!(roots = roots.len(), "shared disk started");
         Self {
             inner: Arc::new(Inner {
-                out: Mutex::new(Some(out)),
+                out: Mutex::new(Some(send)),
                 state: Mutex::new(State {
                     roots,
                     handles: HashMap::new(),
@@ -118,7 +128,7 @@ impl Inner {
     fn send(&self, msg: DiskMsg) {
         let out = self.out.lock().unwrap().clone();
         if let Some(out) = out {
-            let _ = out.send(&HostMsg::Disk(Some(msg)));
+            out(msg);
         }
     }
 
