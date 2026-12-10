@@ -655,9 +655,35 @@ pub fn mount(
     }
 }
 
+/// 把系统装的 WinFsp DLL 先按完整路径加载进来。
+///
+/// winfsp crate 只会按名字（`winfsp-x64.dll`）在程序目录和 DLL 搜索路径里找，装了 WinFsp 的机器上
+/// 这个 DLL 在 `WinFsp\bin` 里，按名字找不到 → 报"没装 WinFsp"。同名模块已经加载的话，后面它再按
+/// 名字找拿到的是同一份。
+fn preload() {
+    use windows::Win32::System::LibraryLoader::LoadLibraryW;
+    use windows::core::PCWSTR;
+    let dir = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE)
+        .open_subkey(r"SOFTWARE\WOW6432Node\WinFsp")
+        .or_else(|_| {
+            winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE).open_subkey(r"SOFTWARE\WinFsp")
+        })
+        .and_then(|k| k.get_value::<String, _>("InstallDir"));
+    let Ok(dir) = dir else { return };
+    let dll = format!(r"{dir}\bin\winfsp-x64.dll");
+    if !std::path::Path::new(&dll).is_file() {
+        return;
+    }
+    let wide: Vec<u16> = dll.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let _ = LoadLibraryW(PCWSTR::from_raw(wide.as_ptr()));
+    }
+}
+
 /// 挂载线程：初始化、挂、开始收请求，一直跑到让停
 fn run(fs: RemoteFs, letter: &str, stop: mpsc::Receiver<()>) -> std::result::Result<(), String> {
     // WinFsp 的 DLL：先找程序目录里的，再找系统装的那份
+    preload();
     let _init = winfsp::winfsp_init().map_err(|e| {
         format!(
             "这台电脑没装 WinFsp（远程磁盘要用它）：重新运行 Airhand 的安装程序，或者到 winfsp.dev 下载安装。{e}"

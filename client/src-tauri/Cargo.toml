@@ -60,10 +60,9 @@ sha2 = "0.10"
 winfsp = "0.13"
 
 [target.'cfg(windows)'.dependencies]
-# 远程磁盘：把对方的盘挂成本机的盘符（WinFsp，见 src/mount/windows.rs）。
-# system：允许加载系统装的那份 winfsp-x64.dll（读 HKLM 的 InstallDir）；不然只认程序目录里的 DLL，
-# 装了 WinFsp 也报"没装"
-winfsp = { version = "0.13", features = ["system"] }
+# 远程磁盘：把对方的盘挂成本机的盘符（WinFsp，见 src/mount/windows.rs）。系统装的那份 DLL 由
+# mount::windows::preload 先按完整路径加载进来（这个 crate 只会按名字在程序目录里找）
+winfsp = "0.13"
 # WinFsp 绑定的类型来自 windows 0.61（客户端其它地方用的是 0.62）：给挂载那一层单独引一份
 windows_61 = { package = "windows", version = "0.61", features = [
   "Win32_Foundation",
