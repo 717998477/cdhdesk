@@ -18,7 +18,7 @@ use winfsp::filesystem::{
     VolumeInfo, WideNameInfo,
 };
 use winfsp::host::{CoarseGuard, FileSystemHost, VolumeParams};
-use winfsp::{FspError, Result, U16CStr};
+use winfsp::{FspError, U16CStr};
 
 // NTSTATUS：只用到这几个，直接写值，免得再引一份 windows 绑定
 const STATUS_OBJECT_NAME_NOT_FOUND: i32 = 0xC000_0034u32 as i32;
@@ -169,14 +169,14 @@ impl RemoteFs {
     }
 
     /// 发一个请求、等回答；会话没了 / 等太久算 SIO_TIMEOUT
-    fn call(&self, msg: DiskMsg) -> Result<DiskMsg> {
+    fn call(&self, msg: DiskMsg) -> winfsp::Result<DiskMsg> {
         self.disk
             .call_blocking(msg)
             .ok_or_else(|| nt(STATUS_IO_TIMEOUT))
     }
 
     /// 看一项东西（`path` 是发过去的写法，`"C:/Users"`）
-    fn stat_wire(&self, path: &str) -> Result<DiskEntry> {
+    fn stat_wire(&self, path: &str) -> winfsp::Result<DiskEntry> {
         match self.call(DiskMsg::Stat {
             req: 0,
             path: path.to_string(),
@@ -191,7 +191,7 @@ impl RemoteFs {
     }
 
     /// 一般请求：成了就返回条目，不成就返回错误
-    fn simple(&self, msg: DiskMsg) -> Result<Option<DiskEntry>> {
+    fn simple(&self, msg: DiskMsg) -> winfsp::Result<Option<DiskEntry>> {
         match self.call(msg)? {
             DiskMsg::Reply { entry, error, .. } => match error {
                 Some(e) => Err(map_err(e)),
@@ -220,7 +220,7 @@ impl FileSystemContext for RemoteFs {
         file_name: &U16CStr,
         _security_descriptor: Option<&mut [std::ffi::c_void]>,
         _resolve_reparse_points: impl FnOnce(&U16CStr) -> Option<FileSecurity>,
-    ) -> Result<FileSecurity> {
+    ) -> winfsp::Result<FileSecurity> {
         let entry = self.stat_wire(&self.wire(&to_path(file_name)))?;
         Ok(FileSecurity {
             reparse: false,
@@ -235,7 +235,7 @@ impl FileSystemContext for RemoteFs {
         create_options: u32,
         granted_access: u32,
         file_info: &mut OpenFileInfo,
-    ) -> Result<Self::FileContext> {
+    ) -> winfsp::Result<Self::FileContext> {
         let path = to_path(file_name);
         let dir = create_options & FILE_DIRECTORY_FILE != 0;
         let write = !self.read_only
@@ -286,7 +286,7 @@ impl FileSystemContext for RemoteFs {
         _extra_buffer: Option<&[u8]>,
         _extra_buffer_is_reparse_point: bool,
         file_info: &mut OpenFileInfo,
-    ) -> Result<Self::FileContext> {
+    ) -> winfsp::Result<Self::FileContext> {
         if self.read_only {
             return Err(nt(STATUS_MEDIA_WRITE_PROTECTED));
         }
@@ -336,7 +336,7 @@ impl FileSystemContext for RemoteFs {
         context: &Self::FileContext,
         _file_name: &U16CStr,
         delete_file: bool,
-    ) -> Result<()> {
+    ) -> winfsp::Result<()> {
         if delete_file && self.read_only {
             return Err(nt(STATUS_MEDIA_WRITE_PROTECTED));
         }
@@ -344,11 +344,11 @@ impl FileSystemContext for RemoteFs {
         Ok(())
     }
 
-    fn flush(&self, _context: Option<&Self::FileContext>, _file_info: &mut FileInfo) -> Result<()> {
+    fn flush(&self, _context: Option<&Self::FileContext>, _file_info: &mut FileInfo) -> winfsp::Result<()> {
         Ok(())
     }
 
-    fn get_file_info(&self, context: &Self::FileContext, file_info: &mut FileInfo) -> Result<()> {
+    fn get_file_info(&self, context: &Self::FileContext, file_info: &mut FileInfo) -> winfsp::Result<()> {
         let entry = self.stat_wire(&context.path)?;
         fill(&entry, file_info);
         Ok(())
@@ -362,7 +362,7 @@ impl FileSystemContext for RemoteFs {
         allocation_size: u64,
         _extra_buffer: Option<&[u8]>,
         _file_info: &mut FileInfo,
-    ) -> Result<()> {
+    ) -> winfsp::Result<()> {
         if self.read_only {
             return Err(nt(STATUS_MEDIA_WRITE_PROTECTED));
         }
@@ -380,7 +380,7 @@ impl FileSystemContext for RemoteFs {
         pattern: Option<&U16CStr>,
         marker: DirMarker,
         buffer: &mut [u8],
-    ) -> Result<u32> {
+    ) -> winfsp::Result<u32> {
         let Some(listing) = context.listing.as_ref() else {
             return Err(nt(STATUS_INVALID_PARAMETER));
         };
@@ -428,7 +428,7 @@ impl FileSystemContext for RemoteFs {
         _file_name: &U16CStr,
         new_file_name: &U16CStr,
         replace_if_exists: bool,
-    ) -> Result<()> {
+    ) -> winfsp::Result<()> {
         if self.read_only {
             return Err(nt(STATUS_MEDIA_WRITE_PROTECTED));
         }
@@ -450,7 +450,7 @@ impl FileSystemContext for RemoteFs {
         _last_write_time: u64,
         _last_change_time: u64,
         _file_info: &mut FileInfo,
-    ) -> Result<()> {
+    ) -> winfsp::Result<()> {
         // 属性 / 时间的修改不往下传（自用先用着）：改时间失败比整个复制失败强
         Ok(())
     }
@@ -461,7 +461,7 @@ impl FileSystemContext for RemoteFs {
         new_size: u64,
         _set_allocation_size: bool,
         _file_info: &mut FileInfo,
-    ) -> Result<()> {
+    ) -> winfsp::Result<()> {
         if self.read_only {
             return Err(nt(STATUS_MEDIA_WRITE_PROTECTED));
         }
@@ -478,14 +478,14 @@ impl FileSystemContext for RemoteFs {
         }
     }
 
-    fn get_volume_info(&self, out: &mut VolumeInfo) -> Result<()> {
+    fn get_volume_info(&self, out: &mut VolumeInfo) -> winfsp::Result<()> {
         out.total_size = if self.size == 0 { 1 << 40 } else { self.size };
         out.free_size = if self.free == 0 { 1 << 40 } else { self.free };
         out.set_volume_label("CDHDesk");
         Ok(())
     }
 
-    fn read(&self, context: &Self::FileContext, buffer: &mut [u8], offset: u64) -> Result<u32> {
+    fn read(&self, context: &Self::FileContext, buffer: &mut [u8], offset: u64) -> winfsp::Result<u32> {
         let mut got = 0usize;
         while got < buffer.len() {
             let want = (buffer.len() - got).min(READ_MAX as usize) as u32;
@@ -522,7 +522,7 @@ impl FileSystemContext for RemoteFs {
         _write_to_eof: bool,
         _constrained_io: bool,
         file_info: &mut FileInfo,
-    ) -> Result<u32> {
+    ) -> winfsp::Result<u32> {
         if self.read_only {
             return Err(nt(STATUS_MEDIA_WRITE_PROTECTED));
         }
@@ -604,13 +604,13 @@ pub fn mount(
     root: DiskRoot,
     letter: Option<String>,
     read_only: bool,
-) -> Result<Mounted, String> {
+) -> std::result::Result<Mounted, String> {
     let letter = match letter {
         Some(l) if !l.is_empty() => l,
         _ => find_free_drive().ok_or_else(|| "没有空闲的盘符可以挂".to_string())?,
     };
     let label = root.name.clone();
-    let (ready_tx, ready_rx) = mpsc::channel::<Result<String, String>>();
+    let (ready_tx, ready_rx) = mpsc::channel::<std::result::Result<String, String>>();
     let (stop_tx, stop_rx) = mpsc::channel::<()>();
     let mount_letter = letter.clone();
     let root_name = root.name.clone();
@@ -655,7 +655,7 @@ pub fn mount(
 }
 
 /// 挂载线程：初始化、挂、开始收请求，一直跑到让停
-fn run(fs: RemoteFs, letter: &str, stop: mpsc::Receiver<()>) -> Result<(), String> {
+fn run(fs: RemoteFs, letter: &str, stop: mpsc::Receiver<()>) -> std::result::Result<(), String> {
     // WinFsp 的 DLL：先找程序目录里的，再找系统装的那份
     let _init = winfsp::winfsp_init().map_err(|e| {
         format!("加载 winfsp-x64.dll 失败（没装 WinFsp？）：{e}")
