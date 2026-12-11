@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 use airhand_link::console::{DiskMounter, MountInfo};
 use airhand_link::controller::disk::DiskClient;
@@ -53,21 +54,26 @@ impl DiskMounter for Mounter {
     ) -> Result<MountInfo, String> {
         #[cfg(windows)]
         {
-            let key = (sid, root.name.clone());
+            let root_name = root.name.clone();
+            let key = (sid, root_name.clone());
             let mut mounts = self.mounts.lock().unwrap();
             // 同一个根再挂一次就换掉旧的，别的盘不动（卸在别的线程做，等它退出不会卡住界面）
             if let Some(mut old) = mounts.remove(&key) {
                 std::thread::spawn(move || old.unmount());
             }
             let mounted = windows::mount(disk, root.clone(), letter, read_only)?;
-            let info = MountInfo {
-                sid,
-                letter: mounted.letter.clone(),
-                root: root.name.clone(),
-                read_only: mounted.read_only,
-            };
+            let letter_now = mounted.letter.clone();
+            let read_only_now = mounted.read_only;
             mounts.insert(key, mounted);
-            Ok(info)
+            drop(mounts);
+            // 本机盘表变了：反向共享要重算（挂上来的远程盘不能再被共享出去）
+            crate::share_local_disks();
+            Ok(MountInfo {
+                sid,
+                letter: letter_now,
+                root: root_name,
+                read_only: read_only_now,
+            })
         }
         #[cfg(not(windows))]
         {
@@ -80,10 +86,17 @@ impl DiskMounter for Mounter {
         let mut mounts = self.mounts.lock().unwrap();
         let keys: Vec<_> = mounts.keys().filter(|(s, _)| *s == sid).cloned().collect();
         for key in keys {
-            if let Some(mut m) = mounts.remove(&key) {
+            let removed = mounts.remove(&key);
+            if let Some(mut m) = removed {
                 std::thread::spawn(move || m.unmount());
             }
         }
+        drop(mounts);
+        // 等盘符真的摘掉之后再重算共享表（不然它还在"本机的盘"里）
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_secs(2));
+            crate::share_local_disks();
+        });
         Ok(())
     }
 
@@ -93,11 +106,22 @@ impl DiskMounter for Mounter {
         }
         let mut mounts = self.mounts.lock().unwrap();
         for key in [(sid, root.to_string())] {
-            if let Some(mut m) = mounts.remove(&key) {
+            let removed = mounts.remove(&key);
+            if let Some(mut m) = removed {
                 std::thread::spawn(move || m.unmount());
             }
         }
+        drop(mounts);
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_secs(2));
+            crate::share_local_disks();
+        });
         Ok(())
+    }
+
+    fn letters(&self) -> Vec<String> {
+        let mounts = self.mounts.lock().unwrap();
+        mounts.values().map(|m| m.letter.clone()).collect()
     }
 
     fn mounts(&self, sid: u32) -> Vec<MountInfo> {
@@ -117,6 +141,35 @@ impl DiskMounter for Mounter {
     fn closed(&self, sid: u32) {
         let _ = self.unmount(sid);
     }
+}
+
+/// 启动时（还没挂任何远程盘）这台机器本来有哪些盘：反向共享只认真实盘，挂上来的远程盘不算
+static REAL: OnceLock<Vec<String>> = OnceLock::new();
+
+/// 记下真实的盘符表（启动时调一次）
+pub fn remember_real_drives() {
+    let _ = REAL.set(
+        airhand_link::disk::local_roots()
+            .into_iter()
+            .map(|(label, _)| label)
+            .collect(),
+    );
+}
+
+/// 这个盘符是不是本机本来就有的盘（不是我们挂上来的远程盘）
+pub fn is_real_drive(label: &str) -> bool {
+    match REAL.get() {
+        Some(list) => list.iter().any(|l| l.eq_ignore_ascii_case(label)),
+        None => true,
+    }
+}
+
+/// 本进程现在挂着的远程盘盘符（`"Y:"` 这样）：共享本机盘时要把它们排掉
+pub fn our_letters() -> Vec<String> {
+    let Ok(m) = MOUNTER.try_with(|m| m.clone()) else {
+        return Vec::new();
+    };
+    m.letters()
 }
 
 /// 反向共享：对方（控制端）把它的盘共享了过来——挂成本机的盘符，断开就卸

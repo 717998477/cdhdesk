@@ -878,9 +878,14 @@ pub fn reverse(session_id: u64, disk: DiskClient) {
         .name(format!("reverse disk {session_id}"))
         .spawn(move || {
             log_disk("reverse: 开始盯对方的共享盘");
+            std::thread::sleep(Duration::from_secs(3));
             let mut mounted: Vec<Mounted> = Vec::new();
+            let mut misses = 0;
             loop {
-                match disk.call_blocking(DiskMsg::Roots { req: 0 }) {
+                let t = std::time::Instant::now();
+                let answered = disk.call_blocking(DiskMsg::Roots { req: 0 });
+                let took = t.elapsed().as_millis();
+                match answered {
                     Some(DiskMsg::RootsReply { roots, .. }) => {
                         let names: Vec<String> = roots.iter().map(|r| r.name.clone()).collect();
                         log_disk(&format!("reverse: 对方共享了 {names:?}"));
@@ -914,10 +919,16 @@ pub fn reverse(session_id: u64, disk: DiskClient) {
                             }
                         }
                     }
-                    // 问不出来：会话断了
+                    // 问不出来：发不出去（刚开始会话还没通）或者会话断了
                     _ => {
-                        log_disk("reverse: 对方没回答/会话断了，卸掉挂着的");
-                        break;
+                        misses += 1;
+                        log_disk(&format!(
+                            "reverse: 问对方要共享列表没问到（{took}ms，第 {misses} 次）"
+                        ));
+                        if misses >= 12 {
+                            log_disk("reverse: 一直问不到，放弃这次反向共享");
+                            break;
+                        }
                     }
                 }
                 std::thread::sleep(Duration::from_secs(5));

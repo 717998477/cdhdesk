@@ -1345,8 +1345,17 @@ pub fn share_local_disks() {
         share_local(Vec::new());
         return;
     }
+    // 自己挂上来的远程盘（CDHDesk 的盘符）不再是"本机的盘"，不能再共享出去，否则来回套娃
+    let ours = mount::our_letters();
     let mut roots = Vec::new();
     for (label, base) in airhand_link::disk::local_roots() {
+        if ours.iter().any(|l| l.eq_ignore_ascii_case(&label)) {
+            continue;
+        }
+        // 只共享这台机器本来就有的盘（挂上来的远程盘、U 盘之外的虚拟盘不算）
+        if !mount::is_real_drive(&label) {
+            continue;
+        }
         if settings.share_to_remote_only.iter().any(|c| c == &label)
             || settings.share_to_remote_only.is_empty()
         {
@@ -1442,6 +1451,8 @@ pub fn run() {
     #[cfg(target_os = "linux")]
     clipfiles::linux::sweep_stale();
 
+    // 先记下这台机器本来有哪些盘（之后挂上来的远程盘不算本机的盘，反向共享不能带出去）
+    mount::remember_real_drives();
     // 共享磁盘：把这台电脑的盘给控制端挂（config.toml 的 `share_disks` 关掉时什么也不共享）
     if let Err(e) = share_disks() {
         warn!("can't share the local disks: {e:#}");

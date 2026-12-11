@@ -619,15 +619,44 @@ fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(windows)]
+/// 这个盘一共多大、还剩多少（控制端拿它显示"1.00 TB 可用，共 1.00 TB"）
+#[cfg(windows)]
 fn capacity(base: &Path) -> (u64, u64) {
-    let _ = base;
-    (0, 0)
+    use std::os::windows::ffi::OsStrExt;
+    let wide: Vec<u16> = base
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut free = 0u64;
+    let mut total = 0u64;
+    let ok = unsafe {
+        GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &mut free,
+            &mut total,
+            std::ptr::null_mut(),
+        )
+    };
+    if ok != 0 { (total, free) } else { (0, 0) }
 }
 
 #[cfg(not(windows))]
 fn capacity(base: &Path) -> (u64, u64) {
     let _ = base;
     (0, 0)
+}
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    /// `lpFreeBytesAvailableToCaller`、`lpTotalNumberOfBytes`、`lpTotalNumberOfFreeBytes`
+    fn GetDiskFreeSpaceExW(
+        dir: *const u16,
+        free_to_caller: *mut u64,
+        total: *mut u64,
+        total_free: *mut u64,
+    ) -> i32;
 }
 
 /// 本机有哪些盘可以共享（Windows：`C:`、`D:`……；别的系统：`/`）

@@ -146,6 +146,11 @@ pub trait DiskMounter: Send + Sync {
         self.unmount(sid)
     }
     fn mounts(&self, sid: u32) -> Vec<MountInfo>;
+
+    /// 本进程现在挂着的远程盘盘符（默认不知道）
+    fn letters(&self) -> Vec<String> {
+        Vec::new()
+    }
     /// 会话结束了：它的盘全部卸掉
     fn closed(&self, sid: u32);
 }
