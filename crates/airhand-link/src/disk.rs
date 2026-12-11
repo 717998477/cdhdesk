@@ -102,6 +102,12 @@ impl Disk {
         }
     }
 
+    /// 换掉现在共享的根（反向共享中途打开/关掉开关时用，不用重连）
+    pub fn set_roots(&self, roots: Vec<ShareRoot>) {
+        let mut st = self.inner.state.lock().unwrap();
+        st.roots = roots;
+    }
+
     /// 处理控制端的一条消息（回答由它自己发）。会话结束时 [`Disk::close`]
     pub fn handle(&self, msg: DiskMsg) {
         let inner = self.inner.clone();

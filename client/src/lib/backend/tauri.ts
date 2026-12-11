@@ -133,7 +133,7 @@ class DesktopConsole extends ConsoleLink implements Backend {
     roots: (sid: number) => this.diskRoots(sid),
     mount: (sid: number, root: string, letter?: string | null, readOnly = false) =>
       this.diskMount(sid, root, letter, readOnly),
-    unmount: (sid: number) => this.diskUnmount(sid),
+    unmount: (sid: number, root?: string) => this.diskUnmount(sid, root),
     mounts: (sid: number) => this.diskMounts(sid),
   };
   readonly recv = {

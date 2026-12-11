@@ -872,36 +872,55 @@ fn run(
     }
 }
 
-/// 反向共享：对方共享过来的盘逐个挂成本机的盘符；对方断开就把它们卸掉
+/// 反向共享：对方（控制端）共享过来的盘逐个挂成本机的盘符；对方随时可能开/关，隔几秒对一次表
 pub fn reverse(session_id: u64, disk: DiskClient) {
     let _ = std::thread::Builder::new()
         .name(format!("reverse disk {session_id}"))
         .spawn(move || {
-            let roots = match disk.call_blocking(DiskMsg::Roots { req: 0 }) {
-                Some(DiskMsg::RootsReply { roots, .. }) => roots,
-                _ => return,
-            };
-            if roots.is_empty() {
-                return;
-            }
+            log_disk("reverse: 开始盯对方的共享盘");
             let mut mounted: Vec<Mounted> = Vec::new();
-            for root in roots {
-                let ro = !root.write;
-                match mount(disk.clone(), root.clone(), None, ro) {
-                    Ok(m) => {
-                        info!(letter = %m.letter, root = %root.name, "mounted a disk the other side shared");
-                        mounted.push(m);
+            loop {
+                match disk.call_blocking(DiskMsg::Roots { req: 0 }) {
+                    Some(DiskMsg::RootsReply { roots, .. }) => {
+                        let names: Vec<String> = roots.iter().map(|r| r.name.clone()).collect();
+                        log_disk(&format!("reverse: 对方共享了 {names:?}"));
+                        // 对方撤掉的：卸
+                        mounted.retain(|m| {
+                            if names.iter().any(|n| *n == m.root) {
+                                true
+                            } else {
+                                log_disk(&format!("reverse: 对方撤了 {}，卸 {}", m.root, m.letter));
+                                false
+                            }
+                        });
+                        // 新出现的：挂
+                        for root in roots {
+                            if mounted.iter().any(|m| m.root == root.name) {
+                                continue;
+                            }
+                            let ro = !root.write;
+                            match mount(disk.clone(), root.clone(), None, ro) {
+                                Ok(m) => {
+                                    log_disk(&format!(
+                                        "reverse: 挂上了 {} 当 {}",
+                                        root.name, m.letter
+                                    ));
+                                    mounted.push(m);
+                                }
+                                Err(e) => log_disk(&format!(
+                                    "reverse: 挂不上 {}：{e}",
+                                    root.name
+                                )),
+                            }
+                        }
                     }
-                    Err(e) => warn!(root = %root.name, "can't mount the other side's disk: {e}"),
+                    // 问不出来：会话断了
+                    _ => {
+                        log_disk("reverse: 对方没回答/会话断了，卸掉挂着的");
+                        break;
+                    }
                 }
-            }
-            if mounted.is_empty() {
-                return;
-            }
-            // 那边会话断了（问不出来）就把盘卸掉
-            while disk.call_blocking(DiskMsg::Roots { req: 0 }).is_some() {
                 std::thread::sleep(Duration::from_secs(5));
             }
-            info!("the other side is gone: unmounting its disks");
         });
 }

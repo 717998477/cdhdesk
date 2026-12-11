@@ -88,6 +88,9 @@ impl DiskMounter for Mounter {
     }
 
     fn unmount_root(&self, sid: u32, root: &str) -> Result<(), String> {
+        if root.is_empty() {
+            return self.unmount(sid);
+        }
         let mut mounts = self.mounts.lock().unwrap();
         for key in [(sid, root.to_string())] {
             if let Some(mut m) = mounts.remove(&key) {

@@ -623,9 +623,7 @@ pub(super) async fn run(
     // 反向共享磁盘：控制端自己的盘给被控端挂（请求由被控端发，这里答）
     let serve_disk = {
         let roots = crate::controller::disk::shared_local();
-        if roots.is_empty() {
-            None
-        } else {
+        {
             let tx = tx.clone();
             let bulk = bulk_tx.clone();
             let send: crate::disk::Sender = Arc::new(move |m: airhand_proto::disk::DiskMsg| {
@@ -640,7 +638,7 @@ pub(super) async fn run(
                     }
                 }
             });
-            Some(crate::disk::Disk::start_with(roots, send))
+            crate::disk::Disk::start_with(roots, send)
         }
     };
     // 共享磁盘的请求：排进会话（控制通道经命令队列，大块通道上的数据经大块通道）
@@ -815,9 +813,9 @@ pub(super) async fn run(
                 HostMsg::Disk(Some(m)) => {
                     // 请求是被控端发来的（它要挂控制端的盘），回答才是控制端发的请求的回音
                     if m.is_request() {
-                        if let Some(d) = &serve_disk {
-                            d.handle(m);
-                        }
+                        // 反向共享的开关随时可能变：按现在的设置回答（没开就是空根表）
+                        serve_disk.set_roots(crate::controller::disk::shared_local());
+                        serve_disk.handle(m);
                     } else {
                         disk_in.handle(m);
                     }
