@@ -860,11 +860,15 @@ fn run(
     let _ = stop.recv();
     host.stop();
     // 停掉分发线程之后摘挂载点；Explorer 还握着文件时第一次会失败，重试几秒
-    for i in 0..20 {
-        if host.unmount().is_ok() {
+    let probe = format!("{letter}\\");
+    let mut tries = 0;
+    while tries < 20 {
+        host.unmount();
+        if !std::path::Path::new(&probe).exists() {
             break;
         }
-        std::thread::sleep(Duration::from_millis(if i < 5 { 100 } else { 300 }));
+        tries += 1;
+        std::thread::sleep(Duration::from_millis(200));
     }
 }
 
