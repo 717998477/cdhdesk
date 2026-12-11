@@ -171,9 +171,13 @@ impl RemoteFs {
 
     /// 发一个请求、等回答；会话没了 / 等太久算 SIO_TIMEOUT
     fn call(&self, msg: DiskMsg) -> winfsp::Result<DiskMsg> {
-        self.disk
-            .call_blocking(msg)
-            .ok_or_else(|| nt(STATUS_IO_TIMEOUT))
+        let tag = tag_of(&msg);
+        let r = self.disk.call_blocking(msg);
+        match &r {
+            Some(m) => log_disk(&format!("{tag} → {}", reply_of(m))),
+            None => log_disk(&format!("{tag} → 没有回答（超时 / 会话断了）")),
+        }
+        r.ok_or_else(|| nt(STATUS_IO_TIMEOUT))
     }
 
     /// 看一项东西（`path` 是发过去的写法，`"C:/Users"`）
@@ -685,14 +689,18 @@ fn mount_one(
         .spawn(move || run(fs, &mount_letter, stop_rx, ready_tx))
         .map_err(|e| format!("起不了挂载线程：{e}"))?;
     match ready_rx.recv_timeout(Duration::from_secs(15)) {
-        Ok(Ok(_)) => Ok(Mounted {
-            letter,
-            root: label,
-            read_only,
-            stop: stop_tx,
-            thread: Some(thread),
-        }),
+        Ok(Ok(_)) => {
+            log_disk(&format!("挂上 {label} → {letter}"));
+            Ok(Mounted {
+                letter,
+                root: label,
+                read_only,
+                stop: stop_tx,
+                thread: Some(thread),
+            })
+        }
         Ok(Err(e)) => {
+            log_disk(&format!("挂不上 {label} → {letter}：{e}"));
             let _ = stop_tx.send(());
             Err(e)
         }
@@ -700,6 +708,52 @@ fn mount_one(
             let _ = stop_tx.send(());
             Err("等 WinFsp 挂载超时（装好 WinFsp 了吗？）".to_string())
         }
+    }
+}
+
+/// 往 %ProgramData%\Airhand\disk.log 记一行（远程磁盘出问题时能看出是哪一步、对方怎么答的）
+pub fn log_disk(msg: &str) {
+    use std::io::Write;
+    let dir = std::env::var_os("ProgramData")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\ProgramData"))
+        .join("Airhand");
+    let _ = std::fs::create_dir_all(&dir);
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("disk.log"))
+    {
+        let _ = writeln!(f, "[{:?}] {msg}", std::time::SystemTime::now());
+    }
+}
+
+fn tag_of(m: &DiskMsg) -> String {
+    match m {
+        DiskMsg::Roots { .. } => "Roots".into(),
+        DiskMsg::Stat { path, .. } => format!("Stat {path}"),
+        DiskMsg::List { path, .. } => format!("List {path}"),
+        DiskMsg::Open { path, .. } => format!("Open {path}"),
+        DiskMsg::Read { .. } => "Read".into(),
+        DiskMsg::Write { .. } => "Write".into(),
+        DiskMsg::Truncate { path, .. } => format!("Truncate {path}"),
+        DiskMsg::Rename { .. } => "Rename".into(),
+        DiskMsg::Remove { path, .. } => format!("Remove {path}"),
+        DiskMsg::Mkdir { path, .. } => format!("Mkdir {path}"),
+        DiskMsg::Close { .. } => "Close".into(),
+        _ => "其它".into(),
+    }
+}
+
+fn reply_of(m: &DiskMsg) -> String {
+    match m {
+        DiskMsg::RootsReply { roots, error, .. } => format!("{} 个根，错 {error:?}", roots.len()),
+        DiskMsg::StatReply { entry, error, .. } => {
+            format!("错 {error:?}，{}", if entry.is_some() { "有这项" } else { "没这项" })
+        }
+        DiskMsg::ListReply { entries, error, .. } => format!("错 {error:?}，{} 项", entries.len()),
+        DiskMsg::Reply { error, .. } => format!("错 {error:?}"),
+        _ => "其它答复".into(),
     }
 }
 
