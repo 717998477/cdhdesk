@@ -166,10 +166,7 @@ pub fn is_real_drive(label: &str) -> bool {
 
 /// 本进程现在挂着的远程盘盘符（`"Y:"` 这样）：共享本机盘时要把它们排掉
 pub fn our_letters() -> Vec<String> {
-    let Ok(m) = MOUNTER.try_with(|m| m.clone()) else {
-        return Vec::new();
-    };
-    m.letters()
+    mounter().map(|m| m.letters()).unwrap_or_default()
 }
 
 /// 反向共享：对方（控制端）把它的盘共享了过来——挂成本机的盘符，断开就卸
