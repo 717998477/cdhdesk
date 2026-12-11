@@ -916,7 +916,15 @@ impl Console {
                 Some(mounter) => Ok(serde_json::json!(mounter.mounts(sid))),
                 None => Ok(serde_json::json!(Vec::<MountInfo>::new())),
             },
-            Call::Session(c) => self.svc.command(c).map(|()| Value::Null),
+            Call::Session(c) => {
+                // 断开连接：挂着的盘跟着卸掉（插着的盘符不该留在一台没有会话的电脑上）
+                if let Command::Disconnect { sid } = &c {
+                    if let Some(mounter) = &self.mount {
+                        let _ = mounter.closed(*sid);
+                    }
+                }
+                self.svc.command(c).map(|()| Value::Null)
+            }
         };
         self.out.reply(req.id, result);
     }
