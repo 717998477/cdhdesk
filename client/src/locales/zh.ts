@@ -222,6 +222,8 @@ export default {
   "disks.reverseDrive": "把这个盘挂过去",
   "disks.reverseWrite": "允许对方写入",
   "disks.reverseWriteHint": "关掉就是只读：对方只能看，改不了。",
+  "disks.keep": "退出远程后保留挂着的磁盘",
+  "disks.keepHint": "不开（默认）时，断开远程连接就把挂上来的远程盘自动卸掉；开了就一直留着，下次再连也还在。",
   "lockOnEnd.title": "结束远程后锁屏",
   "lockOnEnd.hint": "控制端断开后锁定这台电脑（断线的话等它重连 30 秒），防窥模式也随之退出",
   "remoteTerminal.title": "允许远程终端",

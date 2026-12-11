@@ -240,6 +240,8 @@ export interface HostDisks {
   toRemoteWrite: boolean;
   /** 只挂这几个到对方电脑上（空的是全部） */
   toRemoteOnly: string[];
+  /** 退出远程后保留挂着的盘（默认 false：断开就卸掉） */
+  keep: boolean;
 }
 
 /** 主窗口里对本机和 Airhand 本身的操作（与 Rust 的 Action 对应，以 cmd 区分） */
@@ -257,6 +259,7 @@ export type HostAction =
   | { cmd: "setVirtualSound"; on: boolean }
   | { cmd: "setShareDisks"; on: boolean; write: boolean; only: string[] }
   | { cmd: "setShareToRemote"; on: boolean; write: boolean; only: string[] }
+  | { cmd: "setKeepDisks"; on: boolean }
   | { cmd: "setAutostart"; on: boolean }
   | { cmd: "startService" }
   | { cmd: "setPauseAwdl"; on: boolean }

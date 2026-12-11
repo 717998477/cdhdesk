@@ -561,6 +561,10 @@ enum Action {
         write: bool,
         only: Vec<String>,
     },
+    /// 退出远程后把挂着的盘留着（默认关：断开就卸掉）
+    SetKeepDisks {
+        on: bool,
+    },
     /// 把我的盘挂到对方的电脑上（反向共享）
     SetShareToRemote {
         on: bool,
@@ -669,6 +673,16 @@ fn do_action(app: &AppHandle, action: Action) {
                         hub.send_modify(|_| {});
                     }
                     Err(e) => warn!("can't save the shared disks: {e:#}"),
+                }
+            });
+        }
+        Action::SetKeepDisks { on } => {
+            let hub = state.hub.clone();
+            std::thread::spawn(move || {
+                if let Err(e) = config::save_keep_disks(on) {
+                    warn!("can't save keep_disks: {e:#}");
+                } else {
+                    hub.send_modify(|_| {});
                 }
             });
         }

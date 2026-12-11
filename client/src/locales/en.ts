@@ -216,6 +216,8 @@ const en: Record<MsgKey, Msg> = {
   "disks.reverseDrive": "Mount this disk there",
   "disks.reverseWrite": "Let the other side write",
   "disks.reverseWriteHint": "Off means read-only: the other side can look but can't change anything.",
+  "disks.keep": "Keep mounted disks after disconnecting",
+  "disks.keepHint": "Off (default): the remote disks are unmounted as soon as you disconnect. On: they stay until you unmount them yourself.",
   "lockOnEnd.title": "Lock the screen when remote control ends",
   "lockOnEnd.hint": "Locks this computer after the controller disconnects (if it dropped, after 30 seconds for it to reconnect), which also ends privacy mode",
   "remoteTerminal.title": "Allow remote terminal",

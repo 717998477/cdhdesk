@@ -183,6 +183,8 @@ pub struct DisksView {
     pub to_remote_write: bool,
     /// 只挂这几个到对方电脑上（空的是全部）
     pub to_remote_only: Vec<String>,
+    /// 退出远程后保留挂着的盘（默认关：断开就自动卸掉）
+    pub keep: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -295,6 +297,7 @@ fn disks() -> Option<DisksView> {
         to_remote: s.share_to_remote,
         to_remote_write: s.share_to_remote_write,
         to_remote_only: s.share_to_remote_only,
+        keep: s.keep_disks,
     })
 }
 

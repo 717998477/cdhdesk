@@ -139,6 +139,10 @@ impl DiskMounter for Mounter {
     }
 
     fn closed(&self, sid: u32) {
+        // 设置里勾了"退出远程后保留磁盘"就留着；默认是断开就卸
+        if crate::config::settings_now().keep_disks {
+            return;
+        }
         let _ = self.unmount(sid);
     }
 }

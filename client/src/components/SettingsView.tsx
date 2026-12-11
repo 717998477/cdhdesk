@@ -407,6 +407,12 @@ function DiskSharing({ disks }: { disks: NonNullable<HostState["disks"]> }) {
           />
         </>
       )}
+      <ToggleRow
+        title={t("disks.keep")}
+        desc={t("disks.keepHint")}
+        checked={disks.keep}
+        onChange={(on) => hostAction({ cmd: "setKeepDisks", on })}
+      />
     </Group>
   );
 }
