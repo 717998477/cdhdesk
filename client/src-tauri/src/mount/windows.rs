@@ -243,7 +243,10 @@ impl FileSystemContext for RemoteFs {
     ) -> winfsp::Result<Self::FileContext> {
         let path = to_path(file_name);
         let dir = create_options & FILE_DIRECTORY_FILE != 0;
+        // 打开目录只当读：Explorer 会带着写/删的意图来开目录，对着只读的共享盘就被拒，
+        // 结果整个盘显示"位置不可用"（要写的东西走 create / write 那些回调）
         let write = !self.read_only
+            && !dir
             && granted_access
                 & (FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_WRITE_EA | FILE_WRITE_ATTRIBUTES
                     | DELETE)
@@ -267,11 +270,12 @@ impl FileSystemContext for RemoteFs {
             _ => return Err(nt(STATUS_UNEXPECTED_IO_ERROR)),
         };
         fill(&entry, file_info.as_mut());
+        let dir = dir || entry.dir;
         Ok(Handle {
             id,
-            dir: entry.dir,
+            dir,
             path: wire,
-            listing: entry.dir.then(DirBuffer::new),
+            listing: dir.then(DirBuffer::new),
             delete: AtomicBool::new(false),
         })
     }
@@ -317,11 +321,12 @@ impl FileSystemContext for RemoteFs {
             _ => return Err(nt(STATUS_UNEXPECTED_IO_ERROR)),
         };
         fill(&entry, file_info.as_mut());
+        let dir = dir || entry.dir;
         Ok(Handle {
             id,
-            dir: entry.dir,
+            dir,
             path,
-            listing: entry.dir.then(DirBuffer::new),
+            listing: dir.then(DirBuffer::new),
             delete: AtomicBool::new(false),
         })
     }
@@ -752,6 +757,14 @@ fn reply_of(m: &DiskMsg) -> String {
             format!("错 {error:?}，{}", if entry.is_some() { "有这项" } else { "没这项" })
         }
         DiskMsg::ListReply { entries, error, .. } => format!("错 {error:?}，{} 项", entries.len()),
+        DiskMsg::OpenReply { entry, error, id, .. } => format!(
+            "错 {error:?}，句柄 {}，{}",
+            if id.is_some() { "有" } else { "无" },
+            match entry {
+                Some(e) => format!("条目（{}）", if e.dir { "目录" } else { "文件" }),
+                None => "没条目".to_string(),
+            }
+        ),
         DiskMsg::Reply { error, .. } => format!("错 {error:?}"),
         _ => "其它答复".into(),
     }
