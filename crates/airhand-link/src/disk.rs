@@ -201,18 +201,31 @@ impl Inner {
                 truncate,
             } => {
                 let r = self.open(&path, write, create, dir, truncate);
+                // 诊断：哪个进程答的、共享了几个根、拼出来的本机路径
+                let labels: Vec<String> = {
+                    let st = self.state.lock().unwrap();
+                    st.roots.iter().map(|r| r.label.clone()).collect()
+                };
+                let p = self.resolve(&path).ok();
+                let detail = Some(format!(
+                    "pid={} roots={labels:?} path={path:?} → {:?} dir={dir} write={write}",
+                    std::process::id(),
+                    p,
+                ));
                 match r {
                     Ok((id, entry)) => Some(DiskMsg::OpenReply {
                         req,
                         id: Some(id),
                         entry: Some(entry),
                         error: None,
+                        detail,
                     }),
                     Err(e) => Some(DiskMsg::OpenReply {
                         req,
                         id: None,
                         entry: None,
                         error: Some(e),
+                        detail,
                     }),
                 }
             }
@@ -431,6 +444,7 @@ impl Inner {
                 }
             }
         }
+        let dir = dir || p.is_dir();
         let handle = if dir {
             // 只确认这个目录读得动；句柄不占，读/写本来就走不到这里（见 with_handle）
             std::fs::read_dir(&p).map_err(|e| io_error(&e))?;

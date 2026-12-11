@@ -188,6 +188,9 @@ pub enum DiskMsg {
         entry: Option<DiskEntry>,
         #[cbor(n(3), default)]
         error: Option<DiskError>,
+        /// 被控端自己写的一句诊断（哪个进程、共享了几个根、拼出来的本机路径）
+        #[cbor(n(4), default)]
+        detail: Option<String>,
     },
     /// 从 `offset` 读最多 `len` 字节
     #[n(8)]
@@ -464,6 +467,7 @@ mod tests {
                 id: Some(7),
                 entry: Some(entry.clone()),
                 error: None,
+                detail: None,
             },
             DiskMsg::Read {
                 req: 5,

@@ -757,12 +757,16 @@ fn reply_of(m: &DiskMsg) -> String {
             format!("错 {error:?}，{}", if entry.is_some() { "有这项" } else { "没这项" })
         }
         DiskMsg::ListReply { entries, error, .. } => format!("错 {error:?}，{} 项", entries.len()),
-        DiskMsg::OpenReply { entry, error, id, .. } => format!(
-            "错 {error:?}，句柄 {}，{}",
+        DiskMsg::OpenReply { entry, error, id, detail, .. } => format!(
+            "错 {error:?}，句柄 {}，{}{}",
             if id.is_some() { "有" } else { "无" },
             match entry {
                 Some(e) => format!("条目（{}）", if e.dir { "目录" } else { "文件" }),
                 None => "没条目".to_string(),
+            },
+            match detail {
+                Some(d) => format!("；{d}"),
+                None => String::new(),
             }
         ),
         DiskMsg::Reply { error, .. } => format!("错 {error:?}"),
@@ -854,8 +858,14 @@ fn run(
     // 真的挂上了（start 只是把分发线程拉起来，不等它返回）
     let _ = ready.send(Ok(letter.to_string()));
     let _ = stop.recv();
-    host.unmount();
     host.stop();
+    // 停掉分发线程之后摘挂载点；Explorer 还握着文件时第一次会失败，重试几秒
+    for i in 0..20 {
+        if host.unmount().is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(if i < 5 { 100 } else { 300 }));
+    }
 }
 
 /// 反向共享：对方共享过来的盘逐个挂成本机的盘符；对方断开就把它们卸掉
