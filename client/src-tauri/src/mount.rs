@@ -55,9 +55,9 @@ impl DiskMounter for Mounter {
         {
             let key = (sid, root.name.clone());
             let mut mounts = self.mounts.lock().unwrap();
-            // 同一个根再挂一次就换掉旧的，别的盘不动
+            // 同一个根再挂一次就换掉旧的，别的盘不动（卸在别的线程做，等它退出不会卡住界面）
             if let Some(mut old) = mounts.remove(&key) {
-                old.unmount();
+                std::thread::spawn(move || old.unmount());
             }
             let mounted = windows::mount(disk, root.clone(), letter, read_only)?;
             let info = MountInfo {
@@ -81,7 +81,7 @@ impl DiskMounter for Mounter {
         let keys: Vec<_> = mounts.keys().filter(|(s, _)| *s == sid).cloned().collect();
         for key in keys {
             if let Some(mut m) = mounts.remove(&key) {
-                m.unmount();
+                std::thread::spawn(move || m.unmount());
             }
         }
         Ok(())
@@ -91,7 +91,7 @@ impl DiskMounter for Mounter {
         let mut mounts = self.mounts.lock().unwrap();
         for key in [(sid, root.to_string())] {
             if let Some(mut m) = mounts.remove(&key) {
-                m.unmount();
+                std::thread::spawn(move || m.unmount());
             }
         }
         Ok(())

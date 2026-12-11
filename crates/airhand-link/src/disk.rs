@@ -49,7 +49,8 @@ const MAX_OPS: usize = 16;
 
 /// 一个打开着的句柄
 struct Handle {
-    file: File,
+    /// 目录没有文件句柄（Windows 上 `File::open` 打开目录会被拒，以前就是这个让所有目录打不开）
+    file: Option<File>,
     path: PathBuf,
     dir: bool,
     write: bool,
@@ -219,10 +220,13 @@ impl Inner {
                 let len = len.min(READ_MAX) as usize;
                 let mut buf = vec![0u8; len];
                 let r = self.with_handle(id, |h| {
-                    h.file.seek(SeekFrom::Start(offset))?;
+                    let file = h.file.as_mut().ok_or_else(|| {
+                        std::io::Error::from(std::io::ErrorKind::InvalidInput)
+                    })?;
+                    file.seek(SeekFrom::Start(offset))?;
                     let mut done = 0;
                     while done < len {
-                        let n = h.file.read(&mut buf[done..])?;
+                        let n = file.read(&mut buf[done..])?;
                         if n == 0 {
                             break;
                         }
@@ -255,8 +259,11 @@ impl Inner {
                 let r = self
                     .check_write(id)
                     .and_then(|()| self.with_handle(id, |h| {
-                        h.file.seek(SeekFrom::Start(offset))?;
-                        h.file.write_all(&data)?;
+                        let file = h.file.as_mut().ok_or_else(|| {
+                            std::io::Error::from(std::io::ErrorKind::InvalidInput)
+                        })?;
+                        file.seek(SeekFrom::Start(offset))?;
+                        file.write_all(&data)?;
                         Ok(())
                     }));
                 match r {
@@ -281,7 +288,10 @@ impl Inner {
                 let r = self
                     .check_write(id)
                     .and_then(|()| self.with_handle(id, |h| {
-                        h.file.set_len(size)?;
+                        let file = h.file.as_mut().ok_or_else(|| {
+                            std::io::Error::from(std::io::ErrorKind::InvalidInput)
+                        })?;
+                        file.set_len(size)?;
                         Ok(())
                     }));
                 Some(match r {
@@ -422,9 +432,10 @@ impl Inner {
             }
         }
         let handle = if dir {
+            // 只确认这个目录读得动；句柄不占，读/写本来就走不到这里（见 with_handle）
+            std::fs::read_dir(&p).map_err(|e| io_error(&e))?;
             Handle {
-                // 目录也用文件句柄占位：读、写都会被拒绝
-                file: File::open(&p).map_err(|e| io_error(&e))?,
+                file: None,
                 path: p.clone(),
                 dir: true,
                 write: false,
@@ -442,7 +453,7 @@ impl Inner {
                 opt.truncate(true);
             }
             Handle {
-                file: opt.open(&p).map_err(|e| io_error(&e))?,
+                file: Some(opt.open(&p).map_err(|e| io_error(&e))?),
                 path: p.clone(),
                 dir: false,
                 write,
