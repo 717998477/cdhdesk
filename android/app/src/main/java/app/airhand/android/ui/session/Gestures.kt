@@ -15,13 +15,12 @@ import kotlin.math.min
  * **触控板**（默认用于电脑）：屏幕当触控板用，本机画出指针
  * * 单指滑动 = 移动指针（慢速精细、快速加速）
  * * 单击 = 左键单击；双击 = 双击
- * * 长按 = 右键
- * * 点一下再按住拖动（双击不松开）= 按住左键拖动（选文字、拖窗口）
+ * * 长按 1 秒 = 按住左键开始拖动（选文字、拖窗口）；拖着划过就一直在拖，松手才放开
  * * 双指点击 = 右键；双指拖动 = 滚动（速度、松手后的惯性见 [touchScrollPercent]、[touchScrollFling]）
  * * 双指捏合 = 放大画面（放大后画面跟着指针走）
  *
  * **触屏**（电脑也可以选）：点哪里就是哪里
- * * 单击 = 在那里单击；长按 = 在那里右键
+ * * 单击 = 在那里单击；长按 1 秒 = 在那里按住左键开始拖动
  * * 单指拖动 = 按住左键拖动
  * * 双指拖动 = 滚动；双指捏合 = 放大 / 移动画面；双指点击 = 右键
  *
@@ -102,7 +101,7 @@ class Gestures(
             if (!v) stopFling()
         }
 
-    /** 按着左键拖动着（触屏拖动、触控板的"点一下再按住拖动"） */
+    /** 按着左键拖动着（触屏拖动、触控板长按 1 秒开始的拖动） */
     val pressing: Boolean
         get() = dragging
 
@@ -134,7 +133,6 @@ class Gestures(
 
     /** 触屏方式下拖动在转视角（没按着左键） */
     private var looking = false
-    private var doubleTapDrag = false
     private var longTimer: Any? = null
 
     // 直通模式：按下稍等一下再发，第二个手指很快落下就当作缩放，不点到对方
@@ -162,11 +160,6 @@ class Gestures(
     private val touchIds = HashMap<Int, Int>()
     private val touchPos = HashMap<Int, Pair<Float, Float>>()
 
-    // 上一次单击（触控板的"点一下再按住拖动"）
-    private var lastTapT = -10_000L
-    private var lastTapX = 0f
-    private var lastTapY = 0f
-
     // ───────────── 事件 ─────────────
 
     fun down(p: P, t: Long) {
@@ -187,14 +180,12 @@ class Gestures(
         longFired = false
         dragging = false
         looking = false
-        doubleTapDrag = false
         when (mode) {
             // 多点触摸方式在函数开头已经处理完了
             Mode.MULTITOUCH -> {}
             Mode.TRACKPAD -> {
-                // 「点一下再按住拖」：两次按下之间放宽到 [TAP_DRAG_MS]，手慢一点也还是拖动，不会变成右键
-                doubleTapDrag = t - lastTapT < TAP_DRAG_MS && hypot(p.x - lastTapX, p.y - lastTapY) < slop * 6
-                if (!doubleTapDrag) longTimer = timers.after(LONG_PRESS_MS) { onLongPress() }
+                // 按住 1 秒不动 = 按住左键开始拖动（见 [onLongPress]）
+                longTimer = timers.after(LONG_PRESS_MS) { onLongPress() }
             }
             Mode.TOUCH -> {
                 // 相对移动时（游戏）按下不挪光标，不然视角会跳一下
@@ -229,6 +220,10 @@ class Gestures(
     /** 正在转视角（开着游戏按键、被控端隐藏了光标） */
     private val turning: Boolean get() = relative && lookGain != null
 
+    /**
+     * 长按 1 秒：按住左键开始拖动（选文字、拖窗口），不再是右键。
+     * 转视角时（开着游戏按键、被控端隐藏了光标）不按左键：那是在看画面，不该开火。
+     */
     private fun onLongPress() {
         longTimer = null
         if (kind != Kind.ONE || moved || turning) return
@@ -237,13 +232,21 @@ class Gestures(
         when (mode) {
             // 多点触摸方式在函数开头已经处理完了
             Mode.MULTITOUCH -> {}
-            Mode.TRACKPAD -> click(RIGHT)
+            Mode.TRACKPAD -> startDrag()
             Mode.TOUCH -> {
                 out.ripple(startX, startY)
-                click(RIGHT)
+                startDrag()
             }
             Mode.PASSTHROUGH -> {}
         }
+    }
+
+    /** 按住左键（长按之后手指接着动就是拖） */
+    private fun startDrag() {
+        if (relative) return
+        out.move(cursorX, cursorY)
+        out.button(LEFT, true)
+        dragging = true
     }
 
     private fun click(button: String) {
@@ -313,13 +316,8 @@ class Gestures(
             when (mode) {
                 // 多点触摸方式在函数开头已经处理完了
                 Mode.MULTITOUCH -> {}
-                Mode.TRACKPAD -> if (doubleTapDrag) {
-                    out.haptic()
-                    if (!relative) out.move(cursorX, cursorY)
-                    out.button(LEFT, true)
-                    dragging = true
-                }
-                Mode.TOUCH -> if (!longFired) {
+                Mode.TRACKPAD -> {}
+                Mode.TOUCH -> if (!dragging) {
                     if (relative && lookGain != null) {
                         looking = true
                     } else {
@@ -466,9 +464,6 @@ class Gestures(
                         out.button(LEFT, false)
                     } else if (!moved && !longFired && t - startT < TAP_MS) {
                         click(LEFT)
-                        lastTapT = t
-                        lastTapX = p.x
-                        lastTapY = p.y
                     }
                 }
                 Mode.TOUCH -> {
@@ -585,11 +580,9 @@ class Gestures(
 
         /** 同时传给对方的触摸点上限（协议的 MAX_TOUCH_POINTS） */
         const val MAX_TOUCH = 10
-        // 长按 = 右键。手指在屏幕上停着不动太容易误触（拖窗口时经常被当成右键），放宽到 2.5 秒
-        const val LONG_PRESS_MS = 2500L
+        /** 长按多久开始拖动：1 秒（以前长按是右键，太容易误触；现在按住不动 1 秒就是选中/拖窗口） */
+        const val LONG_PRESS_MS = 1000L
         const val TAP_MS = 350L
-        /** 「点一下再按住拖」两次按下之间的最长时间：比双击的 300ms 宽松，免得手慢变成长按（右键） */
-        const val TAP_DRAG_MS = 1000L
         const val DOUBLE_TAP_MS = 300L
         const val TWO_TAP_MS = 300L
         const val THREE_TAP_MS = 400L

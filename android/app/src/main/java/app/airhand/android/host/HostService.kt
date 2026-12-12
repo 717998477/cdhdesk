@@ -25,6 +25,7 @@ import app.airhand.android.core.Code
 import app.airhand.android.core.Native
 import app.airhand.android.core.Problem
 import app.airhand.android.core.ServerState
+import app.airhand.android.core.Trace
 import app.airhand.android.data.HostCode
 import app.airhand.android.data.Pairing
 import app.airhand.android.ui.MainActivity
@@ -226,7 +227,10 @@ class HostService : Service() {
             }
             "clipboard" -> app.clipboard.write(e.optString("text"))
             // 控制端复制了文件：放进手机的剪贴板（别的应用读的时候才取），通知里可以保存到下载
-            "clipboardFiles" -> e.optJSONArray("items")?.let { ClipFiles.apply(this, e.optLong("key"), it) }
+            "clipboardFiles" -> e.optJSONArray("items")?.let {
+                Trace.log("files", "控制端发来 ${it.length()} 项 key=${e.optLong("key")}")
+                ClipFiles.apply(this, e.optLong("key"), it)
+            }
             // 第一次连上服务器：记下它的证书指纹（不重新连接）
             "serverTrust" -> app.settings.learnTrust(e.optString("server"), e.optString("fp"))
             "identity" -> app.settings.learnIdentity(e.optString("key"))
@@ -458,8 +462,10 @@ class HostService : Service() {
                 ClipFiles.closeFds(files)
                 return false
             }
+            val ok = HostState.value.viewers.isNotEmpty()
+            Trace.log("files", "交给正在控制本机的设备：${files.length()} 个，有人在看=$ok")
             Native.hostCall(h, JSONObject().put("op", "offerFiles").put("files", files).toString())
-            return HostState.value.viewers.isNotEmpty()
+            return ok
         }
 
         /** 手机自己复制了文本（只有应用在前台时读得到）：发给正在控制本机的设备 */

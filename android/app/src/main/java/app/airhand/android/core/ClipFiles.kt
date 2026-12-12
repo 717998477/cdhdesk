@@ -12,6 +12,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.Log
@@ -24,6 +25,7 @@ import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
 import java.io.OutputStream
 import java.util.concurrent.ConcurrentHashMap
 
@@ -75,6 +77,7 @@ object ClipFiles {
     /** 对方复制了文件：放进剪贴板、弹通知，告诉对方放好了 */
     fun apply(context: Context, key: Long, items: JSONArray) {
         val entries = (0 until items.length()).map { Entry.parse(items.getJSONObject(it)) }
+        Trace.log("files", "对方发来 ${entries.size} 项 key=$key: " + entries.joinToString { "${it.kind}:${it.name}(${it.size})" })
         offers[key] = entries
         while (offers.size > 8) offers.keys.minOrNull()?.let { offers.remove(it) }
         val files = entries.filter { it.kind == "file" }
@@ -85,7 +88,10 @@ object ClipFiles {
                 for (f in files.drop(1)) clip.addItem(ClipData.Item(uri(context, key, f)))
                 cm.setPrimaryClip(clip)
             }
-        }.onFailure { Log.w(TAG, "can't put the files on the clipboard", it) }
+        }.onFailure {
+            Log.w(TAG, "can't put the files on the clipboard", it)
+            Trace.log("files", "放进剪贴板失败", it)
+        }
         Native.filesReady(key)
         notifyOffer(context, key, entries)
     }
@@ -118,9 +124,15 @@ object ClipFiles {
 
     /** 把对方的公告 `key` 里的东西都保存到"下载/Airhand"（文件夹里的也是）。在后台做 */
     fun save(context: Context, key: Long) {
-        val entries = offers[key] ?: return
+        val entries = offers[key]
+        if (entries == null) {
+            // 菜单里的"从电脑下载文件"按的是对方"最近发来的那批"，那个 key 已经不在了（换过会话 / 被挤掉）
+            Trace.log("files", "保存失败：没有 key=$key 的公告（还留着 ${offers.keys}）")
+            return
+        }
         val app = context.applicationContext
         scope.launch {
+            Trace.log("files", "开始保存 key=$key 的 ${entries.size} 项，目标 ${downloadRoot(app)}")
             var failed: String? = null
             for (item in entries) {
                 when (item.kind) {
@@ -141,6 +153,7 @@ object ClipFiles {
                     }
                 }
             }
+            Trace.log("files", if (failed != null) "保存结束：$failed 失败" else "保存结束：都存好了")
             val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val n = NotificationCompat.Builder(app, CHANNEL)
                 .setSmallIcon(R.drawable.ic_stat_airhand)
@@ -164,9 +177,11 @@ object ClipFiles {
             val (out, done) = open(context, dirs, e.name)
             out.use { copy(key, path, e, it) }
             done()
+            Trace.log("files", "已存 ${e.name}（${e.size} 字节）")
             true
         }.getOrElse {
             Log.w(TAG, "saving ${e.name} failed", it)
+            Trace.log("files", "存 ${e.name} 失败", it)
             false
         }
     }
@@ -192,6 +207,11 @@ object ClipFiles {
         val dir = File(legacyDir(context), dirs.joinToString(File.separator)).apply { mkdirs() }
         return Pair(File(dir, name).outputStream()) {}
     }
+
+    /** 对方的文件存到哪儿（给日志看的） */
+    private fun downloadRoot(context: Context) =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) "Download/Airhand"
+        else legacyDir(context).absolutePath
 
     /** Android 9 及更早存在哪里（应用自己的下载目录，不要存储权限） */
     private fun legacyDir(context: Context) =
@@ -224,6 +244,7 @@ object ClipFiles {
      */
     fun offer(context: Context, uris: List<Uri>, send: (JSONArray) -> Boolean): Boolean {
         val files = JSONArray()
+        Trace.log("files", "要发 ${uris.size} 个文件")
         for (uri in uris) {
             runCatching {
                 var name = uri.lastPathSegment ?: "file"
@@ -234,17 +255,56 @@ object ClipFiles {
                         if (!c.isNull(1)) size = c.getLong(1)
                     }
                 }
-                val pfd = context.contentResolver.openFileDescriptor(uri, "r") ?: return@runCatching
-                if (size < 0) size = pfd.statSize
-                if (size < 0) {
-                    pfd.close()
+                name = name.replace('/', '_')
+                val pfd = context.contentResolver.openFileDescriptor(uri, "r")
+                if (pfd == null) {
+                    Trace.log("files", "$name：打不开（$uri）")
                     return@runCatching
                 }
-                files.put(JSONObject().put("name", name.replace('/', '_')).put("size", size).put("fd", pfd.detachFd()))
-            }.onFailure { Log.w(TAG, "can't open a shared file", it) }
+                if (size < 0) size = pfd.statSize
+                val fd = if (size >= 0) {
+                    pfd.detachFd()
+                } else {
+                    // 有些来源（相册、网盘）不问大小：先抄一份到缓存里，才知道多大
+                    pfd.close()
+                    val copy = copyToCache(context, uri, name)
+                    if (copy == null) {
+                        Trace.log("files", "$name：不知道多大，也抄不下来")
+                        return@runCatching
+                    }
+                    size = copy.length()
+                    ParcelFileDescriptor.open(copy, ParcelFileDescriptor.MODE_READ_ONLY).detachFd()
+                }
+                files.put(JSONObject().put("name", name).put("size", size).put("fd", fd))
+                Trace.log("files", "$name：$size 字节，交给对方")
+            }.onFailure {
+                Log.w(TAG, "can't open a shared file", it)
+                Trace.log("files", "打不开分享的文件", it)
+            }
         }
-        if (files.length() == 0) return false
-        return send(files)
+        if (files.length() == 0) {
+            Trace.log("files", "没有能发的文件")
+            return false
+        }
+        val ok = send(files)
+        Trace.log("files", if (ok) "已交给对方（${files.length()} 个）" else "对方没收下")
+        return ok
+    }
+
+    /** 不知道大小的文件抄到缓存里（抄好的文件留着，文件描述符靠它）；抄坏了返回 null */
+    private fun copyToCache(context: Context, uri: Uri, name: String): File? = runCatching {
+        val dir = File(context.cacheDir, "share").apply { mkdirs() }
+        // 上次抄的，超过一天就清掉
+        val old = System.currentTimeMillis() - 24 * 3600_000L
+        dir.listFiles()?.forEach { if (it.lastModified() < old) it.delete() }
+        val f = File(dir, name)
+        val input = context.contentResolver.openInputStream(uri) ?: error("can't read $uri")
+        input.use { i -> FileOutputStream(f).use { o -> i.copyTo(o) } }
+        f
+    }.getOrElse {
+        Log.w(TAG, "can't copy a shared file", it)
+        Trace.log("files", "抄不下来", it)
+        null
     }
 
     /** 关掉没交到 Rust 的文件列表里的文件描述符（见 [offer]） */

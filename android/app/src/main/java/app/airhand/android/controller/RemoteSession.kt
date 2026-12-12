@@ -23,6 +23,7 @@ import app.airhand.android.core.Quality
 import app.airhand.android.core.ServerState
 import app.airhand.android.core.Stats
 import app.airhand.android.core.SystemAction
+import app.airhand.android.core.Trace
 import app.airhand.android.core.optStringOrNull
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -562,13 +563,24 @@ class RemoteSession(
                 val items = e.optJSONArray("items") ?: return
                 if (h == 0L || s < 0) return
                 scope.launch(Dispatchers.IO) {
-                    val cmd = JSONObject().put("cmd", "remoteFiles").put("sid", s).put("clip", e.optInt("clip"))
-                    val r = runCatching { JSONObject(Native.ctlCall(h, cmd.toString())) }.getOrNull() ?: return@launch
-                    if (r.has("ok")) {
-                        val key = r.getLong("ok")
-                        lastFilesKey = key
-                        ClipFiles.apply(app, key, items)
+                    val clip = e.optInt("clip")
+                    Trace.log("files", "对方复制了文件：clip=$clip 项数=${items.length()}")
+                    val cmd = JSONObject().put("cmd", "remoteFiles").put("sid", s).put("clip", clip)
+                    val text = runCatching { Native.ctlCall(h, cmd.toString()) }.getOrElse {
+                        Trace.log("files", "remoteFiles 调用失败", it)
+                        return@launch
                     }
+                    val r = runCatching { JSONObject(text) }.getOrElse {
+                        Trace.log("files", "remoteFiles 回的东西看不懂：$text")
+                        return@launch
+                    }
+                    val key = if (r.has("ok")) r.getLong("ok") else -1L
+                    if (key < 0) {
+                        Trace.log("files", "对方那边取不到这批文件：$text")
+                        return@launch
+                    }
+                    lastFilesKey = key
+                    ClipFiles.apply(app, key, items)
                 }
             }
             "fileError" -> Log.w(TAG, "a clipboard file couldn't be transferred: ${e.optString("name")} (${e.optString("error")})")
@@ -633,7 +645,13 @@ class RemoteSession(
             return false
         }
         val cmd = JSONObject().put("cmd", "offerFiles").put("sid", s).put("files", files)
-        return !Native.ctlCall(h, cmd.toString()).contains("\"err\"")
+        val text = runCatching { Native.ctlCall(h, cmd.toString()) }.getOrElse {
+            Trace.log("files", "offerFiles 调用失败", it)
+            return false
+        }
+        val ok = !text.contains("\"err\"")
+        Trace.log("files", "offerFiles 回：$text（${if (ok) "收下了" else "没收下"}）")
+        return ok
     }
 
     private fun currentSettings(): Quality {

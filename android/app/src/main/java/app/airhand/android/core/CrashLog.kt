@@ -107,11 +107,15 @@ object CrashLog {
 
     /** 全部记录，新的在前，连起来不超过 [MAX_EXPORT] 个字符（太多时只要新的）。会读文件，别在主线程调用 */
     fun export(): String {
-        synchronized(lock) {
+        val crashes = synchronized(lock) {
             val d = dir ?: return ""
             val texts = records(d).mapNotNull { r -> runCatching { r.file.readText() }.getOrNull()?.takeIf { it.isNotBlank() } }
-            return joinRecords(texts, MAX_EXPORT)
+            joinRecords(texts, MAX_EXPORT)
         }
+        // 后面带上运行记录（文件互传这些"没反应"的问题都在里面）
+        val trace = Trace.text()
+        if (trace.isBlank()) return crashes
+        return crashes + "\n\n===== 运行记录 trace.log（新的在后）=====\n" + trace + "\n"
     }
 
     /** 删掉全部记录。会删文件，别在主线程调用 */

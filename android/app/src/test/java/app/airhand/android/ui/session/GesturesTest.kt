@@ -144,27 +144,39 @@ class GesturesTest {
     }
 
     @Test
-    fun trackpadLongPressIsARightClick() {
+    fun trackpadLongPressStartsDragging() {
+        // 长按 1 秒 = 按住左键，接着划就是拖（选文字、拖窗口），松手才放开
         g.mode = Gestures.Mode.TRACKPAD
         g.down(p(100f, 100f), 0)
         timers.advance(Gestures.LONG_PRESS_MS + 10)
-        g.up(p(100f, 100f), 600)
-        assertEquals(listOf("right down", "right up"), buttons())
+        g.move(listOf(p(160f, 110f)), 1100)
+        g.move(listOf(p(260f, 120f)), 1200)
+        g.up(p(260f, 120f), 1300)
+        assertEquals(listOf("left down", "left up"), buttons())
+        val i = log.indexOf("left down")
+        assertTrue("$log", log.subList(i, log.size).count { it.startsWith("move") } >= 2)
+        // 长按之后松手不再补一次单击
+        assertEquals(1, buttons().count { it == "left down" })
     }
 
     @Test
-    fun trackpadTapThenHoldDrags() {
+    fun trackpadLongPressThatNeverMovesDoesNotClick() {
+        g.mode = Gestures.Mode.TRACKPAD
+        g.down(p(100f, 100f), 0)
+        timers.advance(Gestures.LONG_PRESS_MS + 10)
+        g.up(p(100f, 100f), 1600)
+        // 按住又松开：只按下 / 抬起左键，不额外点击（长按不再是右键）
+        assertEquals(listOf("left down", "left up"), buttons())
+    }
+
+    @Test
+    fun trackpadTwoTapsAreTwoClicks() {
         g.mode = Gestures.Mode.TRACKPAD
         g.down(p(100f, 100f), 0)
         g.up(p(100f, 100f), 60)
         g.down(p(102f, 101f), 150)
-        g.move(listOf(p(160f, 101f)), 200)
-        g.move(listOf(p(220f, 101f)), 250)
-        g.up(p(220f, 101f), 300)
+        g.up(p(102f, 101f), 200)
         assertEquals(listOf("left down", "left up", "left down", "left up"), buttons())
-        // 拖动期间指针在动
-        val i = log.indexOfLast { it == "left down" }
-        assertTrue(log.subList(i, log.size).any { it.startsWith("move") })
     }
 
     @Test
@@ -256,13 +268,14 @@ class GesturesTest {
     }
 
     @Test
-    fun touchLongPressIsARightClickThere() {
+    fun touchLongPressStartsDraggingThere() {
         g.mode = Gestures.Mode.TOUCH
         g.down(p(250f, 125f), 0)
         timers.advance(Gestures.LONG_PRESS_MS + 10)
-        g.up(p(250f, 125f), 600)
-        assertEquals(listOf("right down", "right up"), buttons())
-        assertEquals(0.25f, g.cursorX, 0.001f)
+        g.move(listOf(p(300f, 125f)), 1100)
+        g.up(p(300f, 125f), 1200)
+        assertEquals(listOf("left down", "left up"), buttons())
+        assertEquals(0.3f, g.cursorX, 0.001f)
     }
 
     @Test

@@ -129,6 +129,7 @@ import app.airhand.android.core.Codec
 import app.airhand.android.core.GamepadSupport
 import app.airhand.android.core.OsKind
 import app.airhand.android.core.Preset
+import app.airhand.android.core.Trace
 import app.airhand.android.core.PrivacyState
 import app.airhand.android.core.SystemAction
 import app.airhand.android.data.Settings
@@ -863,6 +864,7 @@ private fun FilesPage(session: RemoteSession, onClose: () -> Unit) {
     val key = session.lastFilesKey
     // 发送：系统的文件选择器，选中的文件进对方的剪贴板（对方粘贴时才传）
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        Trace.log("files", "选择器回来：${uris?.size ?: 0} 个")
         if (!uris.isNullOrEmpty()) {
             val send: (JSONArray) -> Boolean = { files -> session.offerFiles(files) }
             if (!ClipFiles.offer(ctx, uris, send)) {
@@ -873,7 +875,11 @@ private fun FilesPage(session: RemoteSession, onClose: () -> Unit) {
         }
     }
     MenuRow(stringResource(R.string.files_send), stringResource(R.string.files_send_desc)) {
-        runCatching { pick.launch(arrayOf("*/*")) }
+        Trace.log("files", "点了发送文件（连着=${session.canOfferFiles()}）")
+        runCatching { pick.launch(arrayOf("*/*")) }.onFailure {
+            Trace.log("files", "打不开文件选择器", it)
+            Toast.makeText(ctx, R.string.files_send_failed, Toast.LENGTH_SHORT).show()
+        }
         onClose()
     }
     // 下载：对方刚发来的那批，存进手机的"下载/Airhand"
@@ -881,9 +887,12 @@ private fun FilesPage(session: RemoteSession, onClose: () -> Unit) {
         stringResource(R.string.files_download),
         if (key != null) stringResource(R.string.files_download_desc) else stringResource(R.string.files_none),
     ) {
+        Trace.log("files", "点了从电脑下载文件：key=$key")
         if (key != null) {
             ClipFiles.save(ctx, key)
             Toast.makeText(ctx, R.string.files_saved, Toast.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(ctx, R.string.files_none, Toast.LENGTH_SHORT).show()
         }
         onClose()
     }

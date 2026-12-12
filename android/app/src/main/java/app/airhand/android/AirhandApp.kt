@@ -23,6 +23,7 @@ import app.airhand.android.core.AccountApi
 import app.airhand.android.core.Code
 import app.airhand.android.core.CrashLog
 import app.airhand.android.core.Native
+import app.airhand.android.core.Trace
 import app.airhand.android.core.Updater
 import app.airhand.android.data.AccountStore
 import app.airhand.android.data.DeviceStore
@@ -86,6 +87,8 @@ class AirhandApp : Application() {
         super.onCreate()
         // 最先装上：之后哪里崩了（包括加载 Rust 库）都记得下来
         CrashLog.install(this)
+        // 文件互传这类"没反应"的问题，都记在 trace.log 里（设置 → 崩溃日志里能复制走）
+        Trace.install(this)
         instance = this
         Native.init(if (BuildConfig.DEBUG) "debug,quinn=info,rustls=info" else "info,quinn=warn")
         settings = SettingsStore(this)
