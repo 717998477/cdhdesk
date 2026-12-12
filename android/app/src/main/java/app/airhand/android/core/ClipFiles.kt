@@ -170,6 +170,23 @@ object ClipFiles {
         }
     }
 
+    /**
+     * 手机上的一个临时文件存进"下载/Airhand/…"（浏览电脑文件下载下来之后用，见 [DiskBrowser]）：
+     * 成功返回 null，失败返回原因。阻塞
+     */
+    fun saveLocalFile(context: Context, src: File, dirs: List<String>, name: String): String? =
+        runCatching {
+            val (out, done) = open(context, dirs, name)
+            out.use { o -> src.inputStream().use { it.copyTo(o, 64 * 1024) } }
+            done()
+            Trace.log("files", "已存 ${(dirs + name).joinToString("/")}（${src.length()} 字节）")
+            null
+        }.getOrElse {
+            Log.w(TAG, "saving ${src.name} failed", it)
+            Trace.log("files", "存 ${src.name} 失败", it)
+            it.message ?: it.toString()
+        }
+
     /** 一个文件存到"下载/Airhand/对方的路径"。阻塞 */
     private fun saveFile(context: Context, key: Long, e: Entry, path: List<String>): Boolean {
         val dirs = path.dropLast(1)

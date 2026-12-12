@@ -45,12 +45,14 @@ pub fn shared() -> Vec<ShareRoot> {
 }
 
 /// 同时最多做这么多个磁盘操作（多的排队）
-const MAX_OPS: usize = 16;
+const MAX_OPS: usize = 32;
 
 /// 一个打开着的句柄
 struct Handle {
-    /// 目录没有文件句柄（Windows 上 `File::open` 打开目录会被拒，以前就是这个让所有目录打不开）
-    file: Option<File>,
+    /// 目录没有文件句柄（Windows 上 `File::open` 打开目录会被拒，以前就是这个让所有目录打不开）。
+    /// 每个句柄单独一把锁：读写时把 `Arc` 抄出来就放开全局的 `state`，不然所有块都排成一队——
+    /// 一个来回才传一块，速度就被钉在"块大小 ÷ 来回时间"（一块 1MB、来回 15ms 就只有 60MB/s）
+    file: Option<Arc<Mutex<File>>>,
     path: PathBuf,
     dir: bool,
     write: bool,
@@ -238,10 +240,7 @@ impl Inner {
             DiskMsg::Read { req, id, offset, len } => {
                 let len = len.min(READ_MAX) as usize;
                 let mut buf = vec![0u8; len];
-                let r = self.with_handle(id, |h| {
-                    let file = h.file.as_mut().ok_or_else(|| {
-                        std::io::Error::from(std::io::ErrorKind::InvalidInput)
-                    })?;
+                let r = self.with_handle(id, |file| {
                     file.seek(SeekFrom::Start(offset))?;
                     let mut done = 0;
                     while done < len {
@@ -277,14 +276,13 @@ impl Inner {
                 let len = data.len() as u32;
                 let r = self
                     .check_write(id)
-                    .and_then(|()| self.with_handle(id, |h| {
-                        let file = h.file.as_mut().ok_or_else(|| {
-                            std::io::Error::from(std::io::ErrorKind::InvalidInput)
-                        })?;
-                        file.seek(SeekFrom::Start(offset))?;
-                        file.write_all(&data)?;
-                        Ok(())
-                    }));
+                    .and_then(|()| {
+                        self.with_handle(id, |file| {
+                            file.seek(SeekFrom::Start(offset))?;
+                            file.write_all(&data)?;
+                            Ok(())
+                        })
+                    });
                 match r {
                     Ok(()) => {
                         let entry = stat_handle(self, id).ok();
@@ -306,10 +304,7 @@ impl Inner {
             DiskMsg::Truncate { req, id, size } => {
                 let r = self
                     .check_write(id)
-                    .and_then(|()| self.with_handle(id, |h| {
-                        let file = h.file.as_mut().ok_or_else(|| {
-                            std::io::Error::from(std::io::ErrorKind::InvalidInput)
-                        })?;
+                    .and_then(|()| self.with_handle(id, |file| {
                         file.set_len(size)?;
                         Ok(())
                     }));
@@ -473,7 +468,9 @@ impl Inner {
                 opt.truncate(true);
             }
             Handle {
-                file: Some(opt.open(&p).map_err(|e| io_error(&e))?),
+                file: Some(Arc::new(Mutex::new(
+                    opt.open(&p).map_err(|e| io_error(&e))?,
+                ))),
                 path: p.clone(),
                 dir: false,
                 write,
@@ -497,18 +494,24 @@ impl Inner {
         }
     }
 
+    /// 拿到句柄的文件做一次读写：只在找句柄那一小会儿占着全局锁，真正的读写只用这个句柄自己的锁
+    /// （同一块盘的几个块可以同时读写了）
     fn with_handle<F>(&self, id: u32, f: F) -> Result<(), DiskError>
     where
-        F: FnOnce(&mut Handle) -> std::io::Result<()>,
+        F: FnOnce(&mut File) -> std::io::Result<()>,
     {
-        let mut st = self.state.lock().unwrap();
-        let Some(h) = st.handles.get_mut(&id) else {
-            return Err(DiskError::Closed);
+        let file = {
+            let st = self.state.lock().unwrap();
+            let Some(h) = st.handles.get(&id) else {
+                return Err(DiskError::Closed);
+            };
+            if h.dir {
+                return Err(DiskError::Invalid);
+            }
+            h.file.clone().ok_or(DiskError::Closed)?
         };
-        if h.dir {
-            return Err(DiskError::Invalid);
-        }
-        f(h).map_err(|e| io_error(&e))
+        let mut file = file.lock().unwrap();
+        f(&mut file).map_err(|e| io_error(&e))
     }
 }
 

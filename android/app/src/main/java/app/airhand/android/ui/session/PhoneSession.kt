@@ -862,6 +862,12 @@ private fun SubPage(title: String, onBack: () -> Unit, content: @Composable () -
 private fun FilesPage(session: RemoteSession, onClose: () -> Unit) {
     val ctx = LocalContext.current
     val key = session.lastFilesKey
+    // 浏览电脑文件（像文件管理器一样挑，选好了复制到手机）
+    var browsing by remember { mutableStateOf(false) }
+    if (browsing) {
+        DiskBrowser(session) { browsing = false }
+        return
+    }
     // 发送：系统的文件选择器，选中的文件进对方的剪贴板（对方粘贴时才传）
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         Trace.log("files", "选择器回来：${uris?.size ?: 0} 个")
@@ -881,6 +887,10 @@ private fun FilesPage(session: RemoteSession, onClose: () -> Unit) {
             Toast.makeText(ctx, R.string.files_send_failed, Toast.LENGTH_SHORT).show()
         }
         onClose()
+    }
+    MenuRow(stringResource(R.string.files_browse), stringResource(R.string.files_browse_desc)) {
+        Trace.log("files", "点了浏览电脑文件（连着=${session.canOfferFiles()}）")
+        browsing = true
     }
     // 下载：对方刚发来的那批，存进手机的"下载/Airhand"
     MenuRow(

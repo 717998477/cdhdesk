@@ -634,6 +634,17 @@
     <string name="tv_scale_fill">Fill (crop edges)</string>
     <string name="tv_scale_stretch">Stretch</string>
     <string name="cat_files">Files</string>
+    <string name="files_browse">Browse PC files</string>
+    <string name="files_browse_desc">Look through the PC like a file manager and copy files or folders to the phone</string>
+    <string name="files_up">Up</string>
+    <string name="files_copy">Copy to phone</string>
+    <string name="files_copying">Copying %1$s…</string>
+    <string name="files_copied">Copied %1$d file(s) to Downloads/Airhand</string>
+    <string name="files_copy_failed">Copy failed: %1$s</string>
+    <string name="files_empty">This folder is empty</string>
+    <string name="files_no_disk">The PC shares no disk (turn it on in Files on the PC)</string>
+    <string name="files_more">There is more, not listed yet</string>
+    <string name="files_browse_note">Tap a folder to go in; tap ⤓ on the right to copy it to the phone. Same channel as the mounted drive, so the same speed.</string>
     <string name="files_send">Send files</string>
     <string name="files_send_desc">Pick files on the phone and send them to the other side</string>
     <string name="files_download">Download from PC</string>

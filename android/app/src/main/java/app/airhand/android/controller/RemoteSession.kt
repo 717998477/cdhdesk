@@ -654,6 +654,28 @@ class RemoteSession(
         return ok
     }
 
+    /**
+     * 手机这边要问被控端磁盘的事（浏览 / 下载文件，见 [app.airhand.android.ui.session.DiskBrowser]）：
+     * 发一条 ctl 命令，回包原样返回（`ok` 或 `err`）。**阻塞**（读对方磁盘、等它回答），要在 IO 线程调；
+     * 没连着的时候返回 null
+     */
+    fun diskCall(cmd: JSONObject): JSONObject? {
+        val h = handle
+        val s = sid
+        if (h == 0L || s < 0 || closed || _phase.value != Phase.Live) return null
+        cmd.put("sid", s)
+        val text = runCatching { Native.ctlCall(h, cmd.toString()) }.getOrElse {
+            Trace.log("disk", "调用失败：$cmd", it)
+            return null
+        }
+        val r = runCatching { JSONObject(text) }.getOrElse {
+            Trace.log("disk", "回的东西看不懂：$text")
+            return null
+        }
+        if (!r.has("ok")) Trace.log("disk", "$cmd 失败：$text")
+        return r
+    }
+
     private fun currentSettings(): Quality {
         val q = quality.value.let { it.copy(maxShort = decodableMaxShort(it)) }
         return if (background) q.copy(fps = BACKGROUND_FPS) else q

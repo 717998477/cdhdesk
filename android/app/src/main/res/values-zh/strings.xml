@@ -627,6 +627,17 @@
     <string name="tv_scale_fill">铺满（裁掉边缘）</string>
     <string name="tv_scale_stretch">拉伸全屏</string>
     <string name="cat_files">文件互传</string>
+    <string name="files_browse">浏览电脑文件</string>
+    <string name="files_browse_desc">像文件管理器一样看电脑上的文件，选文件或文件夹复制到手机</string>
+    <string name="files_up">上一层</string>
+    <string name="files_copy">复制到手机</string>
+    <string name="files_copying">正在复制 %1$s…</string>
+    <string name="files_copied">已复制 %1$d 个文件到“下载/Airhand”</string>
+    <string name="files_copy_failed">复制失败：%1$s</string>
+    <string name="files_empty">这个文件夹是空的</string>
+    <string name="files_no_disk">电脑没有共享磁盘（在电脑上的“文件互传”里打开）</string>
+    <string name="files_more">还有更多，没有列完</string>
+    <string name="files_browse_note">点文件夹进去，点右边的 ⤓ 复制到手机；文本文件也能直接看大小。走的是挂载盘同一条通道，速度就是挂载盘的速度。</string>
     <string name="files_send">发送文件</string>
     <string name="files_send_desc">选手机上的文件发给对方，对方粘贴时开始传</string>
     <string name="files_download">从电脑下载文件</string>

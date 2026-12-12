@@ -131,6 +131,13 @@ pub enum Cmd {
         sid: u32,
         files: Vec<crate::files::FdFile>,
     },
+    /// 被控端共享了哪些盘（Android：浏览电脑的文件，见 [`DiskList`](Cmd::DiskList)）
+    DiskRoots { sid: u32 },
+    /// 列一个目录（`path` 是 `"C:\\Users"` 这样）：回复 `{"ok":{"entries":[...],"more":false}}`，
+    /// 每项是 `DiskEntry`（`name`/`dir`/`size`/`mtime`）
+    DiskList { sid: u32, path: String },
+    /// 把一个文件取到手机上的 `dest`（应用自己的目录，绝对路径）：回复 `{"ok":{"bytes":N}}`
+    DiskGet { sid: u32, path: String, dest: String },
     /// 对会话的操作
     #[serde(untagged)]
     Session(Command),
@@ -212,6 +219,11 @@ impl Ctl {
                     self.svc.offer_files(sid, Arc::new(provider), true)
                 }
             }
+            Cmd::DiskRoots { sid } => return self.disk(sid, airhand_proto::disk::DiskMsg::Roots { req: 0 }),
+            Cmd::DiskList { sid, path } => {
+                return self.disk(sid, airhand_proto::disk::DiskMsg::List { req: 0, path })
+            }
+            Cmd::DiskGet { sid, path, dest } => return self.disk_get(sid, path, dest),
             Cmd::Session(c) => {
                 if let Command::Disconnect { sid } = c
                     && let Some(q) = self.sessions.lock().unwrap().remove(&sid)
@@ -224,6 +236,103 @@ impl Ctl {
         match r {
             Ok(()) => json!({ "ok": null }).to_string(),
             Err(p) => err(p),
+        }
+    }
+
+    /// 会话的共享磁盘：发一条请求、等回答（Android 浏览电脑文件用，见 [`Cmd::DiskList`])
+    fn disk(&self, sid: u32, msg: airhand_proto::disk::DiskMsg) -> String {
+        use airhand_proto::disk::DiskMsg;
+        let Some(disk) = self.svc.disk(sid) else {
+            return err(Problem::NoSession);
+        };
+        let answer = rt().block_on(disk.call(msg));
+        match answer {
+            Some(DiskMsg::RootsReply { roots, error, .. }) => match error {
+                Some(e) => err(Problem::failed(format!("列盘符失败：{e:?}"))),
+                None => json!({ "ok": roots }).to_string(),
+            },
+            Some(DiskMsg::ListReply {
+                entries,
+                more,
+                error,
+                ..
+            }) => match error {
+                Some(e) => err(Problem::failed(format!("列目录失败：{e:?}"))),
+                None => json!({ "ok": { "entries": entries, "more": more } }).to_string(),
+            },
+            Some(DiskMsg::StatReply { entry, error, .. }) => match error {
+                Some(e) => err(Problem::failed(format!("找不到：{e:?}"))),
+                None => json!({ "ok": entry }).to_string(),
+            },
+            Some(other) => err(Problem::failed(format!("对方答的不是要的：{other:?}"))),
+            None => err(Problem::failed("对方没有回答（磁盘没共享、会话断了或者超时）")),
+        }
+    }
+
+    /// 把一个文件从电脑取到手机上（见 [`Cmd::DiskGet`]）：一块一块读，写进 `dest`
+    fn disk_get(&self, sid: u32, path: String, dest: String) -> String {
+        use airhand_proto::disk::DiskMsg;
+        use std::io::Write;
+
+        let Some(disk) = self.svc.disk(sid) else {
+            return err(Problem::NoSession);
+        };
+        let opened = rt().block_on(disk.call(DiskMsg::Open {
+            req: 0,
+            path: path.clone(),
+            write: false,
+            create: false,
+            dir: false,
+            truncate: false,
+        }));
+        let id = match opened {
+            Some(DiskMsg::OpenReply { id, entry, error, .. }) => {
+                if let Some(e) = error {
+                    return err(Problem::failed(format!("打不开 {path}：{e:?}")));
+                }
+                let _ = entry;
+                match id {
+                    Some(id) => id,
+                    None => return err(Problem::failed(format!("打不开 {path}"))),
+                }
+            }
+            Some(other) => return err(Problem::failed(format!("对方答的不是要的：{other:?}"))),
+            None => return err(Problem::failed("对方没有回答")),
+        };
+        let result = (|| -> std::io::Result<u64> {
+            let mut out = std::fs::File::create(&dest)?;
+            let mut offset = 0u64;
+            loop {
+                let want = airhand_proto::disk::READ_MAX;
+                let answer = rt().block_on(disk.call(DiskMsg::Read {
+                    req: 0,
+                    id,
+                    offset,
+                    len: want,
+                }));
+                match answer {
+                    Some(DiskMsg::ReadReply { data, error, .. }) => {
+                        if let Some(e) = error {
+                            return Err(std::io::Error::other(format!("读 {path} 失败：{e:?}")));
+                        }
+                        if data.is_empty() {
+                            break;
+                        }
+                        out.write_all(&data)?;
+                        offset += data.len() as u64;
+                    }
+                    Some(other) => {
+                        return Err(std::io::Error::other(format!("对方答的不是要的：{other:?}")))
+                    }
+                    None => return Err(std::io::Error::other("对方没有回答")),
+                }
+            }
+            Ok(offset)
+        })();
+        disk.close_handle(id);
+        match result {
+            Ok(bytes) => json!({ "ok": { "bytes": bytes } }).to_string(),
+            Err(e) => err(Problem::failed(format!("{e}"))),
         }
     }
 

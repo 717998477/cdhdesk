@@ -271,15 +271,14 @@ enum class GamepadSupport(val wire: String) {
 }
 
 object Code {
-    /** 码表：6 位字符，和 `airhand_proto::CODE_ALPHABET` 同一张表（数字 + 去掉 I/L/O/U 的字母） */
-    const val ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+    /** 码表：6 位字符，和 `airhand_proto::CODE_ALPHABET` 同一张表（26 个字母 + 数字 2-7，RFC 4648 的 Base32） */
+    const val ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
 
-    /** 容易看错的字母归一到码表里（码表没有 I/L/O/U）：I/L→1，O→0，U→V */
-    fun normalize(ch: Char): Char = when (ch.uppercaseChar()) {
-        'I', 'L' -> '1'
-        'O' -> '0'
-        'U' -> 'V'
-        else -> ch.uppercaseChar()
+    /** 容易看错的字符归一到码表里（码表没有 0/1）：0→O，1→I */
+    fun normalize(ch: Char): Char = when (val c = ch.uppercaseChar()) {
+        '0' -> 'O'
+        '1' -> 'I'
+        else -> c
     }
 
     /** 用户输入的控制码 / 配对码 → 6 位码表字符（允许空格 / 短横线，大小写都行），不合法返回 null */

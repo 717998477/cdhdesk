@@ -657,7 +657,7 @@ private fun CodeInputDialog(
     onConfirm: (String) -> Unit,
 ) {
     var text by remember { mutableStateOf("") }
-    // 只认码表里的字符：数字 + 去掉 I/L/O/U 的字母
+    // 只认码表里的字符：26 个字母 + 数字 2-7
     val ok = Code.parse(text) != null
     AlertDialog(
         onDismissRequest = onDismiss,

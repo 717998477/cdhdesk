@@ -37,7 +37,7 @@ const FILE_ATTRIBUTE_READONLY: u32 = 0x1;
 
 /// 读写大文件时同时发几块（一条来回要等十几到几十毫秒：一条一条地发 256KB，只有十几 MB/s）。
 /// 16 块 = 4 MB 在路上；被控端那边最多同时处理 16 条（`airhand_link::disk` 的 MAX_OPS）
-const DEPTH: usize = 16;
+const DEPTH: usize = 32;
 
 /// 前多少次读写还记进 disk.log（之后只记慢的和错的：每块记一行，日志本身就要写盘，大文件越拷越慢）
 const LOGGED_OPS: usize = 200;
@@ -598,7 +598,7 @@ impl FileSystemContext for RemoteFs {
             let batch_bytes: usize = batch.iter().map(|(_, len)| *len).sum();
             let t0 = std::time::Instant::now();
             let answers = self.disk.call_batch_blocking(msgs);
-            meter::read(1, batch_bytes, t0.elapsed().as_millis());
+            meter::read(batch.len(), batch_bytes, t0.elapsed().as_millis());
             let mut short = false;
             for ((at, len), answer) in batch.iter().zip(answers) {
                 let data = match answer {
@@ -667,7 +667,7 @@ impl FileSystemContext for RemoteFs {
             let batch_bytes: usize = batch.iter().map(|(_, len)| *len).sum();
             let t0 = std::time::Instant::now();
             let answers = self.disk.call_batch_blocking(msgs);
-            meter::write(1, batch_bytes, t0.elapsed().as_millis());
+            meter::write(batch.len(), batch_bytes, t0.elapsed().as_millis());
             let mut short = false;
             for ((at, len), answer) in batch.iter().zip(answers) {
                 let (written, entry) = match answer {

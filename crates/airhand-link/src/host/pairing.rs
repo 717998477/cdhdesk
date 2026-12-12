@@ -320,7 +320,7 @@ mod tests {
 
         let good = hex(&key());
         let saved = PairingState {
-            code: "482 913".into(),
+            code: "abcd 23".into(),
             locked: true,
             paired: vec![
                 Paired {
@@ -339,7 +339,7 @@ mod tests {
         let p = Pairing::new(Some(saved.clone()), store.clone());
         assert_eq!(store.count(), 0, "nothing changed, nothing to save");
         let s = p.state();
-        assert_eq!((s.code.as_str(), s.locked), ("482913", true));
+        assert_eq!((s.code.as_str(), s.locked), ("ABCD23", true));
         assert_eq!(s.paired.len(), 1);
         assert_eq!(s.paired[0].key, good);
         assert_eq!(s.paired[0].name.chars().count(), MAX_NAME);

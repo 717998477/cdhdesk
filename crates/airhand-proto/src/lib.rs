@@ -56,8 +56,9 @@ pub const ALPN: &[u8] = b"airhand/1";
 pub const DIRECT_ALPN: &[u8] = b"airhand-direct/1";
 
 /// 控制码字符表：32 个符号，6 位字符正好表示 30 位，和码值一一对应。
-/// 去掉容易看错的 I、L、O、U（小写输入时按大写算）
-pub const CODE_ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+/// 和 RFC 4648 的 Base32 一样：26 个字母全用（I、L、O、U 都在），数字只用 2-7
+/// （0、1 太容易和 O、I 混，输入时按 O、I 认）
+pub const CODE_ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 /// 控制码/配对码的位数
 pub const CODE_CHARS: usize = 6;
 /// 控制码范围：码表能表示的整个范围
@@ -117,7 +118,12 @@ fn code_chars_of(input: &str) -> Option<String> {
     let chars: String = input
         .chars()
         .filter(|c| !c.is_whitespace() && *c != '-')
-        .map(|c| c.to_ascii_uppercase())
+        .map(|c| match c.to_ascii_uppercase() {
+            // 码表里没有 0、1：看成 O、I（用户念码、抄码时最常见的就是这两个）
+            '0' => 'O',
+            '1' => 'I',
+            c => c,
+        })
         .collect();
     (chars.len() == CODE_CHARS && chars.bytes().all(|c| CODE_ALPHABET.contains(&c))).then_some(chars)
 }
@@ -138,9 +144,12 @@ mod tests {
         assert_eq!(parse_code("12345"), None);
         assert_eq!(parse_code("1234567"), None);
         assert_eq!(parse_code("12345!"), None);
-        assert_eq!(parse_code("IIIIII"), None);
-        assert_eq!(format_code(0), "000 000");
-        assert_eq!(parse_pairing("012 345").as_deref(), Some("012345"));
+        // 8、9 不在码表里；0、1 会被当成 O、I
+        assert_eq!(parse_code("IIIII8"), None);
+        assert_eq!(parse_code("IIIIII"), Some(parse_code("IIIIII").unwrap()));
+        assert_eq!(parse_code("000000"), parse_code("OOOOOO"));
+        assert_eq!(format_code(0), "AAA AAA");
+        assert_eq!(parse_pairing("012 345").as_deref(), Some("OI2345"));
         assert_eq!(parse_pairing("abc def").as_deref(), Some("ABCDEF"));
         assert_eq!(parse_pairing("01234"), None);
         assert_eq!(parse_pairing("01234!"), None);

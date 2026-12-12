@@ -26,10 +26,10 @@ use crate::SessionLane;
 use crate::cbor::open_enum;
 
 /// 一次读最多这么多字节（大块通道一条消息最多 [`crate::MAX_BULK_MSG`]）
-pub const READ_MAX: u32 = 256 * 1024;
+pub const READ_MAX: u32 = 1024 * 1024;
 
 /// 一次写最多这么多字节
-pub const WRITE_MAX: u32 = 256 * 1024;
+pub const WRITE_MAX: u32 = 1024 * 1024;
 
 /// 列目录一次最多这么多项（更多的列到哪儿算哪儿，WinFsp 会再列）
 pub const MAX_LIST: usize = 4096;
