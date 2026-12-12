@@ -482,6 +482,7 @@ export default {
   "common.on": "开",
   "common.off": "关",
   "disk.mountedShort": "已挂上",
+  "disk.unmountShort": "卸载",
   "disk.hint": "挂上之后在「此电脑」里多出一个盘符。断开连接或关掉会话时自动卸载。需要装 WinFsp。",
   "session.hwEncoding": "硬件编码",
   "session.swEncoding": "软件编码",

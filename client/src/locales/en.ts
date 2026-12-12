@@ -470,6 +470,7 @@ const en: Record<MsgKey, Msg> = {
   "common.on": "On",
   "common.off": "Off",
   "disk.mountedShort": "Mounted",
+  "disk.unmountShort": "Unmount",
   "disk.hint": "The drive shows up in This PC. It is unmounted when the session ends. Requires WinFsp.",
   "session.hwEncoding": "Hardware encoding",
   "session.swEncoding": "Software encoding",

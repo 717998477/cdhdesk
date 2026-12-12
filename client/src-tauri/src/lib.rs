@@ -1195,6 +1195,12 @@ fn recv_abort(id: u32) {
     recv::abort(id);
 }
 
+/// 界面那边收文件的过程记一行到 `%ProgramData%\Airhand\recv.log`（发文件出问题时看它）
+#[tauri::command]
+fn recv_note(text: String) {
+    autorecv::log(&text);
+}
+
 /// 读取本机剪贴板文本（用于"粘贴到远端"）
 #[tauri::command]
 fn clipboard_text() -> Result<String, Problem> {
@@ -1514,6 +1520,7 @@ pub fn run() {
             recv_write,
             recv_end,
             recv_abort,
+            recv_note,
             set_fullscreen,
             window_fullscreen,
             warp_pointer,

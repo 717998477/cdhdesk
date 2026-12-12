@@ -280,6 +280,8 @@ export interface RecvApi {
   /** 返回落在了哪个文件 */
   end(id: number): Promise<string>;
   abort(id: number): Promise<void>;
+  /** 记一行到 `%ProgramData%\Airhand\recv.log`（收文件出问题时看） */
+  note?(text: string): Promise<void>;
 }
 
 /** 桌面版：本机的被控端（见 src-tauri/src/status.rs 的 HostView） */

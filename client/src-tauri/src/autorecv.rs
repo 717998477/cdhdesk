@@ -1,9 +1,11 @@
-//! 没人开界面的时候也要把文件收下来（服务里的被控端、远程电脑上界面没开）。
+//! 对方（控制端）发来的文件，被控端这边直接收下来。
 //!
-//! 以前收文件全靠界面（`client/src/lib/files.ts` 的 `downloadToFolder`，能暂停、能取消）；
-//! 界面没开着（无头虚拟机、只跑服务的机器）就没人接，发的那边一直"等对方下载"。
-//! 这里接住这种情形：本机没有界面进程时，直接把对方发来的文件取下来，写进
-//! [`crate::recv::dir`] 那个"下载\Airhand"里。
+//! 被控端没有"对方的文件"那条提示（界面只属于控制端），所以文件一律在这里落盘：取下来写进
+//! [`crate::recv::dir`] 那个"下载\Airhand"里。以前看到本机有界面进程就"交给界面收"，
+//! 可界面那边根本收不到事件，文件永远落不了盘（recv.log 里全是"有界面在跑，交给界面收"）。
+//!
+//! recv.log（`%ProgramData%\Airhand\recv.log`）从头到尾记每一步：收到几项、存在哪个目录、
+//! 每个文件开始/结束、失败的原因。发文件出问题先看它。
 
 use std::time::Duration;
 
@@ -18,17 +20,24 @@ const CHUNK: usize = airhand_proto::files::CHUNK as usize;
 /// 收文件：本机没有界面进程时（无头虚拟机、只跑服务的机器）自己把文件取下来存进"下载\Airhand"
 /// 界面开着就交给界面（它有进度、能暂停、能取消）
 pub fn attach(offer: &RemoteOffer) {
-    log(&format!("attach: {} 项", offer.items().len()));
-    if ui_attached() {
-        log("有界面在跑，交给界面收");
-        return;
-    }
+    // 收文件一律走这里：界面上没有"对方的文件"那条提示的地方（被控端这一侧）也只能靠它，
+    // 以前看到有界面就交出去，结果界面那边根本没收到事件，文件永远落不了盘
+    let items = offer.items();
+    let names: Vec<&str> = items.iter().map(|i| i.path.join("/")).collect();
+    log(&format!(
+        "attach: {} 项 {names:?}（同会话 airhand.exe {} 个）",
+        items.len(),
+        ui_processes()
+    ));
     let offer = offer.clone();
     tauri::async_runtime::spawn(async move {
         match save(&offer).await {
             Ok(paths) => {
-                log(&format!("收完了：{paths} 个"));
-                info!(count = paths, "received files without a UI (saved to Downloads)")
+                match crate::recv::dir() {
+                    Ok(d) => log(&format!("收完了：{paths} 个，放在 {}", d.display())),
+                    Err(e) => log(&format!("收完了：{paths} 个，但找不到下载文件夹：{e}")),
+                }
+                info!(count = paths, "saved the files the other side sent")
             }
             Err(e) => {
                 log(&format!("收文件失败：{e:#}"));
@@ -38,22 +47,20 @@ pub fn attach(offer: &RemoteOffer) {
     });
 }
 
-/// 本机还有别的 Airhand 界面进程吗（有的话界面自己收文件）
-fn ui_attached() -> bool {
+/// 同一个会话里有几个 airhand.exe（只用来写日志：判断"界面会不会自己收"不可靠）
+fn ui_processes() -> u32 {
     #[cfg(windows)]
     {
-        // 服务里的被控端（--agent）在用户的会话里跑：同会话里还有一个 airhand.exe 就是界面
         let me = std::process::id();
         let mut session = u32::MAX;
         let _ = unsafe {
             windows::Win32::System::RemoteDesktop::ProcessIdToSessionId(me, &mut session)
         };
-        process_count(session) > 1
+        process_count(session)
     }
     #[cfg(not(windows))]
     {
-        // 别的平台被控端就在界面进程里（命令行 agent 不常见）：一律算有界面
-        true
+        1
     }
 }
 
@@ -109,6 +116,7 @@ async fn save(offer: &RemoteOffer) -> anyhow::Result<usize> {
 
 /// 目录：先建目录，再按相对路径一样一样建
 async fn save_dir(offer: &RemoteOffer, path: &[String], rel: &str) -> anyhow::Result<usize> {
+    log(&format!("建目录 {rel}"));
     crate::recv::mkdir(rel).map_err(io)?;
     let mut saved = 0;
     for e in offer.list(path, true).await.map_err(file_error)? {
@@ -127,8 +135,12 @@ async fn save_dir(offer: &RemoteOffer, path: &[String], rel: &str) -> anyhow::Re
 
 /// 一个文件：一块一块读，写进下载文件夹（重名由 recv 处理）
 async fn save_file(offer: &RemoteOffer, entry: &FileEntry, rel: &str) -> anyhow::Result<usize> {
+    log(&format!("取文件 {rel}（{} 字节）", entry.size));
     let mut file = offer.open(entry.path.clone(), entry.size, entry.mtime);
-    let id = crate::recv::begin(rel).map_err(io)?;
+    let id = crate::recv::begin(rel).map_err(|e| {
+        log(&format!("建不了 {rel}：{e}"));
+        io(e)
+    })?;
     let mut buf = vec![0u8; CHUNK];
     loop {
         match file.read(&mut buf).await {
@@ -147,7 +159,11 @@ async fn save_file(offer: &RemoteOffer, entry: &FileEntry, rel: &str) -> anyhow:
         // 让对方喘口气：别把一条通道全占了（太快的话画面和大文件抢带宽，会话会掉）
         tokio::time::sleep(Duration::from_millis(8)).await;
     }
-    crate::recv::end(id).map_err(io)?;
+    let path = crate::recv::end(id).map_err(|e| {
+        log(&format!("收尾失败 {rel}：{e}"));
+        io(e)
+    })?;
+    log(&format!("存好了 {rel} → {path}"));
     Ok(1)
 }
 

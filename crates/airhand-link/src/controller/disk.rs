@@ -29,6 +29,15 @@ pub fn shared_local() -> Vec<crate::disk::ShareRoot> {
 /// 一次请求最多等多久（网络断了、被控端卡住了：不能让 Explorer 一直转圈）
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// 一次请求没成的原因：通道断了（会话结束/没连上），或者等太久对方没回答
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallFail {
+    /// 发不出去：这条会话的发送任务已经不在了
+    Closed,
+    /// 发出去了，但对方在 [`CALL_TIMEOUT`] 里没回答
+    Timeout,
+}
+
 #[derive(Clone)]
 pub struct DiskClient {
     tx: mpsc::Sender<DiskMsg>,
@@ -66,7 +75,12 @@ impl DiskClient {
     }
 
     /// 发一个请求、等回答。`None`：会话没了、或者等太久了
-    pub async fn call(&self, mut msg: DiskMsg) -> Option<DiskMsg> {
+    pub async fn call(&self, msg: DiskMsg) -> Option<DiskMsg> {
+        self.call_reason(msg).await.ok()
+    }
+
+    /// 同 [`Self::call`]，但说清楚是发不出去还是没人回答（诊断日志要）
+    pub async fn call_reason(&self, mut msg: DiskMsg) -> Result<DiskMsg, CallFail> {
         let req = self.next.fetch_add(1, Ordering::Relaxed);
         msg = match msg {
             DiskMsg::Roots { .. } => DiskMsg::Roots { req },
@@ -117,24 +131,31 @@ impl DiskClient {
         if matches!(msg, DiskMsg::Close { .. }) {
             // 关闭不等回答
             let _ = self.tx.try_send(msg);
-            return None;
+            return Err(CallFail::Closed);
         }
         let (otx, orx) = oneshot::channel();
         self.pending.lock().unwrap().insert(req, otx);
         if self.tx.try_send(msg).is_err() {
             self.pending.lock().unwrap().remove(&req);
-            return None;
+            return Err(CallFail::Closed);
         }
-        let r = timeout(CALL_TIMEOUT, orx).await.ok().and_then(Result::ok);
-        if r.is_none() {
-            self.pending.lock().unwrap().remove(&req);
+        match timeout(CALL_TIMEOUT, orx).await.ok().and_then(Result::ok) {
+            Some(m) => Ok(m),
+            None => {
+                self.pending.lock().unwrap().remove(&req);
+                Err(CallFail::Timeout)
+            }
         }
-        r
     }
 
     /// 同步地调（WinFsp 的回调在自己的线程上，不在 tokio 的线程里）
     pub fn call_blocking(&self, msg: DiskMsg) -> Option<DiskMsg> {
         self.rt.block_on(self.call(msg))
+    }
+
+    /// 同 [`Self::call_blocking`]，但失败时说是哪种失败（反向共享的日志要）
+    pub fn call_blocking_reason(&self, msg: DiskMsg) -> Result<DiskMsg, CallFail> {
+        self.rt.block_on(self.call_reason(msg))
     }
 
     /// 会话结束：挂着的请求全部放弃，之后也不再发

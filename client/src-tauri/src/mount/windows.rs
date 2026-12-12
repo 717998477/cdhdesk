@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
-use airhand_link::controller::disk::DiskClient;
+use airhand_link::controller::disk::{CallFail, DiskClient, CALL_TIMEOUT};
 use airhand_proto::disk::{DiskEntry, DiskError, DiskMsg, DiskRoot, READ_MAX, WRITE_MAX};
 use winfsp::filesystem::{
     DirBuffer, DirInfo, DirMarker, FileInfo, FileSecurity, FileSystemContext, OpenFileInfo,
@@ -873,28 +873,45 @@ fn run(
 }
 
 /// 反向共享：对方（控制端）共享过来的盘逐个挂成本机的盘符；对方随时可能开/关，隔几秒对一次表
+///
+/// 诊断（`%ProgramData%\Airhand\disk.log`）：开始、每次对表的结果、失败是"发不出去"还是"没人回答"、
+/// 每个根挂上/挂不上、会话结束。出问题时先看这个日志。
 pub fn reverse(session_id: u64, disk: DiskClient) {
     let _ = std::thread::Builder::new()
         .name(format!("reverse disk {session_id}"))
         .spawn(move || {
-            log_disk("reverse: 开始盯对方的共享盘");
+            log_disk(&format!("reverse[{session_id}]: 开始盯对方的共享盘"));
             std::thread::sleep(Duration::from_secs(3));
             let mut mounted: Vec<Mounted> = Vec::new();
-            let mut misses = 0;
+            let mut misses = 0u32;
+            let mut said_empty = false;
             loop {
                 let t = std::time::Instant::now();
-                let answered = disk.call_blocking(DiskMsg::Roots { req: 0 });
+                let answered = disk.call_blocking_reason(DiskMsg::Roots { req: 0 });
                 let took = t.elapsed().as_millis();
                 match answered {
-                    Some(DiskMsg::RootsReply { roots, .. }) => {
+                    Ok(DiskMsg::RootsReply { roots, .. }) => {
+                        misses = 0;
                         let names: Vec<String> = roots.iter().map(|r| r.name.clone()).collect();
-                        log_disk(&format!("reverse: 对方共享了 {names:?}"));
+                        if names.is_empty() {
+                            // 对方没勾任何盘（或者关了反向共享）：空了就说一次，别每 5 秒刷屏
+                            if !said_empty {
+                                log_disk(&format!("reverse[{session_id}]: 对方现在没共享盘（{took}ms）"));
+                                said_empty = true;
+                            }
+                        } else {
+                            said_empty = false;
+                            log_disk(&format!("reverse[{session_id}]: 对方共享了 {names:?}（{took}ms）"));
+                        }
                         // 对方撤掉的：卸
                         mounted.retain(|m| {
                             if names.iter().any(|n| *n == m.root) {
                                 true
                             } else {
-                                log_disk(&format!("reverse: 对方撤了 {}，卸 {}", m.root, m.letter));
+                                log_disk(&format!(
+                                    "reverse[{session_id}]: 对方撤了 {}，卸 {}",
+                                    m.root, m.letter
+                                ));
                                 false
                             }
                         });
@@ -907,31 +924,45 @@ pub fn reverse(session_id: u64, disk: DiskClient) {
                             match mount(disk.clone(), root.clone(), None, ro) {
                                 Ok(m) => {
                                     log_disk(&format!(
-                                        "reverse: 挂上了 {} 当 {}",
-                                        root.name, m.letter
+                                        "reverse[{session_id}]: 挂上了 {} 当 {}（{}）",
+                                        root.name,
+                                        m.letter,
+                                        if ro { "只读" } else { "读写" }
                                     ));
                                     mounted.push(m);
                                 }
                                 Err(e) => log_disk(&format!(
-                                    "reverse: 挂不上 {}：{e}",
+                                    "reverse[{session_id}]: 挂不上 {}：{e}",
                                     root.name
                                 )),
                             }
                         }
                     }
-                    // 问不出来：发不出去（刚开始会话还没通）或者会话断了
-                    _ => {
+                    // 发不出去：这条会话的发送任务没了（连上之前、或者会话已经结束）
+                    Ok(_) => log_disk(&format!("reverse[{session_id}]: 对方回了个看不懂的磁盘消息")),
+                    Err(CallFail::Closed) => {
+                        // 会话断了才会这样：这时候再问也没有意义，收工（挂上的盘跟着会话卸）
                         misses += 1;
                         log_disk(&format!(
-                            "reverse: 问对方要共享列表没问到（{took}ms，第 {misses} 次）"
+                            "reverse[{session_id}]: 发不出去（会话没连上或者已结束），第 {misses} 次，退出"
                         ));
-                        if misses >= 12 {
-                            log_disk("reverse: 一直问不到，放弃这次反向共享");
-                            break;
+                        break;
+                    }
+                    // 发出去了但对方没回答：再多问几次（对方可能正忙着，或者版本太旧不支持）
+                    Err(CallFail::Timeout) => {
+                        misses += 1;
+                        // 头几次每次都记，之后每 6 次记一次，别把日志撑爆
+                        if misses <= 12 || misses % 6 == 0 {
+                            log_disk(&format!(
+                                "reverse[{session_id}]: 对方 {} 秒内没回答共享列表（{took}ms，第 {misses} 次）",
+                                CALL_TIMEOUT.as_secs()
+                            ));
                         }
                     }
                 }
-                std::thread::sleep(Duration::from_secs(5));
+                // 前 12 次每 5 秒问一次（刚开始会话可能还没通），之后放慢到 15 秒
+                let wait = if misses > 12 { 15 } else { 5 };
+                std::thread::sleep(Duration::from_secs(wait));
             }
         });
 }

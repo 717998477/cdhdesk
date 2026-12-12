@@ -144,6 +144,8 @@ class DesktopConsole extends ConsoleLink implements Backend {
       invoke<void>("recv_write", { id, data: Array.from(data) }),
     end: (id: number) => invoke<string>("recv_end", { id }),
     abort: (id: number) => invoke<void>("recv_abort", { id }),
+    /** 记一行到 %ProgramData%\Airhand\recv.log（收文件出问题时看） */
+    note: (text: string) => invoke<void>("recv_note", { text }),
   };
   readonly device = device;
 

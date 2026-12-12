@@ -149,7 +149,10 @@ pub fn begin(rel: &str) -> std::io::Result<u32> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let file = File::create(&path)?;
+    let file = File::create(&path).inspect_err(|e| {
+        crate::autorecv::log(&format!("建文件失败 {}：{e}", path.display()));
+    })?;
+    crate::autorecv::log(&format!("开始写 {}（界面收的）", path.display()));
     let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut guard = SINKS.lock().unwrap_or_else(|e| e.into_inner());
     guard
@@ -165,7 +168,12 @@ pub fn mkdir(rel: &str) -> std::io::Result<()> {
     for p in parts(rel) {
         path.push(p);
     }
-    fs::create_dir_all(path)
+    let r = fs::create_dir_all(&path);
+    match &r {
+        Ok(()) => crate::autorecv::log(&format!("建目录 {}（界面收的）", path.display())),
+        Err(e) => crate::autorecv::log(&format!("建目录失败 {}：{e}", path.display())),
+    }
+    r
 }
 
 pub fn write(id: u32, data: &[u8]) -> std::io::Result<()> {
@@ -185,7 +193,11 @@ pub fn end(id: u32) -> std::io::Result<String> {
         .and_then(|m| m.remove(&id))
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no such file"))?;
     let mut sink = sink;
-    sink.out.flush()?;
+    if let Err(e) = sink.out.flush() {
+        crate::autorecv::log(&format!("写盘失败 {}：{e}", sink.path.display()));
+        return Err(e);
+    }
+    crate::autorecv::log(&format!("写好了 {}", sink.path.display()));
     Ok(sink.path.display().to_string())
 }
 

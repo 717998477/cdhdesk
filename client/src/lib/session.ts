@@ -1633,6 +1633,7 @@ export class RemoteSession implements GamepadTarget {
    */
   offerFiles(files: LocalFiles): boolean {
     if (this.sid === null || !this.clipboardSync) return false;
+    void api.recv?.note?.(`发送文件：公告 ${files.items().length} 项给 ${this.sid}`).catch(() => {});
     api.offerFiles(this.sid, files).catch((e) => {
       // 对方的版本旧，不支持剪贴板里的文件
       this.notice = { kind: "filesUnsupported" };
@@ -1676,7 +1677,14 @@ export class RemoteSession implements GamepadTarget {
    */
   async receiveFiles() {
     const offer = this.remoteFiles;
-    if (!offer || this.sid === null || !api.recv || this.receiving) return;
+    const note = (text: string) => void api.recv?.note?.(text).catch(() => {});
+    if (!offer || this.sid === null || !api.recv || this.receiving) {
+      note(
+        `界面收文件跳过：${!offer ? "没有对方的文件" : this.sid === null ? "没连上" : this.receiving ? "正在收另一份" : "这个平台没有 recv"}`,
+      );
+      return;
+    }
+    note(`界面开始收 ${offer.items.length} 项：${offer.items.map((i) => i.path.join("/")).join("、")}`);
     const ctl: ReceiveControl = { paused: false, cancelled: false };
     this.receiving = ctl;
     this.receive = { done: 0, total: 0, name: "", paused: false };
@@ -1694,9 +1702,13 @@ export class RemoteSession implements GamepadTarget {
       });
       if (saved) {
         this.receivedTo = saved[0] ?? null;
+        note(`界面收完了：${saved.length} 个，第一个 ${saved[0] ?? ""}`);
         if (this.remoteFiles === offer) this.remoteFiles = null;
+      } else {
+        note("界面收文件返回空（没存下来）");
       }
     } catch (e) {
+      note(`界面收文件失败：${String(e)}`);
       if (!ctl.cancelled) {
         const error = typeof e === "string" ? (e as FileError) : "io";
         const name = offer.items.length === 1 ? offer.items[0].path[0] : `${offer.items.length}`;

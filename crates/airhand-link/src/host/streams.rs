@@ -74,6 +74,10 @@ pub struct HostStreams {
     /// 剪贴板文件处理端和收文件流的任务（见 [`crate::files`]）。
     pub files: Option<Files>,
     _files_task: Option<OwnedTask<()>>,
+    /// 反向共享的发送任务：把本机要问控制端的磁盘请求（`Roots`、读……）转给它的通道。
+    /// 必须跟会话一样长命——以前它随 [`Self::new`] 返回就 abort 了，通道一断，
+    /// 反向的请求全部立刻失败（disk.log 里的"没问到（0ms）"）。
+    _rdisk_pump: OwnedTask<()>,
     started: Arc<Notify>,
     /// 在中转连接上的登记：会话结束时注销
     _registration: crate::lanes::Registration,
@@ -501,6 +505,7 @@ impl HostStreams {
                 files: Some(files),
                 disk,
                 _files_task: Some(files_task),
+                _rdisk_pump,
                 started,
                 _registration: registration,
             },
@@ -527,6 +532,7 @@ impl HostStreams {
             files,
             disk,
             _files_task,
+            _rdisk_pump,
             started: _,
             _registration,
         } = self;

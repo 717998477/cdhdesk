@@ -1036,6 +1036,12 @@ function DiskMenu({ sid, onClose }: { sid: number; onClose: () => void }) {
     if (!local) return;
     const now = local.local.filter((d) => revOn(d));
     const list = checked ? [...new Set([...now, name])] : now.filter((d) => d !== name);
+    if (list.length === 0) {
+      // 一个都不留：把反向共享关掉。配置里"空列表"是"全部"，不能拿它表示"一个都不挂"，
+      // 否则卸最后一个盘会变成把 C、D、F 全挂过去
+      rev({ on: false, write: local.toRemoteWrite, only: [] });
+      return;
+    }
     const only = list.length === local.local.length ? [] : list;
     rev({ on: true, write: local.toRemoteWrite, only });
   };
@@ -1127,8 +1133,12 @@ function DiskMenu({ sid, onClose }: { sid: number; onClose: () => void }) {
             <div key={name} className="dd-row">
               <span className="dd-name">{name}</span>
               <span className="muted small">{t("disks.reverseDrive")}</span>
-              <button className="ghost-btn small" disabled={!local.toRemote} onClick={() => revToggle(name, !revOn(name))}>
-                {revOn(name) ? t("disk.mountedShort") : t("disk.mount")}
+              <button
+                className="primary-btn small"
+                disabled={!local.toRemote}
+                onClick={() => revToggle(name, !revOn(name))}
+              >
+                {revOn(name) ? t("disk.unmountShort") : t("disk.mount")}
               </button>
             </div>
           ))}

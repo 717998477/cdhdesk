@@ -428,8 +428,13 @@ function DiskReverse({ disks }: { disks: NonNullable<HostState["disks"]> }) {
   const toggle = (name: string, checked: boolean) => {
     const now = disks.local.filter((d) => (checked ? true : on(d)));
     const list = checked ? [...new Set([...now, name])] : now.filter((d) => d !== name);
+    if (list.length === 0) {
+      // 一个都不留：关掉反向共享（空列表在配置里是"全部"，不能表示"一个都不挂"）
+      save(false, disks.toRemoteWrite, []);
+      return;
+    }
     const only = list.length === disks.local.length ? [] : list;
-    save(disks.toRemote, disks.toRemoteWrite, only);
+    save(true, disks.toRemoteWrite, only);
   };
 
   return (
