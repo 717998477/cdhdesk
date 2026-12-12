@@ -35,8 +35,9 @@ const STATUS_MEDIA_WRITE_PROTECTED: i32 = 0xC000_00A2u32 as i32;
 // 文件属性
 const FILE_ATTRIBUTE_READONLY: u32 = 0x1;
 
-/// 读写大文件时同时发几块（一条来回要等十几到几十毫秒：一条一条地发 256KB，只有十几 MB/s）
-const DEPTH: usize = 8;
+/// 读写大文件时同时发几块（一条来回要等十几到几十毫秒：一条一条地发 256KB，只有十几 MB/s）。
+/// 16 块 = 4 MB 在路上；被控端那边最多同时处理 16 条（`airhand_link::disk` 的 MAX_OPS）
+const DEPTH: usize = 16;
 
 /// 前多少次读写还记进 disk.log（之后只记慢的和错的：每块记一行，日志本身就要写盘，大文件越拷越慢）
 const LOGGED_OPS: usize = 200;
@@ -46,6 +47,63 @@ const SLOW_OP: Duration = Duration::from_millis(500);
 
 /// 已经记了多少次读写
 static DATA_OPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// 读写速率的体检：每 2 秒往 disk.log 记一行"读/写了多少、每个来回平均多久"。
+/// 挂载盘慢的时候，这一行就能分清是"来回太慢"（次数上不去）还是"同一份数据在反复发"（字节数远超文件大小）
+mod meter {
+    use std::sync::Once;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Duration;
+
+    static START: Once = Once::new();
+    static READ_BYTES: AtomicU64 = AtomicU64::new(0);
+    static READ_OPS: AtomicU64 = AtomicU64::new(0);
+    static READ_MS: AtomicU64 = AtomicU64::new(0);
+    static WRITE_BYTES: AtomicU64 = AtomicU64::new(0);
+    static WRITE_OPS: AtomicU64 = AtomicU64::new(0);
+    static WRITE_MS: AtomicU64 = AtomicU64::new(0);
+
+    /// 第一次读写时把后台线程叫起来
+    fn start() {
+        START.call_once(|| {
+            std::thread::spawn(|| loop {
+                std::thread::sleep(Duration::from_secs(2));
+                let rb = READ_BYTES.swap(0, Ordering::Relaxed);
+                let ro = READ_OPS.swap(0, Ordering::Relaxed);
+                let rms = READ_MS.swap(0, Ordering::Relaxed);
+                let wb = WRITE_BYTES.swap(0, Ordering::Relaxed);
+                let wo = WRITE_OPS.swap(0, Ordering::Relaxed);
+                let wms = WRITE_MS.swap(0, Ordering::Relaxed);
+                if rb == 0 && wb == 0 {
+                    continue;
+                }
+                super::log_disk(&format!(
+                    "速率：读 {:.1} MB/s（{} 批，每个来回平均 {:.0} ms） 写 {:.1} MB/s（{} 批，每个来回平均 {:.0} ms）",
+                    rb as f64 / 2.0 / 1048576.0,
+                    ro,
+                    if ro == 0 { 0.0 } else { rms as f64 / ro as f64 },
+                    wb as f64 / 2.0 / 1048576.0,
+                    wo,
+                    if wo == 0 { 0.0 } else { wms as f64 / wo as f64 },
+                ));
+            });
+        });
+    }
+
+    pub fn read(batches: usize, bytes: usize, ms: u128) {
+        start();
+        READ_OPS.fetch_add(batches as u64, Ordering::Relaxed);
+        READ_BYTES.fetch_add(bytes as u64, Ordering::Relaxed);
+        READ_MS.fetch_add(ms as u64, Ordering::Relaxed);
+    }
+
+    pub fn write(batches: usize, bytes: usize, ms: u128) {
+        start();
+        WRITE_OPS.fetch_add(batches as u64, Ordering::Relaxed);
+        WRITE_BYTES.fetch_add(bytes as u64, Ordering::Relaxed);
+        WRITE_MS.fetch_add(ms as u64, Ordering::Relaxed);
+    }
+}
 const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
 const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
 const FILE_ATTRIBUTE_ARCHIVE: u32 = 0x20;
@@ -537,7 +595,10 @@ impl FileSystemContext for RemoteFs {
                     len: *len as u32,
                 })
                 .collect();
+            let batch_bytes: usize = batch.iter().map(|(_, len)| *len).sum();
+            let t0 = std::time::Instant::now();
             let answers = self.disk.call_batch_blocking(msgs);
+            meter::read(1, batch_bytes, t0.elapsed().as_millis());
             let mut short = false;
             for ((at, len), answer) in batch.iter().zip(answers) {
                 let data = match answer {
@@ -603,7 +664,10 @@ impl FileSystemContext for RemoteFs {
                     data: buffer[*at..*at + *len].to_vec(),
                 })
                 .collect();
+            let batch_bytes: usize = batch.iter().map(|(_, len)| *len).sum();
+            let t0 = std::time::Instant::now();
             let answers = self.disk.call_batch_blocking(msgs);
+            meter::write(1, batch_bytes, t0.elapsed().as_millis());
             let mut short = false;
             for ((at, len), answer) in batch.iter().zip(answers) {
                 let (written, entry) = match answer {

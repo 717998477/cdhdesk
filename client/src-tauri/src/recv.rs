@@ -23,9 +23,24 @@ static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1)
 
 /// 本机的"下载"文件夹（找不到就用家目录），不存在就建好
 pub fn dir() -> std::io::Result<PathBuf> {
-    let base = dirs_download().unwrap_or_else(|| home());
+    let (base, from) = dirs_download().unwrap_or_else(|| (home(), "家目录"));
     let dir = base.join(FOLDER);
     fs::create_dir_all(&dir)?;
+    // 收到哪儿了只记一次（每次收文件都记会把日志刷满）
+    static LAST: Mutex<Option<String>> = Mutex::new(None);
+    let now = dir.display().to_string();
+    let changed = {
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        if last.as_deref() == Some(now.as_str()) {
+            false
+        } else {
+            *last = Some(now.clone());
+            true
+        }
+    };
+    if changed {
+        crate::autorecv::log(&format!("收文件的目录：{now}（{from}）"));
+    }
     Ok(dir)
 }
 
@@ -44,31 +59,84 @@ fn home() -> PathBuf {
     }
 }
 
-fn dirs_download() -> Option<PathBuf> {
+fn dirs_download() -> Option<(PathBuf, &'static str)> {
     #[cfg(windows)]
     {
-        // 界面进程就是以登录用户跑的：注册表里记着的"下载"最准（被挪到 D 盘、OneDrive 也对）
+        // 1. 本进程自己的家目录。界面进程（以及被控端里以用户身份跑的那个进程）走到这里一定是当前登录用户，
+        //    最准也最不容易被"查不到会话用户名"坑到 —— 以前先后退到公共用户，就是因为少了这一步
+        if let Some(p) = own_download() {
+            return Some((p, "当前用户的家目录"));
+        }
+        // 2. 注册表里记着的"下载"（用户挪到 D 盘、OneDrive 也能找到）
         if let Some(p) = shell_download() {
-            return Some(p);
+            return Some((p, "注册表里的下载目录"));
         }
-        // 服务里的被控端是 SYSTEM：它自己的 HKCU 里没有"下载"，要落到**当前登录用户**的下载文件夹，
-        // 不是公共用户（C:\Users\Public\Downloads）那份
+        // 3. 服务里的被控端是 SYSTEM：它自己的 HKCU 里没有"下载"，要落到**当前登录用户**的下载文件夹
         if let Some(p) = active_user_download() {
-            return Some(p);
+            return Some((p, "当前登录桌面的用户"));
         }
-        // 这台进程所在会话里登录的用户
+        // 4. 这个进程所在的会话里登录的用户
         if let Some(p) = session_user_download() {
-            return Some(p);
+            return Some((p, "本会话登录的用户"));
         }
-        // 都找不到（没有用户登录、查不到）：放公共的"下载"，至少大家都能看到
+        // 5. 这台机器只有一个真实用户（查不到会话用户名时的兜底）：用他的下载，而不是公共下载
+        if let Some(p) = single_profile_download() {
+            return Some((p, "这台机器唯一的用户"));
+        }
+        // 6. 都找不到（没有用户登录、多用户分不清）：放公共的"下载"，至少大家都能看到
         let public = PathBuf::from(r"C:\Users\Public\Downloads");
-        public.is_dir().then_some(public)
+        public.is_dir().then(|| (public, "公共下载（没找到具体用户）"))
     }
     #[cfg(not(windows))]
     {
         let p = home().join("Downloads");
-        p.is_dir().then_some(p)
+        p.is_dir().then_some((p, "家目录"))
     }
+}
+
+/// 本进程自己的用户目录下的"下载"：以登录用户跑的进程一定对；SYSTEM / 服务账户返回 None
+#[cfg(windows)]
+fn own_download() -> Option<PathBuf> {
+    let home = home();
+    let h = home.display().to_string().to_ascii_lowercase();
+    if h.is_empty()
+        || h == "."
+        || h.contains("systemprofile")
+        || h.contains("localservice")
+        || h.contains("networkservice")
+    {
+        return None;
+    }
+    // 只认已经存在的：用户把"下载"挪到 OneDrive / 别的盘时，这里不该再建一个空目录出来
+    let p = home.join("Downloads");
+    p.is_dir().then_some(p)
+}
+
+/// 这台机器只有一个真实用户目录时用它的"下载"（有了 NTUSER.DAT 才算真实用户；多个就不猜）
+#[cfg(windows)]
+fn single_profile_download() -> Option<PathBuf> {
+    let mut found: Option<PathBuf> = None;
+    for e in fs::read_dir(r"C:\Users").ok()? {
+        let Ok(e) = e else { continue };
+        let name = e.file_name().to_string_lossy().to_ascii_lowercase();
+        if matches!(
+            name.as_str(),
+            "public" | "default" | "default user" | "all users" | "defaultuser0"
+        ) {
+            continue;
+        }
+        let p = e.path();
+        if !p.is_dir() || !p.join("NTUSER.DAT").exists() {
+            continue;
+        }
+        if found.is_some() {
+            return None;
+        }
+        found = Some(p);
+    }
+    let p = found?.join("Downloads");
+    let _ = fs::create_dir_all(&p);
+    p.is_dir().then_some(p)
 }
 
 /// 注册表里记着的"下载"（用户把它挪过也能找到）
