@@ -206,7 +206,8 @@ pub struct Settings {
     pub share_to_remote: bool,
     /// 挂到对方电脑上的盘可以让对方写（`share_to_remote_write`，默认开）
     pub share_to_remote_write: bool,
-    /// 只挂这几个盘到对方电脑上（`share_to_remote_only`，空的是全部）
+    /// 挂哪几个盘到对方电脑上（`share_to_remote_only`）：空的就是一个都不挂，
+    /// 开关只表示"允许共享"，具体哪几个盘要一个个勾
     pub share_to_remote_only: Vec<String>,
     /// 退出远程后把挂着的盘留着（`keep_disks`，默认关：断开就把挂上来的盘符卸掉）
     pub keep_disks: bool,
@@ -1555,7 +1556,7 @@ fn share_to_remote_write_note() -> String {
 
 fn share_to_remote_only_note() -> String {
     tr!(
-        "# 只把这几个盘挂到对方电脑上（例如 [\"C:\",\"D:\"]；空的是全部）
+        "# 把这几个盘挂到对方电脑上（例如 [\"C:\",\"D:\"]；空的一个都不挂：开关只表示允许共享）
 ",
         "# Only mount these disks on the remote computer (empty: all)
 "

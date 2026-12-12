@@ -15,13 +15,19 @@ pub fn local() -> Vec<LocalDisk> {
     #[cfg(windows)]
     {
         let mut out = Vec::new();
+        // 我们自己挂上来的远程盘（WinFsp 的盘符）不是"本机的盘"：不列出来，
+        // 否则挂了对方的 C: 成一个 Z: 之后，反向共享里又冒出个 Z:，来回套娃
+        let ours = crate::mount::our_letters();
         for c in 'C'..='Z' {
+            let name = format!("{c}:");
             let root = format!("{c}:\\");
-            if std::path::Path::new(&root).exists() {
-                out.push(LocalDisk {
-                    name: format!("{c}:"),
-                });
+            if !std::path::Path::new(&root).exists() {
+                continue;
             }
+            if ours.iter().any(|l| l.eq_ignore_ascii_case(&name)) || !crate::mount::is_real_drive(&name) {
+                continue;
+            }
+            out.push(LocalDisk { name });
         }
         out
     }

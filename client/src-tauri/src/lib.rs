@@ -1376,9 +1376,9 @@ pub fn share_local_disks() {
         if !mount::is_real_drive(&label) {
             continue;
         }
-        if settings.share_to_remote_only.iter().any(|c| c == &label)
-            || settings.share_to_remote_only.is_empty()
-        {
+        // 只挂明确勾上的那些盘：空列表就是"一个都不挂"（开关打开只是允许共享，
+        // 不会因为列表是空就把所有盘都推给对方）
+        if settings.share_to_remote_only.iter().any(|c| c == &label) {
             roots.push(ShareRoot {
                 label,
                 base,

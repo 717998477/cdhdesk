@@ -1029,21 +1029,15 @@ function DiskMenu({ sid, onClose }: { sid: number; onClose: () => void }) {
       off?.();
     };
   }, [disk, sid, refresh]);
-  /** 反向共享：本机的哪个盘挂在对方电脑上 */
+  /** 反向共享：本机的哪个盘挂在对方电脑上（空列表就是"一个都没挂"） */
   const revOn = (name: string) =>
-    !!local && local.toRemote && (local.toRemoteOnly.length === 0 || local.toRemoteOnly.includes(name));
+    !!local && local.toRemote && local.toRemoteOnly.includes(name);
   const revToggle = (name: string, checked: boolean) => {
     if (!local) return;
-    const now = local.local.filter((d) => revOn(d));
-    const list = checked ? [...new Set([...now, name])] : now.filter((d) => d !== name);
-    if (list.length === 0) {
-      // 一个都不留：把反向共享关掉。配置里"空列表"是"全部"，不能拿它表示"一个都不挂"，
-      // 否则卸最后一个盘会变成把 C、D、F 全挂过去
-      rev({ on: false, write: local.toRemoteWrite, only: [] });
-      return;
-    }
-    const only = list.length === local.local.length ? [] : list;
-    rev({ on: true, write: local.toRemoteWrite, only });
+    const list = checked
+      ? [...new Set([...local.toRemoteOnly, name])]
+      : local.toRemoteOnly.filter((d) => d !== name);
+    rev({ on: true, write: local.toRemoteWrite, only: list });
   };
   const rev = (a: { on: boolean; write: boolean; only: string[] }) => {
     hostAction({ cmd: "setShareToRemote", ...a });
@@ -1124,7 +1118,10 @@ function DiskMenu({ sid, onClose }: { sid: number; onClose: () => void }) {
             <span className="dd-name">{t("disks.reverseShare")}</span>
             <button
               className={local.toRemote ? "ghost-btn small" : "primary-btn small"}
-              onClick={() => rev({ on: !local.toRemote, write: local.toRemoteWrite, only: local.toRemoteOnly })}
+              onClick={() =>
+                // 打开只是"允许共享"：一个盘都不挂，等下面手动勾；关掉就是全部卸掉
+                rev({ on: !local.toRemote, write: local.toRemoteWrite, only: [] })
+              }
             >
               {local.toRemote ? t("common.off") : t("common.on")}
             </button>
@@ -1134,11 +1131,11 @@ function DiskMenu({ sid, onClose }: { sid: number; onClose: () => void }) {
               <span className="dd-name">{name}</span>
               <span className="muted small">{t("disks.reverseDrive")}</span>
               <button
-                className="primary-btn small"
+                className={revOn(name) ? "ghost-btn small" : "primary-btn small"}
                 disabled={!local.toRemote}
                 onClick={() => revToggle(name, !revOn(name))}
               >
-                {revOn(name) ? t("disk.unmountShort") : t("disk.mount")}
+                {revOn(name) ? t("disk.unmount", { letter: name }) : t("disk.mount")}
               </button>
             </div>
           ))}

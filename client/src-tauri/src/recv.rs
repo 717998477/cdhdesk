@@ -47,10 +47,16 @@ fn home() -> PathBuf {
 fn dirs_download() -> Option<PathBuf> {
     #[cfg(windows)]
     {
+        // 界面进程就是以登录用户跑的：注册表里记着的"下载"最准（被挪到 D 盘、OneDrive 也对）
         if let Some(p) = shell_download() {
             return Some(p);
         }
-        // 服务里的被控端是 SYSTEM：它自己的 HKCU 里没有"下载"，按这个会话登录的用户找
+        // 服务里的被控端是 SYSTEM：它自己的 HKCU 里没有"下载"，要落到**当前登录用户**的下载文件夹，
+        // 不是公共用户（C:\Users\Public\Downloads）那份
+        if let Some(p) = active_user_download() {
+            return Some(p);
+        }
+        // 这台进程所在会话里登录的用户
         if let Some(p) = session_user_download() {
             return Some(p);
         }
@@ -82,16 +88,36 @@ fn shell_download() -> Option<PathBuf> {
     p.is_dir().then_some(p)
 }
 
+/// 当前登录桌面（控制台会话）的用户的"下载"：服务以 SYSTEM 跑时，文件要落到用户自己的下载文件夹
+#[cfg(windows)]
+fn active_user_download() -> Option<PathBuf> {
+    let session = unsafe { windows::Win32::System::RemoteDesktop::WTSGetActiveConsoleSessionId() };
+    if session == u32::MAX {
+        return None;
+    }
+    let name = session_user_name(session)?;
+    download_of_user(&name)
+}
+
 /// 这个进程所在的会话里登录的用户的"下载"（以 SYSTEM 跑的被我端用）
 #[cfg(windows)]
 fn session_user_download() -> Option<PathBuf> {
-    use windows::Win32::Foundation::{HLOCAL, LocalFree};
-    use windows::Win32::System::RemoteDesktop::{
-        ProcessIdToSessionId, WTS_CURRENT_SERVER_HANDLE, WTSQuerySessionInformationW, WTSUserName,
-    };
+    use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 
     let mut session = 0u32;
     unsafe { ProcessIdToSessionId(std::process::id(), &mut session) }.ok()?;
+    let name = session_user_name(session)?;
+    download_of_user(&name)
+}
+
+/// 会话里的登录用户名（没登录、登录界面是空的）
+#[cfg(windows)]
+fn session_user_name(session: u32) -> Option<String> {
+    use windows::Win32::Foundation::{HLOCAL, LocalFree};
+    use windows::Win32::System::RemoteDesktop::{
+        WTS_CURRENT_SERVER_HANDLE, WTSQuerySessionInformationW, WTSUserName,
+    };
+
     let mut buf = windows::core::PWSTR::null();
     let mut len = 0u32;
     unsafe {
@@ -106,11 +132,59 @@ fn session_user_download() -> Option<PathBuf> {
     unsafe {
         let _ = LocalFree(Some(HLOCAL(buf.as_ptr().cast())));
     }
-    if name.trim().is_empty() {
+    (!name.trim().is_empty()).then_some(name)
+}
+
+/// 某个用户的"下载"：先看注册表里他改过没有（挪到别的盘、OneDrive），没有就用
+/// `<用户目录>\Downloads`（不存在就建出来）
+#[cfg(windows)]
+fn download_of_user(name: &str) -> Option<PathBuf> {
+    let profile = PathBuf::from(format!(r"C:\Users\{name}"));
+    if !profile.is_dir() {
         return None;
     }
-    let p = PathBuf::from(format!(r"C:\Users\{name}\Downloads"));
+    if let Some(p) = shell_folder_of_user(&profile) {
+        return Some(p);
+    }
+    let p = profile.join("Downloads");
+    let _ = fs::create_dir_all(&p);
     p.is_dir().then_some(p)
+}
+
+/// 那个用户的"下载"文件夹注册表值（`HKEY_USERS\<SID>\...\User Shell Folders`）
+#[cfg(windows)]
+fn shell_folder_of_user(profile: &Path) -> Option<PathBuf> {
+    use winreg::RegKey;
+    use winreg::enums::{HKEY_LOCAL_MACHINE, HKEY_USERS};
+
+    let want = profile.display().to_string();
+    let want = want.trim_end_matches('\\').to_lowercase();
+    let list = RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList")
+        .ok()?;
+    for sid in list.enum_keys().flatten() {
+        let Ok(key) = list.open_subkey(&sid) else {
+            continue;
+        };
+        let Ok(path) = key.get_value::<String, _>("ProfileImagePath") else {
+            continue;
+        };
+        if path.trim_end_matches('\\').to_lowercase() != want {
+            continue;
+        }
+        let folders = RegKey::predef(HKEY_USERS)
+            .open_subkey(format!(
+                r"{sid}\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders"
+            ))
+            .ok()?;
+        let v: String = folders.get_value("{374DE290-123F-4565-9164-39C4925E467B}").ok()?;
+        let expanded = v.replace("%USERPROFILE%", &path);
+        let p = PathBuf::from(expanded);
+        if p.is_dir() {
+            return Some(p);
+        }
+    }
+    None
 }
 
 /// 相对路径拆成一段一段（`/` 或 `\` 都认；空段丢掉）

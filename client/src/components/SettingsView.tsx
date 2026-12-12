@@ -420,30 +420,26 @@ function DiskSharing({ disks }: { disks: NonNullable<HostState["disks"]> }) {
 /** 反向共享：把我的盘挂到对方的电脑上（远程改的文件直接落到本机盘） */
 function DiskReverse({ disks }: { disks: NonNullable<HostState["disks"]> }) {
   const t = useT();
-  const on = (name: string) =>
-    disks.toRemoteOnly.length === 0 || disks.toRemoteOnly.includes(name);
+  // 空列表 = 一个都没挂（开关只表示允许共享）
+  const on = (name: string) => disks.toRemoteOnly.includes(name);
   const save = (share: boolean, write: boolean, only: string[]) =>
     hostAction({ cmd: "setShareToRemote", on: share, write, only });
 
   const toggle = (name: string, checked: boolean) => {
-    const now = disks.local.filter((d) => (checked ? true : on(d)));
-    const list = checked ? [...new Set([...now, name])] : now.filter((d) => d !== name);
-    if (list.length === 0) {
-      // 一个都不留：关掉反向共享（空列表在配置里是"全部"，不能表示"一个都不挂"）
-      save(false, disks.toRemoteWrite, []);
-      return;
-    }
-    const only = list.length === disks.local.length ? [] : list;
-    save(true, disks.toRemoteWrite, only);
+    const list = checked
+      ? [...new Set([...disks.toRemoteOnly, name])]
+      : disks.toRemoteOnly.filter((d) => d !== name);
+    save(true, disks.toRemoteWrite, list);
   };
 
   return (
     <Group title={t("disks.reverseTitle")}>
+      {/* 打开：只是允许共享，一个盘都不挂；关掉：全部卸掉 */}
       <ToggleRow
         title={t("disks.reverseShare")}
         desc={t("disks.reverseHint")}
         checked={disks.toRemote}
-        onChange={(share) => save(share, disks.toRemoteWrite, disks.toRemoteOnly)}
+        onChange={(share) => save(share, disks.toRemoteWrite, [])}
       />
       {disks.toRemote && (
         <>
