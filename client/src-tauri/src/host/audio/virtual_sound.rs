@@ -192,26 +192,62 @@ pub fn install(dir: &Path) -> Result<()> {
         dir.join("Scream.inf").display()
     );
     info!(dir = %dir.display(), "installing the virtual audio driver");
-    // devcon 把结果打在标准输出上：成功了是 "Device node created" / "Drivers installed successfully"
-    let out = Command::new(&devcon)
-        .current_dir(dir)
-        .args(["install", "Scream.inf", "*Scream"])
-        .creation_flags(CREATE_NO_WINDOW.0)
-        .output()
-        .with_context(|| format!("running {}", devcon.display()))?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    let err = String::from_utf8_lossy(&out.stderr);
-    if !out.status.success() {
-        warn!(code = out.status.code(), %text, %err, "devcon failed");
-        let all = format!("{text}\n{err}");
+    log_audio(&format!(
+        "== 装虚拟声卡：{}  目录 {}  系统：{}（{}）  {}",
+        devcon.display(),
+        dir.display(),
+        os_name(),
+        std::env::consts::ARCH,
+        boot_state()
+    ));
+    let (mut ok, mut text, mut err, mut detail) = attempt(&devcon, dir)?;
+    log_audio(&format!(
+        "  第一次 devcon install：退出码 {}\n  stdout：{}\n  stderr：{}\n  setupapi：\n{}",
+        if ok { "0".to_string() } else { "失败".to_string() },
+        text.trim(),
+        err.trim(),
+        brief(&detail)
+    ));
+    if !ok {
+        // 兜底：先把驱动包塞进驱动库，再装一次。INF 没进库时 devcon 只会说一句 "devcon.exe failed."，
+        // 进了库再绑设备往往就能成（虚拟机上见过）。
+        let inf = dir.join("Scream.inf");
+        let added = Command::new("pnputil")
+            .arg("/add-driver")
+            .arg(&inf)
+            .arg("/install")
+            .creation_flags(CREATE_NO_WINDOW.0)
+            .output();
+        match added {
+            Ok(o) => log_audio(&format!(
+                "  pnputil 入库：退出码 {:?}  {}",
+                o.status.code(),
+                String::from_utf8_lossy(&o.stdout).trim()
+            )),
+            Err(e) => log_audio(&format!("  pnputil 入库没跑起来：{e}")),
+        }
+        let again = attempt(&devcon, dir)?;
+        ok = again.0;
+        text = again.1;
+        err = again.2;
+        detail = again.3;
+        log_audio(&format!(
+            "  入库后重装：退出码 {}\n  stdout：{}\n  stderr：{}\n  setupapi：\n{}",
+            if ok { "0".to_string() } else { "失败".to_string() },
+            text.trim(),
+            err.trim(),
+            brief(&detail)
+        ));
+    }
+    if !ok {
+        warn!(%text, %err, "devcon failed");
+        let all = format!("{text}\n{err}\n{detail}");
         if signature_refused(&all) {
             // 开源的 Scream 驱动签名证书 2023 年就过期了，Windows 的驱动签名强制会直接拒绝入库
             // （setupapi 里是 0x800b0101 → 0xE0000247）。开一次测试签名模式（重启后生效）就能装上。
             let msg = match enable_test_signing() {
-                Ok(true) => "虚拟声卡驱动没能装上：这块卡的驱动签名证书 2023 年就过期了，Windows 拒绝安装。已经自动打开了测试签名模式，重启一次这台机器，驱动就会自动装好（重启后不用再点开关）。"
-                    .to_string(),
-                Ok(false) => "虚拟声卡驱动没能装上：驱动签名证书过期；测试签名模式已经开着，重启一次这台机器就会自动装上。"
-                    .to_string(),
+                Ok(true) => "虚拟声卡驱动没能装上：这块卡的驱动签名证书 2023 年就过期了，Windows 拒绝安装。已经自动打开了测试签名模式，重启一次这台机器，驱动就会自动装好（重启后不用再点开关）。".to_string(),
+                Ok(false) => "虚拟声卡驱动没能装上：驱动签名证书过期；测试签名模式已经开着，重启一次这台机器就会自动装上。".to_string(),
                 Err(e) => format!(
                     "虚拟声卡驱动没能装上：驱动签名证书过期，这台机器又开着安全启动，没法自动打开测试签名模式。请先进 BIOS 关掉 Secure Boot，再回来重新打开这个开关（{e}）"
                 ),
@@ -219,13 +255,155 @@ pub fn install(dir: &Path) -> Result<()> {
             set_problem(Some(msg.clone()));
             bail!("{msg}");
         }
-        set_problem(Some(format!("安装虚拟声卡失败：{}", err.trim())));
-        bail!("installing the virtual audio driver failed: {}", err.trim());
+        let why = first_meaningful(&detail)
+            .or_else(|| (!err.trim().is_empty()).then(|| err.trim().to_string()))
+            .unwrap_or_default();
+        let msg = if why.is_empty() {
+            "安装虚拟声卡失败：devcon 没说原因。详细过程记在 %ProgramData%\\Airhand\\audio.log，把它发我就能定位".to_string()
+        } else {
+            format!("安装虚拟声卡失败：{why}。详细过程在 %ProgramData%\\Airhand\\audio.log")
+        };
+        set_problem(Some(msg.clone()));
+        bail!("installing the virtual audio driver failed: {why}");
     }
     set_problem(None);
     // 已经装过时 devcon 也返回 0，只是输出里说设备已经有了
     info!(%text, "the virtual audio driver is installed");
+    log_audio("  成功");
     Ok(())
+}
+
+/// 跑一次 `devcon install Scream.inf *Scream`，把退出状态、输出和设备安装日志一起带回来
+fn attempt(devcon: &Path, dir: &Path) -> Result<(bool, String, String, String)> {
+    let out = Command::new(devcon)
+        .current_dir(dir)
+        .args(["install", "Scream.inf", "*Scream"])
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .output()
+        .with_context(|| format!("running {}", devcon.display()))?;
+    Ok((
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+        setupapi_tail(),
+    ))
+}
+
+/// setupapi 片段在界面提示里只取前几行，太长塞不下
+fn brief(detail: &str) -> String {
+    if detail.is_empty() {
+        return "（没读到）".into();
+    }
+    detail.lines().take(12).collect::<Vec<_>>().join("\n")
+}
+
+/// 系统名字和版本（虚拟机上最常见的是 LTSC / Server，驱动支持情况不一样）
+fn os_name() -> String {
+    let name = std::env::var("OS").unwrap_or_default();
+    let build = std::env::var("PROCESSOR_ARCHITECTURE").unwrap_or_default();
+    format!("{name} {build}").trim().to_string()
+}
+
+/// 往 %ProgramData%\Airhand\audio.log 记一行：虚拟声卡装不上时，这里能看到 devcon 和系统各自的说法
+pub fn log_audio(msg: &str) {
+    use std::io::Write;
+    let dir = std::env::var_os("ProgramData")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\ProgramData"))
+        .join("Airhand");
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("audio.log");
+    // 太长就只留后面一半，免得越滚越大
+    if let Ok(meta) = std::fs::metadata(&path) {
+        if meta.len() > 2 * 1024 * 1024 {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = writeln!(f, "[{:?}] {msg}", std::time::SystemTime::now());
+    }
+}
+
+/// 这台机器开没开测试签名、有没有安全启动（装驱动失败时最容易撞上的两条）
+fn boot_state() -> String {
+    let mut out = String::new();
+    if let Ok(o) = Command::new("bcdedit")
+        .arg("/enum")
+        .arg("{current}")
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .output()
+    {
+        let t = String::from_utf8_lossy(&o.stdout).to_ascii_lowercase();
+        let on = t.contains("testsigning             yes") || t.contains("testsigning yes");
+        out.push_str(if on { "测试签名=开" } else { "测试签名=关" });
+    }
+    if let Ok(o) = Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "try { Confirm-SecureBootUEFI } catch { 'unknown' }",
+        ])
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .output()
+    {
+        let t = String::from_utf8_lossy(&o.stdout).trim().to_string();
+        if !t.is_empty() {
+            out.push_str(&format!("，安全启动={t}"));
+        }
+    }
+    out
+}
+
+/// `C:\Windows\INF\setupapi.dev.log` 最后一段里跟 Scream（设备）有关的行：devcon 失败的唯一详细来源
+fn setupapi_tail() -> String {
+    use std::io::{Read, Seek, SeekFrom};
+    let windir = std::env::var_os("windir")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
+    let path = windir.join("INF").join("setupapi.dev.log");
+    let Ok(mut f) = std::fs::File::open(&path) else {
+        return String::new();
+    };
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    // 日志可能几十 MB：只读最后 256 KB
+    let from = len.saturating_sub(256 * 1024);
+    if f.seek(SeekFrom::Start(from)).is_err() {
+        return String::new();
+    }
+    let mut buf = Vec::new();
+    if f.read_to_end(&mut buf).is_err() {
+        return String::new();
+    }
+    let text = String::from_utf8_lossy(&buf);
+    let mut keep: Vec<&str> = Vec::new();
+    for line in text.lines() {
+        let low = line.to_ascii_lowercase();
+        if low.contains("scream") || line.contains("!!!") || low.contains("error 0x") {
+            keep.push(line.trim());
+        }
+    }
+    // 只留最后 40 行，够看结论
+    let n = keep.len().saturating_sub(40);
+    keep[n..].join("\n")
+}
+
+/// 从 setupapi 片段里挑一句人话当提示：优先 `!!!` 开头的，其次带 error 0x 的
+fn first_meaningful(detail: &str) -> Option<String> {
+    let mut fallback = None;
+    for line in detail.lines() {
+        let t = line.trim();
+        if t.is_empty() {
+            continue;
+        }
+        if t.contains("!!!") {
+            return Some(t.replace("!!!", "").trim().to_string());
+        }
+        if fallback.is_none() && t.to_ascii_lowercase().contains("error 0x") {
+            fallback = Some(t.to_string());
+        }
+    }
+    fallback
 }
 
 /// devcon / setupapi 的话里有没有"签名不收"的意思
