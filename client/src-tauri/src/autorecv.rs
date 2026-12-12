@@ -23,7 +23,7 @@ pub fn attach(offer: &RemoteOffer) {
     // 收文件一律走这里：界面上没有"对方的文件"那条提示的地方（被控端这一侧）也只能靠它，
     // 以前看到有界面就交出去，结果界面那边根本没收到事件，文件永远落不了盘
     let items = offer.items();
-    let names: Vec<&str> = items.iter().map(|i| i.path.join("/")).collect();
+    let names: Vec<String> = items.iter().map(|i| i.path.join("/")).collect();
     log(&format!(
         "attach: {} 项 {names:?}（同会话 airhand.exe {} 个）",
         items.len(),

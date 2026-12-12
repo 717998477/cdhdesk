@@ -18,7 +18,6 @@ use winfsp::filesystem::{
     VolumeInfo, WideNameInfo,
 };
 use winfsp::host::{CoarseGuard, FileSystemHost, VolumeParams};
-use tracing::{info, warn};
 use winfsp::{FspError, U16CStr};
 
 // NTSTATUS：只用到这几个，直接写值，免得再引一份 windows 绑定
