@@ -183,6 +183,11 @@ pub enum FileMsg {
         /// 图片剪贴板；不认识这个字段的接收端仍可照常粘贴 / 保存 PNG 文件。
         #[cbor(n(2), default, skip_if = "crate::session::is_false")]
         png: bool,
+        /// 用户是**主动发给对方**的（"文件互传"里选了文件），不是本机随手复制到剪贴板：
+        /// 接收端可以直接存进下载文件夹，不用等粘贴。剪贴板同步来的公告是 `false`（认不得这个字段的
+        /// 接收端也当 `false`）：免得本机复制个大文件，对方就整份拉一遍。
+        #[cbor(n(3), default, skip_if = "crate::session::is_false")]
+        auto: bool,
     },
     /// 取的一方：公告放进本机剪贴板了（放不了也回答，别让对方一直等）
     #[n(1)]
@@ -375,6 +380,7 @@ mod tests {
                 clip: 3,
                 items: vec![entry.clone()],
                 png: false,
+                auto: true,
             },
             FileMsg::Ready { clip: 3 },
             FileMsg::List {
@@ -445,9 +451,24 @@ mod tests {
             clip: 5,
             items: items.clone(),
             png: true,
+            auto: false,
         };
         let wire = minicbor::to_vec(&new).unwrap();
         assert_eq!(minicbor::decode::<FileMsg>(&wire).unwrap(), new);
+        // 主动发的（auto 为真）也会写上第 3 个字段：老的一边要能跳过它，不然版本混着用时公告就解不出来
+        let flagged = FileMsg::Offer {
+            clip: 5,
+            items: items.clone(),
+            png: true,
+            auto: true,
+        };
+        let wire = minicbor::to_vec(&flagged).unwrap();
+        let Old::Offer {
+            clip,
+            items: old_items,
+        } = minicbor::decode(&wire).unwrap();
+        assert_eq!((clip, old_items.len()), (5, 1));
+        let wire = minicbor::to_vec(&new).unwrap();
         let Old::Offer {
             clip,
             items: old_items,
@@ -463,7 +484,8 @@ mod tests {
             FileMsg::Offer {
                 clip,
                 items,
-                png: false
+                png: false,
+                auto: false
             }
         );
     }
@@ -488,3 +510,4 @@ mod tests {
         );
     }
 }
+

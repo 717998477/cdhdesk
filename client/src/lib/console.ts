@@ -438,10 +438,10 @@ export class ConsoleLink {
 
   // ───────────────────────── 剪贴板里的文件（见 files.ts） ─────────────────────────
 
-  async offerFiles(sid: number, files: LocalFiles): Promise<void> {
+  async offerFiles(sid: number, files: LocalFiles, auto: boolean): Promise<void> {
     this.local.push(files);
     while (this.local.length > KEEP_LOCAL) this.local.shift();
-    await this.call<void>("offerFiles", { sid, items: files.items() });
+    await this.call<void>("offerFiles", { sid, items: files.items(), auto });
   }
 
   async remoteList(sid: number, clip: number, path: string[], recursive: boolean): Promise<FileEntry[]> {

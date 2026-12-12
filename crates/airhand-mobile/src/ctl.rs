@@ -208,7 +208,8 @@ impl Ctl {
                 if provider.is_empty() {
                     Ok(())
                 } else {
-                    self.svc.offer_files(sid, Arc::new(provider))
+                    // 手机上的"发送文件"是用户主动发的：对方可以直接存下来
+                    self.svc.offer_files(sid, Arc::new(provider), true)
                 }
             }
             Cmd::Session(c) => {

@@ -765,7 +765,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
           e.preventDefault();
           setDropping(false);
           const files = LocalFiles.fromDataTransfer(e.dataTransfer);
-          if (files && s.offerFiles(files)) setToast(t("session.filesOffered"));
+          if (files && s.offerFiles(files, true)) setToast(t("session.filesOffered"));
         }}
       >
         <CanvasHost s={s} interactive={s.state === "live"} />
@@ -901,7 +901,7 @@ function FileMenu({ s, onClose }: { s: RemoteSession; onClose: () => void }) {
       setNeedSync(false);
       return;
     }
-    if (s.offerFiles(local)) {
+    if (s.offerFiles(local, true)) {
       setSent(files.length);
       setNeedSync(false);
     } else {

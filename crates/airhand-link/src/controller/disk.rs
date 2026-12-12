@@ -153,9 +153,35 @@ impl DiskClient {
         self.rt.block_on(self.call(msg))
     }
 
-    /// 同 [`Self::call_blocking`]，但失败时说是哪种失败（反向共享的日志要）
+    /// 同 [`Self::call_blocking`]，但失败时说是哪一种失败（反向共享的日志要）
     pub fn call_blocking_reason(&self, msg: DiskMsg) -> Result<DiskMsg, CallFail> {
         self.rt.block_on(self.call_reason(msg))
+    }
+
+    /// 一次发好几条、一起等（顺序和传进来的一样）。挂成盘符后读写大文件时用：一条来回要等十几毫秒，
+    /// 一条一条地发只能跑到十几 MB/s，同时发几个才能填满网卡
+    pub fn call_batch_blocking(&self, msgs: Vec<DiskMsg>) -> Vec<Result<DiskMsg, CallFail>> {
+        let n = msgs.len();
+        if n <= 1 {
+            return msgs.into_iter().map(|m| self.call_blocking_reason(m)).collect();
+        }
+        self.rt.block_on(async move {
+            let mut set = tokio::task::JoinSet::new();
+            for (i, m) in msgs.into_iter().enumerate() {
+                let me = self.clone();
+                set.spawn(async move { (i, me.call_reason(m).await) });
+            }
+            let mut out: Vec<Option<Result<DiskMsg, CallFail>>> = vec![None; n];
+            while let Some(r) = set.join_next().await {
+                let (i, answer) = r.unwrap_or((0, Err(CallFail::Closed)));
+                if let Some(slot) = out.get_mut(i) {
+                    *slot = Some(answer);
+                }
+            }
+            out.into_iter()
+                .map(|o| o.unwrap_or(Err(CallFail::Closed)))
+                .collect()
+        })
     }
 
     /// 会话结束：挂着的请求全部放弃，之后也不再发

@@ -76,7 +76,12 @@ pub(super) struct Request {
     pub until: u64,
 }
 
-pub(super) fn offer(inner: &Arc<Inner>, provider: Arc<dyn Provider>, png: bool) -> Option<u32> {
+pub(super) fn offer(
+    inner: &Arc<Inner>,
+    provider: Arc<dyn Provider>,
+    png: bool,
+    auto: bool,
+) -> Option<u32> {
     let mut items = provider.items();
     items.truncate(MAX_OFFER);
     // 公告是一条大块通道上的消息：太长的（成千上万个很长的名字）去掉后面的
@@ -105,7 +110,12 @@ pub(super) fn offer(inner: &Arc<Inner>, provider: Arc<dyn Provider>, png: bool) 
     };
     debug!(clip, items = items.len(), "offering clipboard files");
     inner.pending.send_replace(Some(clip));
-    inner.send(FileMsg::Offer { clip, items, png });
+    inner.send(FileMsg::Offer {
+        clip,
+        items,
+        png,
+        auto,
+    });
     Some(clip)
 }
 

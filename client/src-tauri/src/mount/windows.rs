@@ -34,6 +34,18 @@ const STATUS_MEDIA_WRITE_PROTECTED: i32 = 0xC000_00A2u32 as i32;
 
 // 文件属性
 const FILE_ATTRIBUTE_READONLY: u32 = 0x1;
+
+/// 读写大文件时同时发几块（一条来回要等十几到几十毫秒：一条一条地发 256KB，只有十几 MB/s）
+const DEPTH: usize = 8;
+
+/// 前多少次读写还记进 disk.log（之后只记慢的和错的：每块记一行，日志本身就要写盘，大文件越拷越慢）
+const LOGGED_OPS: usize = 200;
+
+/// 一次读写等了多久还没回来就记一行（正常的局域网来回是几毫秒）
+const SLOW_OP: Duration = Duration::from_millis(500);
+
+/// 已经记了多少次读写
+static DATA_OPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
 const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
 const FILE_ATTRIBUTE_ARCHIVE: u32 = 0x20;
@@ -171,10 +183,20 @@ impl RemoteFs {
     /// 发一个请求、等回答；会话没了 / 等太久算 SIO_TIMEOUT
     fn call(&self, msg: DiskMsg) -> winfsp::Result<DiskMsg> {
         let tag = tag_of(&msg);
+        let started = std::time::Instant::now();
         let r = self.disk.call_blocking(msg);
-        match &r {
-            Some(m) => log_disk(&format!("{tag} → {}", reply_of(m))),
-            None => log_disk(&format!("{tag} → 没有回答（超时 / 会话断了）")),
+        let took = started.elapsed();
+        // 读写每块都记一行的话，日志自己就在写盘（还有杀毒软件看着），大文件越拷越慢：只记前几次、慢的、错的
+        let data = matches!(tag.as_str(), "Read" | "Write");
+        if !data
+            || r.is_none()
+            || took >= SLOW_OP
+            || DATA_OPS.fetch_add(1, Ordering::Relaxed) < LOGGED_OPS
+        {
+            match &r {
+                Some(m) => log_disk(&format!("{tag} → {}（{}ms）", reply_of(m), took.as_millis())),
+                None => log_disk(&format!("{tag} → 没有回答（超时 / 会话断了，{}ms）", took.as_millis())),
+            }
         }
         r.ok_or_else(|| nt(STATUS_IO_TIMEOUT))
     }
@@ -495,32 +517,58 @@ impl FileSystemContext for RemoteFs {
     }
 
     fn read(&self, context: &Self::FileContext, buffer: &mut [u8], offset: u64) -> winfsp::Result<u32> {
-        let mut got = 0usize;
-        while got < buffer.len() {
-            let want = (buffer.len() - got).min(READ_MAX as usize) as u32;
-            let data = match self.call(DiskMsg::Read {
-                req: 0,
-                id: context.id,
-                offset: offset + got as u64,
-                len: want,
-            })? {
-                DiskMsg::ReadReply { data, error, .. } => match error {
-                    Some(e) => return Err(map_err(e)),
-                    None => data,
-                },
-                _ => return Err(nt(STATUS_UNEXPECTED_IO_ERROR)),
-            };
-            if data.is_empty() {
+        let total = buffer.len();
+        let mut done = 0usize;
+        while done < total {
+            // 先把这一批（最多 DEPTH 块）一起发出去，再一块一块拷进 buffer：来回的等待就叠在一起了
+            let mut batch: Vec<(usize, usize)> = Vec::with_capacity(DEPTH);
+            let mut next = done;
+            while batch.len() < DEPTH && next < total {
+                let len = (total - next).min(READ_MAX as usize);
+                batch.push((next, len));
+                next += len;
+            }
+            let msgs: Vec<DiskMsg> = batch
+                .iter()
+                .map(|(at, len)| DiskMsg::Read {
+                    req: 0,
+                    id: context.id,
+                    offset: offset + *at as u64,
+                    len: *len as u32,
+                })
+                .collect();
+            let answers = self.disk.call_batch_blocking(msgs);
+            let mut short = false;
+            for ((at, len), answer) in batch.iter().zip(answers) {
+                let data = match answer {
+                    Ok(DiskMsg::ReadReply { data, error, .. }) => match error {
+                        Some(e) => return Err(map_err(e)),
+                        None => data,
+                    },
+                    Ok(_) => return Err(nt(STATUS_UNEXPECTED_IO_ERROR)),
+                    Err(_) => {
+                        log_disk("Read → 没有回答（超时 / 会话断了）");
+                        return Err(nt(STATUS_IO_TIMEOUT));
+                    }
+                };
+                if data.is_empty() {
+                    short = true;
+                    break;
+                }
+                let n = data.len().min(*len);
+                let end = (*at + n).min(total);
+                buffer[*at..end].copy_from_slice(&data[..end - *at]);
+                done = end;
+                if n < *len {
+                    short = true; // 到底了
+                    break;
+                }
+            }
+            if short {
                 break;
             }
-            let n = data.len().min(buffer.len() - got);
-            buffer[got..got + n].copy_from_slice(&data[..n]);
-            got += n;
-            if (n as u32) < want {
-                break; // 到底了
-            }
         }
-        Ok(got as u32)
+        Ok(done as u32)
     }
 
     fn write(
@@ -535,34 +583,59 @@ impl FileSystemContext for RemoteFs {
         if self.read_only {
             return Err(nt(STATUS_MEDIA_WRITE_PROTECTED));
         }
+        let total = buffer.len();
         let mut done = 0usize;
-        while done < buffer.len() {
-            let n = (buffer.len() - done).min(WRITE_MAX as usize);
-            let (written, entry) = match self.call(DiskMsg::Write {
-                req: 0,
-                id: context.id,
-                offset: offset + done as u64,
-                data: buffer[done..done + n].to_vec(),
-            })? {
-                DiskMsg::WriteReply {
-                    written,
-                    entry,
-                    error,
-                    ..
-                } => match error {
-                    Some(e) => return Err(map_err(e)),
-                    None => (written as usize, entry),
-                },
-                _ => return Err(nt(STATUS_UNEXPECTED_IO_ERROR)),
-            };
-            if written == 0 {
-                break;
+        while done < total {
+            // 一批（最多 DEPTH 块）同时发出去：一条一条等来回，大文件只有十几 MB/s
+            let mut batch: Vec<(usize, usize)> = Vec::with_capacity(DEPTH);
+            let mut next = done;
+            while batch.len() < DEPTH && next < total {
+                let len = (total - next).min(WRITE_MAX as usize);
+                batch.push((next, len));
+                next += len;
             }
-            if let Some(entry) = &entry {
-                fill(entry, file_info);
+            let msgs: Vec<DiskMsg> = batch
+                .iter()
+                .map(|(at, len)| DiskMsg::Write {
+                    req: 0,
+                    id: context.id,
+                    offset: offset + *at as u64,
+                    data: buffer[*at..*at + *len].to_vec(),
+                })
+                .collect();
+            let answers = self.disk.call_batch_blocking(msgs);
+            let mut short = false;
+            for ((at, len), answer) in batch.iter().zip(answers) {
+                let (written, entry) = match answer {
+                    Ok(DiskMsg::WriteReply {
+                        written,
+                        entry,
+                        error,
+                        ..
+                    }) => match error {
+                        Some(e) => return Err(map_err(e)),
+                        None => (written as usize, entry),
+                    },
+                    Ok(_) => return Err(nt(STATUS_UNEXPECTED_IO_ERROR)),
+                    Err(_) => {
+                        log_disk("Write → 没有回答（超时 / 会话断了）");
+                        return Err(nt(STATUS_IO_TIMEOUT));
+                    }
+                };
+                if written == 0 {
+                    short = true;
+                    break;
+                }
+                if let Some(entry) = &entry {
+                    fill(entry, file_info);
+                }
+                done = *at + written.min(*len);
+                if written < *len {
+                    short = true;
+                    break;
+                }
             }
-            done += written.min(n);
-            if written < n {
+            if short {
                 break;
             }
         }
@@ -883,7 +956,8 @@ pub fn reverse(session_id: u64, disk: DiskClient) {
             std::thread::sleep(Duration::from_secs(3));
             let mut mounted: Vec<Mounted> = Vec::new();
             let mut misses = 0u32;
-            let mut said_empty = false;
+            // 上一次对方共享的是哪几个盘：没变就不记（每 5 秒问一次，一直记会把日志撑到几十 MB）
+            let mut last: Vec<String> = Vec::new();
             loop {
                 let t = std::time::Instant::now();
                 let answered = disk.call_blocking_reason(DiskMsg::Roots { req: 0 });
@@ -892,15 +966,13 @@ pub fn reverse(session_id: u64, disk: DiskClient) {
                     Ok(DiskMsg::RootsReply { roots, .. }) => {
                         misses = 0;
                         let names: Vec<String> = roots.iter().map(|r| r.name.clone()).collect();
-                        if names.is_empty() {
-                            // 对方没勾任何盘（或者关了反向共享）：空了就说一次，别每 5 秒刷屏
-                            if !said_empty {
+                        if names != last {
+                            if names.is_empty() {
                                 log_disk(&format!("reverse[{session_id}]: 对方现在没共享盘（{took}ms）"));
-                                said_empty = true;
+                            } else {
+                                log_disk(&format!("reverse[{session_id}]: 对方共享了 {names:?}（{took}ms）"));
                             }
-                        } else {
-                            said_empty = false;
-                            log_disk(&format!("reverse[{session_id}]: 对方共享了 {names:?}（{took}ms）"));
+                            last = names.clone();
                         }
                         // 对方撤掉的：卸
                         mounted.retain(|m| {

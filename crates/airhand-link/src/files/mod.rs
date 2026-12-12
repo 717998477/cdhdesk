@@ -140,13 +140,19 @@ impl Files {
     /// 本机剪贴板里有了这些文件：公告给对方（之前的公告作废，正在取的照样给完）。返回公告的编号；
     /// 一项都没有时不公告（`None`）
     pub fn offer(&self, provider: Arc<dyn Provider>) -> Option<u32> {
-        serve::offer(&self.0, provider, false)
+        self.offer_auto(provider, false)
+    }
+
+    /// 同 [`Self::offer`]，`auto`：是用户主动发给对方的（对方可以直接存下来，见 `airhand_proto::files`）。
+    /// 剪贴板同步来的公告用 `false`：本机复制个大文件不该让对方整份拉一遍
+    pub fn offer_auto(&self, provider: Arc<dyn Provider>, auto: bool) -> Option<u32> {
+        serve::offer(&self.0, provider, false, auto)
     }
 
     /// 复制的是图片本身。与普通文件走相同的加密、流控和中转限额，但不用临时文件。
     pub fn offer_image(&self, png: bytes::Bytes) -> Option<u32> {
         let image = image::Png::new(png)?;
-        serve::offer(&self.0, Arc::new(image), true)
+        serve::offer(&self.0, Arc::new(image), true, false)
     }
 
     /// 本机剪贴板换成了别的（文字、清空了）：之前的公告不再是最新的（正在取的照样给完）
@@ -178,8 +184,13 @@ impl Files {
             return None;
         }
         match msg {
-            FileMsg::Offer { clip, items, png } => {
-                return Some(fetch::offered(&self.0, clip, items, png));
+            FileMsg::Offer {
+                clip,
+                items,
+                png,
+                auto,
+            } => {
+                return Some(fetch::offered(&self.0, clip, items, png, auto));
             }
             FileMsg::Ready { clip } => {
                 self.0.pending.send_if_modified(|p| {

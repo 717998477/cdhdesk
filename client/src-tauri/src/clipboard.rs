@@ -489,8 +489,17 @@ impl ClipSync {
         }
         writer().supersede();
         *self.applied.lock().unwrap() = Some(offer.clone());
-        // 本机没开界面时没人收：自己存进下载文件夹（见 autorecv）
-        crate::autorecv::attach(&offer);
+        // 对方主动发的（"文件互传"里选了文件）才自动存进下载文件夹（见 autorecv）；
+        // 只是对方在本机复制了一下：只放进剪贴板，粘贴时才取——不然本机一复制大文件，这边就整份拉一遍，
+        // 两头磁盘和网络都被占满
+        if offer.auto() {
+            crate::autorecv::attach(&offer);
+        } else {
+            crate::autorecv::log(&format!(
+                "公告 {} 项（对方只是复制，没主动发）：放进剪贴板，等粘贴时再取",
+                offer.items().len()
+            ));
+        }
         crate::clipfiles::apply(offer);
     }
 

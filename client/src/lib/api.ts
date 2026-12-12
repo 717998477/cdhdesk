@@ -732,7 +732,8 @@ export interface Backend {
    * 剪贴板里的文件（见 files.ts）。这里复制的文件（粘贴到画面上、拖到画面上的）公告给被控端，它粘贴时才来取
    * （由 `files` 读）；桌面版的本机剪贴板由 Rust 端自己同步，只有拖放走这里
    */
-  offerFiles(sid: number, files: LocalFiles): Promise<void>;
+  /** `auto`：用户主动发的（对方可以直接存下来）；剪贴板同步来的用 `false` */
+  offerFiles(sid: number, files: LocalFiles, auto: boolean): Promise<void>;
   /** 被控端复制的文件（clipboardFiles 事件）：列出目录 */
   remoteList(sid: number, clip: number, path: string[], recursive: boolean): Promise<FileEntry[]>;
   /** 被控端复制的文件：从 offset 开始最多读 len 字节（`file` 是这边选的编号，一个文件一个；读完了 remoteClose） */

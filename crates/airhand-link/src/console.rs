@@ -243,6 +243,9 @@ pub enum Call {
     OfferFiles {
         sid: u32,
         items: Vec<FileEntry>,
+        /// 用户主动发的（"文件互传"里选了文件）：对方可以直接存下来。剪贴板同步是 `false`
+        #[serde(default)]
+        auto: bool,
     },
     /// 回答服务的 `fileList`
     FileListed {
@@ -744,14 +747,14 @@ impl Console {
                 return;
             }
             Call::Ping => Ok(Value::Null),
-            Call::OfferFiles { sid, items } => {
+            Call::OfferFiles { sid, items, auto } => {
                 let files = ConsoleFiles {
                     link: self.local.clone(),
                     items,
                     known: Mutex::default(),
                 };
                 self.svc
-                    .offer_files(sid, Arc::new(files))
+                    .offer_files(sid, Arc::new(files), auto)
                     .map(|()| Value::Null)
             }
             Call::FileListed {

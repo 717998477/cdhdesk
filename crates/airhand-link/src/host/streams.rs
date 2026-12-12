@@ -1056,6 +1056,7 @@ mod tests {
             bulk,
             files: None,
             disk: None,
+            rdisk: crate::controller::disk::DiskClient::new(4, tokio::runtime::Handle::current()).0,
             datagrams: (dgram_rx, test_lane(false).1),
             mic: (mic_rx, test_lane(false).1),
             express: express.clone(),
@@ -1148,6 +1149,11 @@ mod tests {
                 bulk,
                 files: None,
                 disk: None,
+                rdisk: crate::controller::disk::DiskClient::new(
+                    4,
+                    tokio::runtime::Handle::current(),
+                )
+                .0,
                 datagrams: (dgram_rx, test_lane(false).1),
                 mic: (mic_rx, test_lane(false).1),
                 express: Express::new(|_| {}),

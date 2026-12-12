@@ -393,7 +393,8 @@ export class RemoteSession implements GamepadTarget {
     if (api.kind === "web") {
       input.onPaste = (e) => {
         const files = LocalFiles.fromDataTransfer(e.clipboardData);
-        if (files && this.offerFiles(files)) e.preventDefault();
+        // 在画面上按粘贴：用户自己发的
+        if (files && this.offerFiles(files, true)) e.preventDefault();
       };
     }
     return input;
@@ -1631,10 +1632,10 @@ export class RemoteSession implements GamepadTarget {
    * 这里复制的文件（粘贴、拖到画面上的）：公告给对方，它粘贴时才来取。剪贴板同步关着、还没连上时不发。
    * 返回公告了没有
    */
-  offerFiles(files: LocalFiles): boolean {
+  offerFiles(files: LocalFiles, auto = false): boolean {
     if (this.sid === null || !this.clipboardSync) return false;
     void api.recv?.note?.(`发送文件：公告 ${files.items().length} 项给 ${this.sid}`).catch(() => {});
-    api.offerFiles(this.sid, files).catch((e) => {
+    api.offerFiles(this.sid, files, auto).catch((e) => {
       // 对方的版本旧，不支持剪贴板里的文件
       this.notice = { kind: "filesUnsupported" };
       console.warn("can't offer the files", e);

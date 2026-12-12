@@ -847,10 +847,16 @@ impl ControllerService {
             .map(|s| s.disk.clone())
     }
 
-    pub fn offer_files(&self, sid: u32, provider: Arc<dyn Provider>) -> Result<(), Problem> {
+    /// 本机剪贴板里的文件公告给对方。`auto`：用户主动发的（对方可以直接存下来）
+    pub fn offer_files(
+        &self,
+        sid: u32,
+        provider: Arc<dyn Provider>,
+        auto: bool,
+    ) -> Result<(), Problem> {
         let sessions = self.inner.sessions.lock().unwrap();
         let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
-        s.files.offer(provider);
+        s.files.offer_auto(provider, auto);
         Ok(())
     }
 
