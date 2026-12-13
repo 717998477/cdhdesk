@@ -17,6 +17,11 @@ use tracing::{info, warn};
 /// 一次读多少（和界面的块一样大，见 `airhand_proto::files::CHUNK`）
 const CHUNK: usize = airhand_proto::files::CHUNK as usize;
 
+/// 自动接收的限速：平均每秒最多拉这么多（不是每块都睡，按累计字节算，别在每块上加延迟）。
+/// 以前是每 256KiB 睡 8ms，算下来只有 20 多 MB/s（176Mbps），而"复制文件粘贴到对方"走的是同一条
+/// 文件通道、没有这个睡眠，能跑到 900Mbps——两边差了五六倍就是这么来的
+const RATE: u64 = 120 * 1024 * 1024;
+
 /// 收文件：本机没有界面进程时（无头虚拟机、只跑服务的机器）自己把文件取下来存进"下载\Airhand"
 /// 界面开着就交给界面（它有进度、能暂停、能取消）
 pub fn attach(offer: &RemoteOffer) {
@@ -141,7 +146,10 @@ async fn save_file(offer: &RemoteOffer, entry: &FileEntry, rel: &str) -> anyhow:
         log(&format!("建不了 {rel}：{e}"));
         io(e)
     })?;
-    let mut buf = vec![0u8; CHUNK];
+    // 一次要 1MiB（4 块）：块越大，每条请求的固定开销越不显眼
+    let mut buf = vec![0u8; CHUNK * 4];
+    let started = std::time::Instant::now();
+    let mut got: u64 = 0;
     loop {
         match file.read(&mut buf).await {
             Ok(0) => break,
@@ -150,14 +158,19 @@ async fn save_file(offer: &RemoteOffer, entry: &FileEntry, rel: &str) -> anyhow:
                     crate::recv::abort(id);
                     return Err(io(e));
                 }
+                got += n as u64;
             }
             Err(e) => {
                 crate::recv::abort(id);
                 return Err(file_error(e));
             }
         }
-        // 让对方喘口气：别把一条通道全占了（太快的话画面和大文件抢带宽，会话会掉）
-        tokio::time::sleep(Duration::from_millis(8)).await;
+        // 让对方喘口气：按累计字节算该等到什么时候，别在每一块上都加固定延迟
+        let due = Duration::from_secs_f64(got as f64 / RATE as f64);
+        let elapsed = started.elapsed();
+        if due > elapsed {
+            tokio::time::sleep(due - elapsed).await;
+        }
     }
     let path = crate::recv::end(id).map_err(|e| {
         log(&format!("收尾失败 {rel}：{e}"));
