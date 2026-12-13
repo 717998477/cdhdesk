@@ -118,7 +118,7 @@ dependencies = [
 
 [[package]]
 name = "airhand-dock"
-version = "0.4.9"
+version = "0.4.0"
 source = "git+https://github.com/sqlpxc/airhand-dock?tag=v0.4.0#73dd7b4220ce781d72c275546b7b7d058f5628a8"
 dependencies = [
  "libc",
