@@ -168,24 +168,40 @@ fn handle(cmd: Cmd, current: &mut Option<Current>) {
         Cmd::Apply(source) => {
             let key = source.key();
             let obj: IDataObject = DataObject::new(source.clone()).into();
-            // 别的程序正开着剪贴板：等一下再试
+            // 剪贴板里现在是不是我们自己之前放的那一份（不是的话说明本机自己复制过东西）
+            let was_ours = is_ours();
+            // 别的程序正开着剪贴板：等一下再试。之前 10 次 × 50ms（半秒）就不试了，本机刚复制过大文件时
+            // 资源管理器占着剪贴板会更久，于是新的公告没放上去，粘贴出来还是本机原来复制的东西
             let mut placed = false;
-            for _ in 0..10 {
+            for attempt in 0..40 {
                 if unsafe { OleSetClipboard(&obj) }.is_ok() {
                     placed = true;
                     break;
                 }
+                // 试了一半还不行：先清掉剪贴板再放（清不掉就继续等）
+                if attempt == 20 {
+                    let _ = unsafe { OleSetClipboard(None) };
+                }
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
             source.ready();
-            if placed {
+            let now_ours = is_ours();
+            crate::autorecv::log(&format!(
+                "放剪贴板：第 {} 个公告，{} 项，之前{}、现在{}；{}",
+                key,
+                source.items().len(),
+                if was_ours { "是我们放的" } else { "不是我们放的" },
+                if now_ours { "是我们放的" } else { "不是我们放的" },
+                if placed { "放好了" } else { "没放上去（剪贴板一直被别的程序占着）" },
+            ));
+            if placed && now_ours {
                 tracing::debug!(key, "put the peer's files on the clipboard");
                 *current = Some(Current {
                     key,
                     sequence: unsafe { GetClipboardSequenceNumber() },
                 });
             } else {
-                tracing::warn!("can't put the peer's files on the clipboard: it stayed busy");
+                tracing::warn!(key, placed, "the peer's files didn't land on the clipboard");
             }
         }
         Cmd::Withdraw(key) => {

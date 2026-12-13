@@ -316,7 +316,11 @@ fn tray() -> Option<Arc<Conn>> {
 pub fn place(offer: RemoteOffer) {
     let key = offer.key();
     let Some(conn) = tray() else {
+        // 托盘没连上（没运行 / 刚重启）：这时候放不进剪贴板，粘贴出来还是本机原来复制的东西
         debug!("no tray to put the controller's files on the clipboard");
+        crate::autorecv::log(&format!(
+            "放剪贴板：第 {key} 个公告没放下——没连上托盘（托盘没运行？）"
+        ));
         return offer.ready();
     };
     let items = offer.items().to_vec();

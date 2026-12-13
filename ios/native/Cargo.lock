@@ -48,7 +48,7 @@ dependencies = [
 
 [[package]]
 name = "airhand-ios"
-version = "0.4.8"
+version = "0.4.9"
 dependencies = [
  "airhand-link",
  "airhand-mobile",
@@ -63,7 +63,7 @@ dependencies = [
 
 [[package]]
 name = "airhand-link"
-version = "0.4.8"
+version = "0.4.9"
 dependencies = [
  "airhand-proto",
  "anyhow",
@@ -88,7 +88,7 @@ dependencies = [
 
 [[package]]
 name = "airhand-mobile"
-version = "0.4.8"
+version = "0.4.9"
 dependencies = [
  "airhand-link",
  "airhand-proto",
@@ -105,7 +105,7 @@ dependencies = [
 
 [[package]]
 name = "airhand-proto"
-version = "0.4.8"
+version = "0.4.9"
 dependencies = [
  "minicbor",
  "serde",
@@ -653,7 +653,7 @@ dependencies = [
 
 [[package]]
 name = "num-bigint"
-version = "0.4.8"
+version = "0.4.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c89e69e7e0f03bea5ef08013795c25018e101932225a656383bd384495ecc367"
 dependencies = [
