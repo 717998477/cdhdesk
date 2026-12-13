@@ -6,10 +6,11 @@
 //! 文件句柄就是 [`DiskMsg::Open`] 返回的编号（[`DiskMsg::Close`] 关掉）；目录也照样开一个（WinFsp 要先 open
 //! 再列）。目录的条目列表平时不用缓存，`read_directory` 第一次被调用时整份填进 `DirBuffer` 交给 WinFsp。
 
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
 use airhand_link::controller::disk::{CallFail, DiskClient, CALL_TIMEOUT};
@@ -47,6 +48,20 @@ const WRITE_WINDOW: usize = 16 * 1024 * 1024;
 
 /// 背写线程一次最多发多少条（被控端 `airhand_link::disk` 那边最多同时处理 32 条）
 const WRITE_BATCH: usize = 32;
+
+/// 读提前取的一块有多大（协议里一次读的上限）
+const READ_BLOCK: u64 = READ_MAX as u64;
+
+/// 每个读句柄最多提前攒这么多块（24 MiB）。拷贝大文件时 Explorer 一次只要 1MiB，
+/// 一块等一个来回的话速度就被钉在「1MiB ÷ 来回时间」（实测 178ms 一趟 = 5.5MB/s）。
+/// 这里后台一直往前取，攒到这么多就不再取。
+const READ_AHEAD: usize = 24;
+
+/// 提前取的时候一次同时发几块（被控端最多同时处理 32 条）
+const READ_BATCH: usize = 8;
+
+/// 同时几个线程在提前取：一个线程一次等一批回答，3 个线程就能一直有 24 块在路上
+const READ_THREADS: usize = 3;
 
 /// 前多少次读写还记进 disk.log（之后只记慢的和错的：每块记一行，日志本身就要写盘，大文件越拷越慢）
 const LOGGED_OPS: usize = 200;
@@ -136,6 +151,10 @@ pub struct Handle {
     delete: AtomicBool,
     /// 写背写（只有可写的文件才有）：顺序写进来的块先攒着，不一条一条等来回
     write: Option<Arc<HandleWrite>>,
+    /// 读提前量（第一次读文件时才开线程，目录没有）
+    read: OnceLock<Arc<HandleRead>>,
+    /// 开的时候文件多大（读提前量按它算尽头）
+    size: u64,
 }
 
 /// 一个写句柄的背写状态
@@ -257,6 +276,270 @@ impl WriteBack {
 
     fn submit(&self, job: Job) -> bool {
         self.tx.lock().unwrap().send(job).is_ok()
+    }
+}
+
+/// 读的提前量：一个句柄一个后台线程，按 1MiB 一块往前取，最多攒 [`READ_AHEAD`] 块。
+///
+/// Explorer 拷大文件时一次只要 1MiB，等这一块回来才要下一块——一个来回 178ms，速度就钉在 5.5MB/s。
+/// 后台线程把后面几块先取回来，`read()` 直接拷现成的，来回的等待就叠在一起了。
+struct HandleRead {
+    disk: DiskClient,
+    id: u32,
+    /// 文件现在多大（写过变长时跟着放大；比这更远的地方不用去取）
+    size: AtomicU64,
+    st: Mutex<ReadState>,
+    cv: Condvar,
+}
+
+struct ReadState {
+    /// 已经取回来、还没被读走的块（块号 = 偏移 / 1MiB）
+    blocks: BTreeMap<u64, Arc<Vec<u8>>>,
+    /// 后台下一块去取哪一块
+    next: u64,
+    /// 读的一方最远要到了哪一块
+    want: u64,
+    /// 从这一块开始没有数据了（短读 / 文件到头）
+    eof: Option<u64>,
+    /// 后台正在取几块
+    busy: usize,
+    /// 句柄关了
+    closed: bool,
+    /// 出过的错（之后每次读都报它）
+    err: Option<DiskError>,
+}
+
+impl HandleRead {
+    fn start(disk: DiskClient, id: u32, size: u64) -> Arc<Self> {
+        let me = Arc::new(Self {
+            disk,
+            id,
+            size: AtomicU64::new(size),
+            st: Mutex::new(ReadState {
+                blocks: BTreeMap::new(),
+                next: 0,
+                want: 0,
+                eof: (size == 0).then_some(0),
+                busy: 0,
+                closed: false,
+                err: None,
+            }),
+            cv: Condvar::new(),
+        });
+        for _ in 0..READ_THREADS {
+            let worker = me.clone();
+            let _ = std::thread::Builder::new()
+                .name("disk-readahead".into())
+                .spawn(move || worker.run());
+        }
+        me
+    }
+
+    /// 文件被写过、变长了：尽头往后挪
+    fn grew(&self, end: u64) {
+        if end > self.size.load(Ordering::SeqCst) {
+            self.size.store(end, Ordering::SeqCst);
+        }
+    }
+
+    /// 这一段被写过了：缓存的旧内容作废，后面的重新取
+    fn forget(&self, offset: u64, len: u64) {
+        if len == 0 {
+            return;
+        }
+        let first = offset / READ_BLOCK;
+        let last = (offset + len - 1) / READ_BLOCK;
+        let mut st = self.st.lock().unwrap();
+        for b in first..=last {
+            st.blocks.remove(&b);
+        }
+        if st.next > first {
+            st.next = first;
+        }
+        st.eof = None;
+        drop(st);
+        self.cv.notify_all();
+    }
+
+    /// 截断 / 整个重写：缓存全废，尽头改成新的
+    fn truncated(&self, size: u64) {
+        self.size.store(size, Ordering::SeqCst);
+        let mut st = self.st.lock().unwrap();
+        st.blocks.clear();
+        st.next = 0;
+        st.want = 0;
+        st.eof = (size == 0).then_some(0);
+        drop(st);
+        self.cv.notify_all();
+    }
+
+    /// 句柄要关了：后台线程自己退出
+    fn shutdown(&self) {
+        self.st.lock().unwrap().closed = true;
+        self.cv.notify_all();
+    }
+
+    /// 后台：一直取到攒够 [`READ_AHEAD`] 块，或者文件到头
+    fn run(&self) {
+        loop {
+            let batch: Vec<u64> = {
+                let mut st = self.st.lock().unwrap();
+                loop {
+                    if st.closed || st.err.is_some() {
+                        return;
+                    }
+                    let size = self.size.load(Ordering::SeqCst);
+                    let total_blocks = size.div_ceil(READ_BLOCK);
+                    let have = st.blocks.len() + st.busy;
+                    // 读的一方正等着还没取的块：不管攒了多少都得先取（不然两边对着等）
+                    let behind = st.want >= st.next;
+                    let cap = (st.want + READ_AHEAD as u64 + 1).min(total_blocks);
+                    if (have < READ_AHEAD || behind) && st.next < cap {
+                        let mut v = Vec::with_capacity(READ_BATCH);
+                        let mut b = st.next;
+                        while v.len() < READ_BATCH && b < cap {
+                            if let Some(limit) = st.eof
+                                && b >= limit
+                            {
+                                break;
+                            }
+                            if st.blocks.contains_key(&b) {
+                                b += 1;
+                                continue;
+                            }
+                            v.push(b);
+                            b += 1;
+                        }
+                        if !v.is_empty() {
+                            st.next = v[v.len() - 1] + 1;
+                            st.busy += v.len();
+                            break v;
+                        }
+                    }
+                    st = self.cv.wait(st).unwrap();
+                }
+            };
+            let size = self.size.load(Ordering::SeqCst);
+            let mut bytes = 0usize;
+            let msgs: Vec<DiskMsg> = batch
+                .iter()
+                .map(|b| {
+                    let off = b * READ_BLOCK;
+                    let len = (size.saturating_sub(off)).min(READ_BLOCK) as u32;
+                    bytes += len as usize;
+                    DiskMsg::Read {
+                        req: 0,
+                        id: self.id,
+                        offset: off,
+                        len,
+                    }
+                })
+                .collect();
+            let t0 = std::time::Instant::now();
+            let answers = self.disk.call_batch_blocking(msgs);
+            meter::read(batch.len(), bytes, t0.elapsed().as_millis());
+            let mut st = self.st.lock().unwrap();
+            st.busy -= batch.len();
+            // 读到短的一块：这个块号往后就没数据了，同一批里排在后面的结果都不要
+            let mut short_at: Option<u64> = None;
+            for (b, answer) in batch.iter().zip(answers) {
+                if short_at.is_some() {
+                    break;
+                }
+                match answer {
+                    Ok(DiskMsg::ReadReply { data, error, .. }) => match error {
+                        Some(e) => {
+                            st.err = Some(e);
+                            break;
+                        }
+                        None => {
+                            let n = data.len();
+                            if n == 0 {
+                                short_at = Some(*b);
+                                break;
+                            }
+                            if n < READ_MAX as usize {
+                                short_at = Some(*b + 1);
+                            }
+                            st.blocks.insert(*b, Arc::new(data));
+                        }
+                    },
+                    Ok(_) => {
+                        st.err = Some(DiskError::Io);
+                        break;
+                    }
+                    Err(_) => {
+                        log_disk("Read(提前取) → 没有回答（超时 / 会话断了）");
+                        st.err = Some(DiskError::Closed);
+                        break;
+                    }
+                }
+            }
+            if let Some(e) = short_at {
+                st.eof = Some(st.eof.map_or(e, |old| old.min(e)));
+            }
+            drop(st);
+            self.cv.notify_all();
+        }
+    }
+
+    /// 读：要的块已经有了就直接拷，没有就等后台取回来
+    fn fetch(&self, offset: u64, out: &mut [u8]) -> winfsp::Result<usize> {
+        let total = out.len();
+        let mut done = 0usize;
+        while done < total {
+            let pos = offset + done as u64;
+            let block = pos / READ_BLOCK;
+            let inside = (pos % READ_BLOCK) as usize;
+            let got = {
+                let mut st = self.st.lock().unwrap();
+                loop {
+                    if st.closed {
+                        return Err(nt(STATUS_IO_TIMEOUT));
+                    }
+                    if let Some(d) = st.blocks.get(&block) {
+                        break Some(d.clone());
+                    }
+                    if let Some(limit) = st.eof
+                        && block >= limit
+                    {
+                        break None;
+                    }
+                    if let Some(e) = st.err {
+                        // 已经读到的那部分照给，一个字都没读到就报错
+                        if done == 0 {
+                            return Err(map_err(e));
+                        }
+                        break None;
+                    }
+                    // 往前跳了（读到后面又回头读）：从这一块重新取
+                    if block + 1 < st.next {
+                        st.next = block;
+                    }
+                    st.want = st.want.max(block);
+                    self.cv.notify_all();
+                    st = self.cv.wait(st).unwrap();
+                }
+            };
+            let Some(data) = got else { break };
+            let n = data.len().saturating_sub(inside).min(total - done);
+            if n == 0 {
+                break;
+            }
+            out[done..done + n].copy_from_slice(&data[inside..inside + n]);
+            done += n;
+            // 这一块读完了：丢掉（内存不会越攒越多，后台也好接着往后取）
+            if inside + n == data.len() {
+                let mut st = self.st.lock().unwrap();
+                st.blocks.remove(&block);
+                if st.want < block + 1 {
+                    st.want = block + 1;
+                }
+                drop(st);
+                self.cv.notify_all();
+            }
+        }
+        Ok(done)
     }
 }
 
@@ -492,6 +775,8 @@ impl FileSystemContext for RemoteFs {
             listing: dir.then(DirBuffer::new),
             delete: AtomicBool::new(false),
             write: (write && !dir).then(|| Arc::new(HandleWrite::new(self.disk.clone(), id))),
+            read: OnceLock::new(),
+            size: entry.size,
         })
     }
 
@@ -499,6 +784,9 @@ impl FileSystemContext for RemoteFs {
         // 关之前把背写的都发完（不然最后几块跟着句柄一起没了）
         if let Some(w) = context.write.as_ref() {
             let _ = w.drain();
+        }
+        if let Some(r) = context.read.get() {
+            r.shutdown();
         }
         self.disk.close_handle(context.id);
     }
@@ -548,12 +836,17 @@ impl FileSystemContext for RemoteFs {
             listing: dir.then(DirBuffer::new),
             delete: AtomicBool::new(false),
             write: (!dir).then(|| Arc::new(HandleWrite::new(self.disk.clone(), id))),
+            read: OnceLock::new(),
+            size: entry.size,
         })
     }
 
     fn cleanup(&self, context: &Self::FileContext, _file_name: Option<&U16CStr>, _flags: u32) {
         if let Some(w) = context.write.as_ref() {
             let _ = w.drain();
+        }
+        if let Some(r) = context.read.get() {
+            r.shutdown();
         }
         if context.delete.load(Ordering::Relaxed) {
             let _ = self.simple(DiskMsg::Remove {
@@ -613,6 +906,10 @@ impl FileSystemContext for RemoteFs {
             id: context.id,
             size: allocation_size,
         })?;
+        // 截断了：提前取回来的内容全作废
+        if let Some(r) = context.read.get() {
+            r.truncated(allocation_size);
+        }
         Ok(())
     }
 
@@ -717,7 +1014,12 @@ impl FileSystemContext for RemoteFs {
         })? {
             DiskMsg::Reply { error, .. } => match error {
                 Some(e) => Err(map_err(e)),
-                None => Ok(()),
+                None => {
+                    if let Some(r) = context.read.get() {
+                        r.truncated(new_size);
+                    }
+                    Ok(())
+                }
             },
             _ => Err(nt(STATUS_UNEXPECTED_IO_ERROR)),
         }
@@ -735,61 +1037,14 @@ impl FileSystemContext for RemoteFs {
         if let Some(w) = context.write.as_ref() {
             w.drain()?;
         }
-        let total = buffer.len();
-        let mut done = 0usize;
-        while done < total {
-            // 先把这一批（最多 DEPTH 块）一起发出去，再一块一块拷进 buffer：来回的等待就叠在一起了
-            let mut batch: Vec<(usize, usize)> = Vec::with_capacity(DEPTH);
-            let mut next = done;
-            while batch.len() < DEPTH && next < total {
-                let len = (total - next).min(READ_MAX as usize);
-                batch.push((next, len));
-                next += len;
-            }
-            let msgs: Vec<DiskMsg> = batch
-                .iter()
-                .map(|(at, len)| DiskMsg::Read {
-                    req: 0,
-                    id: context.id,
-                    offset: offset + *at as u64,
-                    len: *len as u32,
-                })
-                .collect();
-            let batch_bytes: usize = batch.iter().map(|(_, len)| *len).sum();
-            let t0 = std::time::Instant::now();
-            let answers = self.disk.call_batch_blocking(msgs);
-            meter::read(batch.len(), batch_bytes, t0.elapsed().as_millis());
-            let mut short = false;
-            for ((at, len), answer) in batch.iter().zip(answers) {
-                let data = match answer {
-                    Ok(DiskMsg::ReadReply { data, error, .. }) => match error {
-                        Some(e) => return Err(map_err(e)),
-                        None => data,
-                    },
-                    Ok(_) => return Err(nt(STATUS_UNEXPECTED_IO_ERROR)),
-                    Err(_) => {
-                        log_disk("Read → 没有回答（超时 / 会话断了）");
-                        return Err(nt(STATUS_IO_TIMEOUT));
-                    }
-                };
-                if data.is_empty() {
-                    short = true;
-                    break;
-                }
-                let n = data.len().min(*len);
-                let end = (*at + n).min(total);
-                buffer[*at..end].copy_from_slice(&data[..end - *at]);
-                done = end;
-                if n < *len {
-                    short = true; // 到底了
-                    break;
-                }
-            }
-            if short {
-                break;
-            }
+        if context.dir {
+            return Err(nt(STATUS_INVALID_PARAMETER));
         }
-        Ok(done as u32)
+        // 一个句柄一个提前取的后台线程：Explorer 一次只要 1MiB，等它攒着好了一起给
+        let ra = context
+            .read
+            .get_or_init(|| HandleRead::start(self.disk.clone(), context.id, context.size));
+        Ok(ra.fetch(offset, buffer)? as u32)
     }
 
     fn write(
@@ -840,6 +1095,11 @@ impl FileSystemContext for RemoteFs {
                         return Err(nt(STATUS_IO_TIMEOUT));
                     }
                     at += len;
+                }
+                // 写过的这一段：提前取回来的旧内容作废，文件也可能变长了
+                if let Some(r) = context.read.get() {
+                    r.grew(offset + total as u64);
+                    r.forget(offset, total as u64);
                 }
                 return Ok(total as u32);
             }
@@ -907,6 +1167,11 @@ impl FileSystemContext for RemoteFs {
         // 随机写完之后，后面的顺序写从这儿接着算
         if let Some(w) = context.write.as_ref() {
             w.next.store(offset + done as u64, Ordering::SeqCst);
+        }
+        // 写过的这一段：提前取回来的旧内容作废
+        if let Some(r) = context.read.get() {
+            r.grew(offset + done as u64);
+            r.forget(offset, done as u64);
         }
         Ok(done as u32)
     }

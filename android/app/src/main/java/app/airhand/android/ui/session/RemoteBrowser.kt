@@ -88,7 +88,7 @@ fun DiskBrowser(session: RemoteSession, onClose: () -> Unit) {
             more = it.second
             scroll.scrollToItem(0)
         }.onFailure {
-            Trace.log("disk", "列 ${path.joinToString("\\")} 失败", it)
+            Trace.log("disk", "列 ${path.joinToString("/")} 失败", it)
             rows = emptyList()
             error = it.message ?: it.toString()
         }
@@ -99,7 +99,7 @@ fun DiskBrowser(session: RemoteSession, onClose: () -> Unit) {
             Icon(Icons.AutoMirrored.Outlined.ArrowBack, stringResource(R.string.back))
         }
         Text(
-            if (path.isEmpty()) stringResource(R.string.files_browse) else path.joinToString("\\"),
+            if (path.isEmpty()) stringResource(R.string.files_browse) else path.joinToString("/"),
             style = MaterialTheme.typography.titleMedium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -153,7 +153,7 @@ fun DiskBrowser(session: RemoteSession, onClose: () -> Unit) {
                     val copy: () -> Unit = {
                         if (copying == null) {
                             copying = item.name
-                            Trace.log("disk", "开始复制 ${(path + item.name).joinToString("\\")}（目录=${item.dir}）")
+                            Trace.log("disk", "开始复制 ${(path + item.name).joinToString("/")}（目录=${item.dir}）")
                             scope.launch {
                                 val r = withContext(Dispatchers.IO) {
                                     runCatching { copyPath(session, ctx, path + item.name) }
@@ -250,7 +250,7 @@ private fun listDir(session: RemoteSession, path: List<String>): Pair<List<DiskI
         return out to false
     }
     val r = session.diskCall(
-        JSONObject().put("cmd", "diskList").put("path", path.joinToString("\\")),
+        JSONObject().put("cmd", "diskList").put("path", path.joinToString("/")),
     ) ?: error("没有连着")
     val ok = r.optJSONObject("ok") ?: error(errText(r))
     val entries = ok.optJSONArray("entries") ?: error("对方没给目录内容")
@@ -269,7 +269,7 @@ private fun listDir(session: RemoteSession, path: List<String>): Pair<List<DiskI
  * 文件夹是边列边取（一层一层递归），不先把清单攒在内存里
  */
 private fun copyPath(session: RemoteSession, ctx: Context, path: List<String>): Int {
-    val r = session.diskCall(JSONObject().put("cmd", "diskList").put("path", path.joinToString("\\")))
+    val r = session.diskCall(JSONObject().put("cmd", "diskList").put("path", path.joinToString("/")))
     // 能列出来就是文件夹
     if (r?.optJSONObject("ok") != null) {
         val entries = r.optJSONObject("ok")!!.optJSONArray("entries") ?: return 0
@@ -286,7 +286,7 @@ private fun copyPath(session: RemoteSession, ctx: Context, path: List<String>): 
     val tmp = File(cache, "get.tmp")
     try {
         val cmd = JSONObject().put("cmd", "diskGet")
-            .put("path", path.joinToString("\\"))
+            .put("path", path.joinToString("/"))
             .put("dest", tmp.absolutePath)
         val got = session.diskCall(cmd) ?: error("没有连着")
         got.optJSONObject("ok") ?: error(errText(got))
