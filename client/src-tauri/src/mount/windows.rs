@@ -7,8 +7,9 @@
 //! 再列）。目录的条目列表平时不用缓存，`read_directory` 第一次被调用时整份填进 `DirBuffer` 交给 WinFsp。
 
 use std::ffi::OsStr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use airhand_link::controller::disk::{CallFail, DiskClient, CALL_TIMEOUT};
@@ -38,6 +39,14 @@ const FILE_ATTRIBUTE_READONLY: u32 = 0x1;
 /// 读写大文件时同时发几块（一条来回要等十几到几十毫秒：一条一条地发 256KB，只有十几 MB/s）。
 /// 16 块 = 4 MB 在路上；被控端那边最多同时处理 16 条（`airhand_link::disk` 的 MAX_OPS）
 const DEPTH: usize = 32;
+
+/// 写背写的窗口：已经交给网络、还没等到回答的字节数。Windows 一次只给几万字节，一块等一个来回的话
+/// 速度就被钉死在「块大小 ÷ 来回时间」（64KB ÷ 2ms ≈ 32MB/s，正好是之前看到的两百多兆位）；
+/// 攒到这个窗口再让 `write` 等，前后连续的块就能一起在路上跑。
+const WRITE_WINDOW: usize = 16 * 1024 * 1024;
+
+/// 背写线程一次最多发多少条（被控端 `airhand_link::disk` 那边最多同时处理 32 条）
+const WRITE_BATCH: usize = 32;
 
 /// 前多少次读写还记进 disk.log（之后只记慢的和错的：每块记一行，日志本身就要写盘，大文件越拷越慢）
 const LOGGED_OPS: usize = 200;
@@ -125,6 +134,130 @@ pub struct Handle {
     listing: Option<DirBuffer>,
     /// 关掉时要顺便删掉（`set_delete` 打上的标记，`cleanup` 时删）
     delete: AtomicBool,
+    /// 写背写（只有可写的文件才有）：顺序写进来的块先攒着，不一条一条等来回
+    write: Option<Arc<HandleWrite>>,
+}
+
+/// 一个写句柄的背写状态
+struct HandleWrite {
+    disk: DiskClient,
+    id: u32,
+    /// 已经交给网络、还没等到回答的字节
+    inflight: AtomicUsize,
+    /// 下一块该写在哪个偏移（`u64::MAX`：还没写过）
+    next: AtomicU64,
+    /// 出过的错（之后每次 `write` / `flush` 都报它）
+    err: Mutex<Option<DiskError>>,
+}
+
+impl HandleWrite {
+    fn new(disk: DiskClient, id: u32) -> Self {
+        Self {
+            disk,
+            id,
+            inflight: AtomicUsize::new(0),
+            next: AtomicU64::new(u64::MAX),
+            err: Mutex::new(None),
+        }
+    }
+
+    fn error(&self) -> Option<DiskError> {
+        *self.err.lock().unwrap()
+    }
+
+    fn fail(&self, e: DiskError) {
+        let mut slot = self.err.lock().unwrap();
+        if slot.is_none() {
+            *slot = Some(e);
+        }
+    }
+
+    /// 等积压的写全部落地：读同一块、截断、flush、关句柄之前都要（看到自己刚写的东西）
+    fn drain(&self) -> winfsp::Result<()> {
+        let t0 = std::time::Instant::now();
+        while self.inflight.load(Ordering::SeqCst) > 0 {
+            if let Some(e) = self.error() {
+                return Err(map_err(e));
+            }
+            if t0.elapsed() > CALL_TIMEOUT * 3 {
+                log_disk("Write(背写) → 等回答超时，这块写算失败");
+                return Err(nt(STATUS_IO_TIMEOUT));
+            }
+            std::thread::sleep(Duration::from_micros(200));
+        }
+        match self.error() {
+            Some(e) => Err(map_err(e)),
+            None => Ok(()),
+        }
+    }
+}
+
+/// 一条等着发的写
+struct Job {
+    state: Arc<HandleWrite>,
+    offset: u64,
+    data: Vec<u8>,
+}
+
+/// 全局一个背写线程：把这段时间攒下来的块凑一批发出去（一批就是一个来回）
+struct WriteBack {
+    tx: Mutex<mpsc::Sender<Job>>,
+}
+
+impl WriteBack {
+    fn new() -> Self {
+        let (tx, rx) = mpsc::channel::<Job>();
+        let _ = std::thread::Builder::new()
+            .name("disk-writeback".into())
+            .spawn(move || {
+                while let Ok(first) = rx.recv() {
+                    let mut jobs = vec![first];
+                    while jobs.len() < WRITE_BATCH {
+                        match rx.try_recv() {
+                            Ok(j) => jobs.push(j),
+                            Err(_) => break,
+                        }
+                    }
+                    let n = jobs.len();
+                    let bytes: usize = jobs.iter().map(|j| j.data.len()).sum();
+                    let msgs: Vec<DiskMsg> = jobs
+                        .iter()
+                        .map(|j| DiskMsg::Write {
+                            req: 0,
+                            id: j.state.id,
+                            offset: j.offset,
+                            data: j.data.clone(),
+                        })
+                        .collect();
+                    let t0 = std::time::Instant::now();
+                    let answers = jobs[0].state.disk.call_batch_blocking(msgs);
+                    meter::write(n, bytes, t0.elapsed().as_millis());
+                    for (job, answer) in jobs.iter().zip(answers) {
+                        let want = job.data.len();
+                        match answer {
+                            Ok(DiskMsg::WriteReply { written, error, .. }) => match error {
+                                Some(e) => job.state.fail(e),
+                                None if (written as usize) < want => job.state.fail(DiskError::Io),
+                                None => {}
+                            },
+                            Ok(_) => job.state.fail(DiskError::Io),
+                            Err(_) => {
+                                log_disk("Write(背写) → 没有回答（超时 / 会话断了）");
+                                job.state.fail(DiskError::Closed);
+                            }
+                        }
+                        job.state.inflight.fetch_sub(want, Ordering::SeqCst);
+                    }
+                }
+            });
+        Self {
+            tx: Mutex::new(tx),
+        }
+    }
+
+    fn submit(&self, job: Job) -> bool {
+        self.tx.lock().unwrap().send(job).is_ok()
+    }
 }
 
 /// 远程文件系统
@@ -137,6 +270,8 @@ pub struct RemoteFs {
     /// 这个共享根有多大 / 还剩多少（挂载时从被控端问到的）
     size: u64,
     free: u64,
+    /// 写背写：一个线程管所有句柄的积压写
+    wb: Arc<WriteBack>,
 }
 
 fn nt(status: i32) -> FspError {
@@ -356,10 +491,15 @@ impl FileSystemContext for RemoteFs {
             path: wire,
             listing: dir.then(DirBuffer::new),
             delete: AtomicBool::new(false),
+            write: (write && !dir).then(|| Arc::new(HandleWrite::new(self.disk.clone(), id))),
         })
     }
 
     fn close(&self, context: Self::FileContext) {
+        // 关之前把背写的都发完（不然最后几块跟着句柄一起没了）
+        if let Some(w) = context.write.as_ref() {
+            let _ = w.drain();
+        }
         self.disk.close_handle(context.id);
     }
 
@@ -407,10 +547,14 @@ impl FileSystemContext for RemoteFs {
             path,
             listing: dir.then(DirBuffer::new),
             delete: AtomicBool::new(false),
+            write: (!dir).then(|| Arc::new(HandleWrite::new(self.disk.clone(), id))),
         })
     }
 
     fn cleanup(&self, context: &Self::FileContext, _file_name: Option<&U16CStr>, _flags: u32) {
+        if let Some(w) = context.write.as_ref() {
+            let _ = w.drain();
+        }
         if context.delete.load(Ordering::Relaxed) {
             let _ = self.simple(DiskMsg::Remove {
                 req: 0,
@@ -433,7 +577,13 @@ impl FileSystemContext for RemoteFs {
         Ok(())
     }
 
-    fn flush(&self, _context: Option<&Self::FileContext>, _file_info: &mut FileInfo) -> winfsp::Result<()> {
+    fn flush(&self, context: Option<&Self::FileContext>, _file_info: &mut FileInfo) -> winfsp::Result<()> {
+        // 背写的都落地了才算 flush 完（Explorer 复制完、程序 fflush 都走这里）
+        if let Some(ctx) = context {
+            if let Some(w) = ctx.write.as_ref() {
+                w.drain()?;
+            }
+        }
         Ok(())
     }
 
@@ -454,6 +604,9 @@ impl FileSystemContext for RemoteFs {
     ) -> winfsp::Result<()> {
         if self.read_only {
             return Err(nt(STATUS_MEDIA_WRITE_PROTECTED));
+        }
+        if let Some(w) = context.write.as_ref() {
+            w.drain()?;
         }
         self.simple(DiskMsg::Truncate {
             req: 0,
@@ -554,6 +707,9 @@ impl FileSystemContext for RemoteFs {
         if self.read_only {
             return Err(nt(STATUS_MEDIA_WRITE_PROTECTED));
         }
+        if let Some(w) = context.write.as_ref() {
+            w.drain()?;
+        }
         match self.call(DiskMsg::Truncate {
             req: 0,
             id: context.id,
@@ -575,6 +731,10 @@ impl FileSystemContext for RemoteFs {
     }
 
     fn read(&self, context: &Self::FileContext, buffer: &mut [u8], offset: u64) -> winfsp::Result<u32> {
+        // 刚写进去的东西还在路上：先等它落地，不然读回来的是旧内容
+        if let Some(w) = context.write.as_ref() {
+            w.drain()?;
+        }
         let total = buffer.len();
         let mut done = 0usize;
         while done < total {
@@ -645,6 +805,47 @@ impl FileSystemContext for RemoteFs {
             return Err(nt(STATUS_MEDIA_WRITE_PROTECTED));
         }
         let total = buffer.len();
+        if total == 0 {
+            return Ok(0);
+        }
+        // 顺序写（复制大文件就是这样）：塞进背写队列立刻答应，几块攒在一起凑一个来回。
+        // Windows 一次只给几十 KB，等一个来回就是一整块的时间——这就是之前只有两百多兆位的原因。
+        if let Some(w) = context.write.as_ref() {
+            if let Some(e) = w.error() {
+                return Err(map_err(e));
+            }
+            let next = w.next.load(Ordering::SeqCst);
+            if next == u64::MAX || next == offset {
+                w.next.store(offset, Ordering::SeqCst);
+                let mut at = 0usize;
+                while at < total {
+                    let len = (total - at).min(WRITE_MAX as usize);
+                    // 积压到窗口上限就等一下（回压：不然后面全堆在内存里）
+                    while w.inflight.load(Ordering::SeqCst) >= WRITE_WINDOW {
+                        if let Some(e) = w.error() {
+                            return Err(map_err(e));
+                        }
+                        std::thread::sleep(Duration::from_micros(300));
+                    }
+                    w.inflight.fetch_add(len, Ordering::SeqCst);
+                    w.next
+                        .store(offset + at as u64 + len as u64, Ordering::SeqCst);
+                    if !self.wb.submit(Job {
+                        state: w.clone(),
+                        offset: offset + at as u64,
+                        data: buffer[at..at + len].to_vec(),
+                    }) {
+                        w.inflight.fetch_sub(len, Ordering::SeqCst);
+                        w.fail(DiskError::Closed);
+                        return Err(nt(STATUS_IO_TIMEOUT));
+                    }
+                    at += len;
+                }
+                return Ok(total as u32);
+            }
+            // 不是接在后面的随机写：先把积压的写完，再同步发（保证顺序对得上）
+            w.drain()?;
+        }
         let mut done = 0usize;
         while done < total {
             // 一批（最多 DEPTH 块）同时发出去：一条一条等来回，大文件只有十几 MB/s
@@ -702,6 +903,10 @@ impl FileSystemContext for RemoteFs {
             if short {
                 break;
             }
+        }
+        // 随机写完之后，后面的顺序写从这儿接着算
+        if let Some(w) = context.write.as_ref() {
+            w.next.store(offset + done as u64, Ordering::SeqCst);
         }
         Ok(done as u32)
     }
@@ -824,6 +1029,7 @@ fn mount_one(
         disk,
         size: root.size,
         free: root.free,
+        wb: Arc::new(WriteBack::new()),
     };
     let thread = std::thread::Builder::new()
         .name(format!("winfsp {mount_letter}"))

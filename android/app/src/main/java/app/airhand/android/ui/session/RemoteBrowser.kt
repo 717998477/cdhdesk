@@ -128,7 +128,10 @@ fun DiskBrowser(session: RemoteSession, onClose: () -> Unit) {
         )
     }
 
-    Box(Modifier.fillMaxSize()) {
+    // 这一页是塞在「菜单」那个可竖向滚动的 Column 里的：那里没有高度上限，
+    // LazyColumn 拿到无限高就会崩（Vertically scrollable component was measured with infinity max height）。
+    // 给它一个上限，列表在自己这一块里滚。
+    Box(Modifier.fillMaxWidth().heightIn(min = 180.dp, max = 440.dp)) {
         when {
             loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
@@ -145,7 +148,7 @@ fun DiskBrowser(session: RemoteSession, onClose: () -> Unit) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(24.dp),
             )
-            else -> LazyColumn(state = scroll, modifier = Modifier.fillMaxSize()) {
+            else -> LazyColumn(state = scroll, modifier = Modifier.fillMaxWidth()) {
                 items(rows, key = { it.name }) { item ->
                     val copy: () -> Unit = {
                         if (copying == null) {
