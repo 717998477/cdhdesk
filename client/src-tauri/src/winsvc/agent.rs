@@ -73,6 +73,22 @@ pub fn run(args: &[String]) -> i32 {
     crate::share_local_disks();
     let hub = status::new_hub();
     let host = HostService::start(hub.clone(), HostCode::default());
+    // 电脑刚开机、还在登录界面（或者锁屏）时，托盘没起来，同账号的设备列表里这台会显示"离线"。
+    // 所以服务里的被控端自己报心跳：账号信息取登录用户的（见 account::attach_console_user），
+    // 控制码取运行中的被控端（它才是真正在用的那个）
+    #[cfg(windows)]
+    if crate::account::attach_console_user() {
+        let beat = hub.clone();
+        crate::account::provide_host(move || {
+            let view = status::HostView::of(&beat.borrow(), true);
+            let code = view.code?;
+            Some(crate::account::HostInfo {
+                code,
+                pairing: view.pairing,
+            })
+        });
+        crate::account::start_heartbeat();
+    }
     let agent = super::ipc::Agent {
         cmds: host.commands(),
         autostart: Arc::new(watch::Sender::new(config::settings().autostart)),

@@ -75,7 +75,7 @@ fn new_code() -> String {
     use rand::Rng;
     let mut rng = rand::rng();
     (0..airhand_proto::CODE_CHARS)
-        .map(|_| airhand_proto::CODE_ALPHABET[rng.random_range(0..32usize)] as char)
+        .map(|_| airhand_proto::CODE_ALPHABET[rng.random_range(0..airhand_proto::CODE_ALPHABET.len())] as char)
         .collect()
 }
 

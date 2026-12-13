@@ -55,15 +55,16 @@ pub const ALPN: &[u8] = b"airhand/1";
 /// 会话内协商的直连 QUIC ALPN。
 pub const DIRECT_ALPN: &[u8] = b"airhand-direct/1";
 
-/// 控制码字符表：32 个符号，6 位字符正好表示 30 位，和码值一一对应。
-/// 和 RFC 4648 的 Base32 一样：26 个字母全用（I、L、O、U 都在），数字只用 2-7
-/// （0、1 太容易和 O、I 混，输入时按 O、I 认）
-pub const CODE_ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+/// 控制码字符表：36 个符号，数字 0-9 和 26 个字母全用，每个都独立（0 和 O、1 和 I 是两回事）。
+/// 6 位 36 进制正好表示整个码值范围，和码值一一对应（从 0 开始数）。
+pub const CODE_ALPHABET: &[u8; 36] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 /// 控制码/配对码的位数
 pub const CODE_CHARS: usize = 6;
-/// 控制码范围：码表能表示的整个范围
+/// 码表进位：36 个符号
+const CODE_RADIX: u32 = 36;
+/// 控制码范围：6 位 36 进制能表示的整个范围
 pub const CODE_MIN: u32 = 0;
-pub const CODE_MAX: u32 = (1 << 30) - 1;
+pub const CODE_MAX: u32 = 36 * 36 * 36 * 36 * 36 * 36 - 1;
 /// 配对码位数，由被控端本机生成（见 [`handshake`]）。
 pub const PAIRING_DIGITS: usize = 6;
 /// 信令流单条消息上限。
@@ -87,14 +88,15 @@ pub fn format_code(code: u32) -> String {
     format!("{} {}", &chars[..3], &chars[3..])
 }
 
-/// 码值 → [`CODE_CHARS`] 位码表字符
+/// 码值 → [`CODE_CHARS`] 位码表字符（36 进制，前面补 0）
 pub fn code_chars(code: u32) -> String {
-    let mut out = String::with_capacity(CODE_CHARS);
+    let mut out = [b'0'; CODE_CHARS];
+    let mut v = code.min(CODE_MAX);
     for i in (0..CODE_CHARS).rev() {
-        let v = ((code >> (i * 5)) & 31) as usize;
-        out.push(CODE_ALPHABET[v] as char);
+        out[i] = CODE_ALPHABET[(v % CODE_RADIX) as usize];
+        v /= CODE_RADIX;
     }
-    out
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// 解析用户输入的控制码：码表里的 [`CODE_CHARS`] 位字符（允许空格/短横线分隔，大小写都行）。
@@ -103,7 +105,7 @@ pub fn parse_code(input: &str) -> Option<u32> {
     let mut code = 0u32;
     for c in chars.bytes() {
         let v = CODE_ALPHABET.iter().position(|&a| a == c)? as u32;
-        code = (code << 5) | v;
+        code = code.checked_mul(CODE_RADIX)?.checked_add(v)?;
     }
     (CODE_MIN..=CODE_MAX).contains(&code).then_some(code)
 }
@@ -118,12 +120,7 @@ fn code_chars_of(input: &str) -> Option<String> {
     let chars: String = input
         .chars()
         .filter(|c| !c.is_whitespace() && *c != '-')
-        .map(|c| match c.to_ascii_uppercase() {
-            // 码表里没有 0、1：看成 O、I（用户念码、抄码时最常见的就是这两个）
-            '0' => 'O',
-            '1' => 'I',
-            c => c,
-        })
+        .map(|c| c.to_ascii_uppercase())
         .collect();
     (chars.len() == CODE_CHARS && chars.bytes().all(|c| CODE_ALPHABET.contains(&c))).then_some(chars)
 }
@@ -144,12 +141,11 @@ mod tests {
         assert_eq!(parse_code("12345"), None);
         assert_eq!(parse_code("1234567"), None);
         assert_eq!(parse_code("12345!"), None);
-        // 8、9 不在码表里；0、1 会被当成 O、I
-        assert_eq!(parse_code("IIIII8"), None);
-        assert_eq!(parse_code("IIIIII"), Some(parse_code("IIIIII").unwrap()));
-        assert_eq!(parse_code("000000"), parse_code("OOOOOO"));
-        assert_eq!(format_code(0), "AAA AAA");
-        assert_eq!(parse_pairing("012 345").as_deref(), Some("OI2345"));
+        // 数字和字母各是各的：0 和 O、1 和 I 完全不同
+        assert_ne!(parse_code("000000"), parse_code("OOOOOO"));
+        assert_ne!(parse_code("111111"), parse_code("IIIIII"));
+        assert_eq!(format_code(0), "000 000");
+        assert_eq!(parse_pairing("012 345").as_deref(), Some("012345"));
         assert_eq!(parse_pairing("abc def").as_deref(), Some("ABCDEF"));
         assert_eq!(parse_pairing("01234"), None);
         assert_eq!(parse_pairing("01234!"), None);

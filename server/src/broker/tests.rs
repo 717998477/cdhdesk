@@ -617,7 +617,7 @@ async fn controller_service_waits_for_the_host() {
         }),
         Identity::generate(),
     );
-    let code = id.code.to_string();
+    let code = airhand_proto::format_code(id.code);
     let connect = |resume| {
         svc.connect(
             &code,
@@ -737,7 +737,7 @@ async fn unknown_video_codec_does_not_end_the_controller_session() {
         loop {
             match svc
                 .connect(
-                    &id.code.to_string(),
+                    &airhand_proto::format_code(id.code),
                     ConnectOptions::default(),
                     ui.clone(),
                     Frontend::Browser,
@@ -847,7 +847,7 @@ async fn two_video_streams_travel_through_the_relay() {
         loop {
             match svc
                 .connect(
-                    &id.code.to_string(),
+                    &airhand_proto::format_code(id.code),
                     ConnectOptions::default(),
                     ui.clone(),
                     Frontend::Browser,
@@ -1737,7 +1737,7 @@ async fn controller_service_gets_audio_over_datagrams() {
     );
     let (tx, mut audio) = mpsc::unbounded_channel();
     let ui = Arc::new(Ui(tx));
-    let code = id.code.to_string();
+    let code = airhand_proto::format_code(id.code);
     let connecting = async {
         loop {
             let r = svc
@@ -1857,7 +1857,7 @@ async fn clipboard_files_cross_the_relay_both_ways() {
     );
     let (tx, mut events) = mpsc::unbounded_channel();
     let ui = Arc::new(Ui(tx));
-    let code = id.code.to_string();
+    let code = airhand_proto::format_code(id.code);
     let connecting = async {
         loop {
             let r = svc
@@ -1926,7 +1926,7 @@ async fn clipboard_files_cross_the_relay_both_ways() {
     }
 
     // 控制端复制了一个文件：被控端的平台收到公告；它放好之前，控制端的输入扣着
-    svc.offer_files(sid, Arc::new(LocalFs::new(&[dir.join("note.txt")])))
+    svc.offer_files(sid, Arc::new(LocalFs::new(&[dir.join("note.txt")])), true)
         .unwrap();
     svc.command(Command::Input {
         sid,
@@ -2262,7 +2262,7 @@ async fn video_takes_the_direct_path_and_falls_back_to_the_relay() {
         direct: direct_tx,
         notices,
     });
-    let code = id.code.to_string();
+    let code = airhand_proto::format_code(id.code);
     let connecting = async {
         loop {
             match svc

@@ -1562,6 +1562,8 @@ pub fn run() {
             match app.path().app_data_dir() {
                 Ok(dir) => {
                     clientlock::attach(dir.clone());
+                    #[cfg(windows)]
+                    account::remember_dir(&dir);
                     account::attach(dir);
                 }
                 Err(e) => warn!("can't find the app data directory: {e}"),

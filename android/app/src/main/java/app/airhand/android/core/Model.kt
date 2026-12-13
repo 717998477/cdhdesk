@@ -271,15 +271,14 @@ enum class GamepadSupport(val wire: String) {
 }
 
 object Code {
-    /** 码表：6 位字符，和 `airhand_proto::CODE_ALPHABET` 同一张表（26 个字母 + 数字 2-7，RFC 4648 的 Base32） */
-    const val ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+    /** 码表：6 位字符，和 `airhand_proto::CODE_ALPHABET` 同一张表（数字 0-9 + 26 个字母，每个都独立） */
+    const val ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
-    /** 容易看错的字符归一到码表里（码表没有 0/1）：0→O，1→I */
-    fun normalize(ch: Char): Char = when (val c = ch.uppercaseChar()) {
-        '0' -> 'O'
-        '1' -> 'I'
-        else -> c
-    }
+    /** 码表进位 */
+    const val RADIX = 36
+
+    /** 大小写不敏感：只转大写，不做任何替换（0 和 O、1 和 I 各是各的） */
+    fun normalize(ch: Char): Char = ch.uppercaseChar()
 
     /** 用户输入的控制码 / 配对码 → 6 位码表字符（允许空格 / 短横线，大小写都行），不合法返回 null */
     fun parse(input: String): String? {
@@ -305,17 +304,24 @@ object Code {
 
     /** 码值 → 6 位码表字符（和 `airhand_proto::code_chars` 一样） */
     fun chars(value: Int): String {
-        val out = StringBuilder(6)
-        for (i in 5 downTo 0) out.append(ALPHABET[(value ushr (i * 5)) and 31])
-        return out.toString()
+        val out = CharArray(6) { '0' }
+        var v = value.coerceAtLeast(0)
+        for (i in 5 downTo 0) {
+            out[i] = ALPHABET[v % RADIX]
+            v /= RADIX
+        }
+        return String(out)
     }
 
-    /** 用户输入的码表字符 → 服务器认的码值；不合法返回 null（6 位正好 30 位，放得进 Int） */
+    /** 用户输入的码表字符 → 服务器认的码值；不合法返回 null（6 位 36 进制最大 36^6-1，放得进 Int） */
     fun value(input: String): Int? {
         val chars = parse(input) ?: return null
-        var v = 0
-        for (ch in chars) v = (v shl 5) or ALPHABET.indexOf(ch)
-        return v
+        var v = 0L
+        for (ch in chars) {
+            v = v * RADIX + ALPHABET.indexOf(ch)
+            if (v > Int.MAX_VALUE) return null
+        }
+        return v.toInt()
     }
 
     fun format(code: String): String = if (code.length == 6) code.substring(0, 3) + " " + code.substring(3) else code

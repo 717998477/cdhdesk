@@ -6,7 +6,7 @@
 //!
 //! 登录不是必须的：不登录照样能输控制码连。令牌和用户名存在当前用户的应用数据目录（`account.json`）。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
@@ -177,6 +177,77 @@ type HostProvider = Box<dyn Fn() -> Option<HostInfo> + Send + Sync>;
 /// （SYSTEM）用 DPAPI 加密的，托盘进程解不开，读出来就没有控制码，心跳会一直被跳过，
 /// 别人看到的就是"关掉窗口过一会就离线"。
 static HOST: std::sync::Mutex<Option<HostProvider>> = std::sync::Mutex::new(None);
+
+/// 机器级的位置：记下登录用户的账号目录（服务里的被控端开机后照着读，见 [`attach_console_user`]）
+#[cfg(windows)]
+fn pointer() -> PathBuf {
+    PathBuf::from(std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".into()))
+        .join("Airhand")
+        .join("account-dir.txt")
+}
+
+/// 托盘进程（登录的用户）启动时调用：把账号目录记到机器级的位置。
+/// 服务里的被控端在登录界面/锁屏时也要报心跳（那时还没有登录用户，只能照这里记的路径去读）
+#[cfg(windows)]
+pub fn remember_dir(dir: &Path) {
+    let p = pointer();
+    if let Some(parent) = p.parent()
+        && let Err(e) = std::fs::create_dir_all(parent)
+    {
+        tracing::warn!("can't create {}: {e}", parent.display());
+        return;
+    }
+    if let Err(e) = std::fs::write(&p, dir.display().to_string()) {
+        tracing::debug!("can't write {}: {e}", p.display());
+    }
+}
+
+/// 服务里的被控端（SYSTEM、控制台会话）用登录用户的账号信息报心跳。
+/// 先读 [`remember_dir`] 记下的路径；还没有（从没登录过）就按"这台机器只有一个真实用户"去找。
+/// 读到了账号（有令牌）返回 true
+#[cfg(windows)]
+pub fn attach_console_user() -> bool {
+    if token().is_some() {
+        return true;
+    }
+    let remembered = std::fs::read_to_string(pointer())
+        .ok()
+        .map(|s| PathBuf::from(s.trim()))
+        .filter(|p| p.is_dir());
+    match remembered.or_else(single_profile_dir) {
+        Some(dir) => {
+            tracing::info!("serving the account of {}", dir.display());
+            attach(dir);
+            token().is_some()
+        }
+        None => false,
+    }
+}
+
+/// 这台机器只有一个真实用户时，用他的应用数据目录（`%APPDATA%\app.airhand.client`）
+#[cfg(windows)]
+fn single_profile_dir() -> Option<PathBuf> {
+    let mut found: Option<PathBuf> = None;
+    for e in std::fs::read_dir(r"C:\Users").ok()? {
+        let Ok(e) = e else { continue };
+        let name = e.file_name().to_string_lossy().to_ascii_lowercase();
+        if matches!(
+            name.as_str(),
+            "public" | "default" | "default user" | "all users" | "defaultuser0"
+        ) {
+            continue;
+        }
+        let p = e.path();
+        if !p.is_dir() || !p.join("NTUSER.DAT").exists() {
+            continue;
+        }
+        if found.is_some() {
+            return None;
+        }
+        found = Some(p.join("AppData").join("Roaming").join("app.airhand.client"));
+    }
+    found.filter(|p| p.is_dir())
+}
 
 /// 注册"从运行中的被控端取控制码"的办法：进程里只调一次
 pub fn provide_host(f: impl Fn() -> Option<HostInfo> + Send + Sync + 'static) {
