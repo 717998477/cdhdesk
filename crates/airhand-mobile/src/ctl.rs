@@ -113,15 +113,15 @@ impl LinkSettings {
     }
 }
 
-/// Kotlin 发来的命令
-#[derive(Debug, Deserialize)]
-#[serde(tag = "cmd", rename_all = "camelCase", rename_all_fields = "camelCase")]
-pub /// 协议里的路径一律用 `/` 分隔；界面上可能给的是 Windows 的反斜杠（`G:\Download`），换成 `/` 再发
+/// 协议里的路径一律用 `/` 分隔；界面上可能给的是 Windows 的反斜杠（`G:\Download`），换成 `/` 再发
 fn wire_path(path: String) -> String {
     path.replace('\\', "/")
 }
 
-enum Cmd {
+/// Kotlin 发来的命令
+#[derive(Debug, Deserialize)]
+#[serde(tag = "cmd", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum Cmd {
     /// 连接被控端（阻塞到有结果），回复 `SessionInfo`。`code` 加上 [`ConnectOptions`] 的字段：重连凭证、
     /// 记下的对方公钥、配对码、开始时的画质和声音（和桌面版、网页版一样）
     Connect {
