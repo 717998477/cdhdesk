@@ -938,7 +938,18 @@ impl Platform for Desktop {
             // 控制端复制了文件：放进本机剪贴板，粘贴时才取（见 crate::clipfiles）
             Request::ClipboardFiles(offer) => match &self.clip {
                 Some(clip) => clip.apply_files(offer),
-                None => offer.ready(),
+                // 没有剪贴板同步（仅观看、或者这台机器上起不来剪贴板）也不能把"对方主动发来的文件"丢了：
+                // 直接落到下载文件夹，并在 recv.log 里留一行，免得查不到文件到底去哪了
+                None => {
+                    crate::autorecv::log(&format!(
+                        "收到 {} 项文件公告，但这边的剪贴板同步没开，只保存不打进剪贴板",
+                        offer.items().len()
+                    ));
+                    if offer.auto() {
+                        crate::autorecv::attach(&offer);
+                    }
+                    offer.ready();
+                }
             },
             Request::Audio(enabled) => {
                 if !enabled {

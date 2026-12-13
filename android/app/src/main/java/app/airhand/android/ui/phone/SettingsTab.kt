@@ -285,6 +285,8 @@ internal fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState, catego
                             app.updateSettings { it.copy(checkUpdates = v) }
                         }
                     }
+                    // 没崩溃过也要能打开：里面除了崩溃还有运行记录（文件互传、下载、连不上……），
+                    // 以前这一项在没有崩溃时是灰的，出了问题根本拿不到日志
                     Item(
                         Icons.Outlined.BugReport,
                         stringResource(R.string.crash_log),
@@ -293,7 +295,7 @@ internal fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState, catego
                         } else {
                             pluralStringResource(R.plurals.crash_log_count, crashes.count, crashes.count, Messages.ago(ctx, crashes.latest))
                         },
-                        enabled = crashes.count > 0,
+                        enabled = true,
                     ) { dialog = "crashLog" }
                 }
             }

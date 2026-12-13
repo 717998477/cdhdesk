@@ -237,7 +237,7 @@
     <string name="version">版本</string>
     <string name="version_value">%1$s · 协议版本 %2$d</string>
     <string name="crash_log">崩溃日志</string>
-    <string name="crash_log_none">没有记录</string>
+    <string name="crash_log_none">没有崩溃；互传、下载的记录也在这里</string>
     <plurals name="crash_log_count">
         <item quantity="other">%1$d 条 · 最近一次：%2$s</item>
     </plurals>
