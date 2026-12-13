@@ -275,6 +275,8 @@ where
         .ok();
 
     let mut sessions: JoinSet<u64> = JoinSet::new();
+    // 还活着的会话（硬砍的时候要把它们的"正在被控制"撤掉）
+    let mut active: std::collections::HashSet<u64> = std::collections::HashSet::new();
     // 每次发送都会让所有会话向控制端发送 Bye（带上这个原因）并结束
     let (kick_tx, _) = watch::channel(ByeReason::Kicked);
     // 换钥过程中再次踢人：先保存当前回答，再轮换一次，覆盖两次操作之间发出的凭证。
@@ -298,6 +300,7 @@ where
                         }),
                         file_limit: sig.file_limit,
                     });
+                    active.insert(session_id);
                     sessions.spawn(async move {
                         run.await;
                         session_id
@@ -322,6 +325,7 @@ where
             },
             Some(done) = sessions.join_next() => {
                 if let Ok(id) = done {
+                    active.remove(&id);
                     events.ended(id);
                 }
             }
@@ -341,6 +345,20 @@ where
                 }
                 events.kicked(cmd);
                 kick_tx.send_replace(cmd.reason());
+                if cmd == HostCmd::KickAll {
+                    // 给会话 3 秒把自己收干净；收不干净（卡在一次要不回来的请求上）就硬砍——
+                    // 不然标题栏一直写着"正在被控制"，再连、再断开都没有反应
+                    let _ = tokio::time::timeout(Duration::from_secs(3), async {
+                        while sessions.join_next().await.is_some() {}
+                    })
+                    .await;
+                    sessions.abort_all();
+                    while sessions.join_next().await.is_some() {}
+                    for id in active.drain() {
+                        warn!(id, "session didn't end after the local user kicked it, cut it");
+                        events.ended(id);
+                    }
+                }
                 if cmd == HostCmd::NewCode {
                     // 给会话一点时间把 Bye 发出去，然后放弃旧控制码重新注册
                     let _ = tokio::time::timeout(Duration::from_millis(800), async {
