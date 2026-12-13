@@ -75,6 +75,12 @@ ureq = { version = "3", default-features = false, features = ["win-system-proxy"
 # #[implement] 展开的代码直接引用 windows_core（剪贴板里的文件：自己实现的 IDataObject、IStream）
 windows-core = "0.62"
 windows = { version = "0.62", features = [
+  # Windows Graphics Capture：只采集选定的程序窗口，不截取桌面矩形
+  "Graphics_Capture",
+  "Graphics_DirectX_Direct3D11",
+  "Win32_Graphics_Dwm",
+  "Win32_System_WinRT_Direct3D11",
+  "Win32_System_WinRT_Graphics_Capture",
   "Win32_Foundation",
   "Win32_Devices_DeviceAndDriverInstallation",
   "Win32_Devices_Display",
@@ -130,9 +136,9 @@ windows = { version = "0.62", features = [
 dirs = "7"
 
 # 控制端的手柄插成本机的虚拟 Xbox 360 手柄（见 src/host/gamepad.rs）：Windows 经 usbip-win2，Linux 经 vhci-hcd 或 uinput。
-# Windows 上控制端的麦克风也是经 usbip-win2 插上的 USB 麦克风（见 src/host/mic/usb.rs）
+# Windows 上的 USB 键鼠和麦克风也插在同一个 dock 上（见 src/host/input/windows.rs、src/host/mic/usb.rs）。
 [target.'cfg(any(windows, target_os = "linux"))'.dependencies]
-airhand-dock = { git = "https://github.com/sqlpxc/airhand-dock", tag = "v0.3.0" }
+airhand-dock = { git = "https://github.com/sqlpxc/airhand-dock", tag = "v0.4.0" }
 
 # Linux 被控端：X11（MIT-SHM 采集 + DAMAGE 变化检测 + XFIXES 光标/剪贴板 + XTEST 注入），
 # 声音用 PulseAudio（PipeWire 的 pipewire-pulse 同样适用）监听默认输出设备。
