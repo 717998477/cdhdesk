@@ -112,7 +112,7 @@ struct ConnectView: View {
                 DeviceIcon(os: s.os, size: 40)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(s.hostName).font(.headline).foregroundStyle(.white)
-                    Text(L.t("session_live_card")).font(.caption).foregroundStyle(.white.opacity(0.8))
+                    Text(L.t(s.viewOnly ? "view_only" : "session_live_card")).font(.caption).foregroundStyle(.white.opacity(0.8))
                 }
                 Spacer()
                 Image(systemName: "arrow.up.left.and.arrow.down.right").foregroundStyle(.white)
@@ -188,40 +188,40 @@ struct ConnectView: View {
                     .tint(Theme.cardHi)
                     Spacer()
                 }
-                // 终端（不传画面）和连接（远程画面），和桌面控制台一样并排。输满控制码时用的是最近一次点的那种（实心的）
-                HStack(spacing: 10) {
-                    let ready = Code.parse(digits) != nil
-                    let preferTerminal = app.settings.preferTerminal
-                    Button {
-                        if connectingTerminal { app.closeTerminal() } else { choose(terminal: true) }
-                    } label: {
-                        HStack(spacing: 8) {
-                            if connectingTerminal { ProgressView().tint(preferTerminal ? .white : Theme.c3) } else { Image(systemName: "terminal") }
-                            Text(L.t("terminal"))
-                        }
-                    }
-                    .buttonStyle(ModeButtonStyle(primary: preferTerminal, enabled: ready))
-                    Button {
-                        if connecting { app.closeSession() } else { choose(terminal: false) }
-                    } label: {
-                        HStack(spacing: 8) {
-                            if connecting { ProgressView().tint(preferTerminal ? Theme.c3 : .white) }
-                            Text(connecting ? L.t("connecting") : L.t("connect"))
-                        }
-                    }
-                    .buttonStyle(ModeButtonStyle(primary: !preferTerminal, enabled: ready))
+                HStack(spacing: 6) {
+                    modeButton("terminal", terminal: true)
+                    modeButton("view_only", viewOnly: true)
+                    modeButton("control")
                 }
-                Text(L.t("terminal_connect_hint")).font(.footnote).foregroundStyle(Theme.sub)
+                Text(L.t(app.settings.preferViewOnly ? "view_only_hint" : "terminal_connect_hint")).font(.footnote).foregroundStyle(Theme.sub)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
         .animation(.easeInOut(duration: 0.2), value: app.connectError)
     }
 
-    /// 点了“终端” / “连接”：记住这种连法；控制码输满了就连，没输满就回到输入框（输满时按这种连法连）
-    private func choose(terminal: Bool) {
-        if app.settings.preferTerminal != terminal { app.settings.preferTerminal = terminal }
-        if Code.parse(digits) != nil { submit() } else { focused = true }
+    /// 输满控制码、粘贴控制码时按实心按钮连接。
+    private func modeButton(_ label: String, terminal: Bool = false, viewOnly: Bool = false) -> some View {
+        let primary = app.settings.preferTerminal == terminal && app.settings.preferViewOnly == viewOnly
+        let busy = terminal ? connectingTerminal : connecting && app.session?.requestedViewOnly == viewOnly
+        return Button {
+            if busy {
+                if terminal { app.closeTerminal() } else { app.closeSession() }
+                return
+            }
+            var settings = app.settings
+            settings.preferTerminal = terminal
+            settings.preferViewOnly = viewOnly
+            app.settings = settings
+            if Code.parse(digits) != nil { submit() } else { focused = true }
+        } label: {
+            if busy {
+                ProgressView().tint(primary ? .white : Theme.c3).accessibilityLabel(L.t("connecting"))
+            } else {
+                Text(L.t(label)).lineLimit(1).minimumScaleFactor(0.7)
+            }
+        }
+        .buttonStyle(ModeButtonStyle(primary: primary, enabled: Code.parse(digits) != nil))
     }
 
     private func onDigits(_ v: String) {
@@ -338,7 +338,7 @@ struct ServerPill: View {
     }
 }
 
-/// 首页的“终端” / “连接”：输满控制码时用的那种是实心的（渐变），另一种是描边的
+/// 首页的连接方式：输满控制码时用的那种是实心的（渐变），其余是描边的
 private struct ModeButtonStyle: ButtonStyle {
     var primary: Bool
     var enabled: Bool
@@ -468,7 +468,7 @@ struct PairingSheet: View {
         if request.terminal {
             app.openTerminal(code: request.code, pairing: code)
         } else {
-            app.connect(code: request.code, pairing: code)
+            app.connect(code: request.code, pairing: code, viewOnly: request.viewOnly)
         }
     }
 }

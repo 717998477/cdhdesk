@@ -72,8 +72,8 @@ use objc2_core_graphics::{
 };
 use tracing::{info, warn};
 
-use super::HUB;
 use super::curtain::{self, Curtain};
+use super::{HUB, displays_changed as bump};
 use crate::host::{macos, power};
 
 /// 有会话的时候多久看一次盖子、显示器、电源
@@ -608,10 +608,6 @@ pub(super) fn spawn() {
     }
 }
 
-fn bump() {
-    HUB.displays.send_modify(|g| *g = g.wrapping_add(1));
-}
-
 /// 接着的显示器里能用的（不算虚拟显示器 `ours`；合着盖子时不算内建的）
 fn usable_displays(
     online: &[CGDirectDisplayID],
@@ -671,7 +667,7 @@ fn run() {
     let mut mode_watch: Option<ModeWatch> = None;
     loop {
         let now = Instant::now();
-        let (sessions, ready, stopping, privacy) = {
+        let (sessions, ready, stopping, privacy, extend) = {
             let mut w = HUB.wants.lock().unwrap();
             // "辅助功能"权限可能在会话中途给了、收回了
             let can = curtain::usable();
@@ -680,7 +676,13 @@ fn run() {
                 super::publish(&w);
             }
             let privacy = w.privacy(now) && !w.stopping;
-            (w.sessions(now), w.ready, w.stopping, privacy)
+            (
+                w.sessions(now),
+                w.ready,
+                w.stopping,
+                privacy,
+                w.extending() && !w.stopping && !privacy,
+            )
         };
         follow_privacy(&mut curtain, privacy, now);
         let ours = filling.as_ref().map(|f| f.display.id);
@@ -715,7 +717,7 @@ fn run() {
             .any(|&id| Some(id) != ours && !CGDisplayIsBuiltin(id));
         // 预备（见模块说明）：开着盖子的笔记本、接着电源、没接别的显示器
         let standby = match builtin {
-            Some(b) if lid_state == Some(false) && ac.0 && !external => Some(b),
+            Some(b) if !extend && lid_state == Some(false) && ac.0 && !external => Some(b),
             _ => None,
         };
         let fill = usable.is_empty();
@@ -746,7 +748,8 @@ fn run() {
         // 不建）
         let wanted = can_create
             && !stopping
-            && ((sessions && (fill || standby.is_some()))
+            && (extend
+                || (sessions && (fill || standby.is_some()))
                 || (ready && (standby.is_some() || (fill && filling.is_some()))));
         match (&filling, wanted) {
             // 照着现在看到的本机显示器建；读不到的话（没见过这样的，兜底）照着最近看到的，什么都没见过才是 1080p：
@@ -780,6 +783,9 @@ fn run() {
                     }
                     Err(e) => {
                         warn!("{e:#}");
+                        if extend {
+                            super::fail_extension();
+                        }
                         retry_at = Some(now + RETRY);
                     }
                 }
@@ -793,6 +799,11 @@ fn run() {
                     filling = None;
                     bump();
                 }
+            }
+            // 扩展屏复用预备好的虚拟显示器，拿出镜像才是独立桌面；关闭后恢复下面的预备策略
+            (Some(f), true) if extend && CGDisplayMirrorsDisplay(f.display.id) != 0 => {
+                mirror(f.display.id, 0);
+                bump();
             }
             // 开着盖子预备着，它却没在镜像（打开盖子时系统一般自己放回去；合着盖子时才建的就没有）：过一会儿放回去
             (Some(f), true) => match standby {

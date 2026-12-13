@@ -25,6 +25,9 @@
     <string name="off">关</string>
     <string name="unknown_device">未知设备</string>
     <string name="connect">连接</string>
+    <string name="control">远程控制</string>
+    <string name="view_only">仅观看</string>
+    <string name="view_only_hint">只看画面、听声音，不操作对方设备，也不同步剪贴板。</string>
     <string name="connecting">连接中…</string>
     <string name="disconnect">断开</string>
     <string name="hardware">硬件</string>
@@ -44,7 +47,24 @@
 
     <!-- 远程页 -->
     <string name="connect_title">连接到设备</string>
-    <string name="connect_hint">输入对方 Airhand 上显示的 6 位控制码</string>
+    <string name="connect_hint">6 位控制码 · 输满自动连接</string>
+    <string name="control_hint">查看对方屏幕，操作远程设备。</string>
+    <string name="settings_media">影音</string>
+    <string name="settings_input">操作</string>
+    <string name="settings_network">网络</string>
+    <string name="quality_custom">自定义</string>
+    <string name="quality_auto">自动</string>
+    <string name="quality_native">原画</string>
+    <string name="quality_short">短边上限（像素）</string>
+    <string name="quality_short_hint">0 表示原画，也可输入 64–65535。保持原比例，不超过对方屏幕的实际分辨率。</string>
+    <string name="quality_fps_hint">1–120 fps。画面静止时实际帧率会降低。</string>
+    <string name="quality_bitrate_hint">0.1–100 Mbps，最多保留三位小数。</string>
+    <string name="quality_adaptive">自适应码率</string>
+    <string name="quality_adaptive_hint">网络拥塞时降低码率，恢复后逐步升至设定上限。</string>
+    <string name="quality_codec_hint">自动优先使用 AV1，其次是 HEVC、H.264。灰色表示不支持。</string>
+    <string name="quality_live_hint">当前请求 %1$s。修改会记为默认画质，自动回退不改变你的偏好。</string>
+    <string name="decoder_fallback">%1$s 解码失败，本次连接已切换到 %2$s。</string>
+    <string name="decoder_failed">%1$s 解码失败，请尝试在「画质」里降低分辨率。</string>
     <string name="connect_paste">粘贴控制码</string>
     <string name="connect_no_code_in_clipboard">剪贴板里没有控制码</string>
     <string name="my_devices">我的设备</string>
@@ -153,9 +173,8 @@
     <string name="cat_mouse_touch">鼠标与触控</string>
     <string name="cat_keyboard">键盘与输入</string>
     <string name="cat_on_screen_keys">屏幕按键</string>
-    <string name="cat_network_device">网络与本机</string>
-    <string name="cat_about_data">关于与数据</string>
-    <string name="on_screen_keys_game_note">控制电脑时的游戏按键在远程画面的菜单 → 屏幕按键里打开，每台电脑分别记住</string>
+    <string name="menu_gaming">游戏与手柄</string>
+    <string name="on_screen_keys_game_note">控制电脑时，在菜单 → 游戏与手柄里设置手柄和屏幕按键。每台电脑分别记住布局。</string>
     <string name="settings_server">服务器</string>
     <string name="server_address">服务器地址</string>
     <string name="server_address_hint">中转服务器的 地址:端口，例如 relay.example.com:4433</string>
@@ -224,7 +243,7 @@
     </plurals>
     <string name="crash_log_text">Airhand 闪退、无响应，或者正在用的时候被系统关掉时记下来：应用版本、手机型号、系统版本和出错的位置，没有画面和你输入的内容。贴到 GitHub 的 issue 里可以帮助修复问题。只保存在本应用的私有目录里，卸载时一并删除。</string>
     <string name="crash_log_cleared">已清除崩溃日志</string>
-    <string name="crash_log_notice">Airhand 意外退出过。想反馈的话，可以在“设置 → 关于与数据”里复制崩溃日志</string>
+    <string name="crash_log_notice">Airhand 意外退出过。想反馈的话，可以在“设置 → 关于”里复制崩溃日志</string>
     <string name="crash_log_view">查看</string>
 
     <!-- 更新（见 core/Update.kt） -->
@@ -264,15 +283,10 @@
 
     <!-- 画质预设（与桌面控制台相同） -->
     <string name="preset_saver">省流</string>
-    <string name="preset_saver_desc">720p · 24 fps · 1.2 Mbps，适合移动网络</string>
     <string name="preset_balanced">均衡</string>
-    <string name="preset_balanced_desc">1080p · 30 fps · 4 Mbps</string>
     <string name="preset_smooth">流畅</string>
-    <string name="preset_smooth_desc">1080p · 60 fps · 8 Mbps</string>
     <string name="preset_hd">高清</string>
-    <string name="preset_hd_desc">1440p · 60 fps · 16 Mbps</string>
     <string name="preset_native">原画</string>
-    <string name="preset_native_desc">原始分辨率 · 60 fps · 30 Mbps</string>
     <string name="codec">编码格式</string>
     <string name="encoder_info">正在使用 %1$s %2$d×%3$d（%4$s，%5$s）</string>
 
@@ -288,7 +302,8 @@
     <!-- 远程终端（不传画面，见 TerminalSession / TerminalActivity） -->
     <string name="terminal">终端</string>
     <string name="terminal_open">打开终端（不传画面）</string>
-    <string name="terminal_connect_hint">终端：不传画面，在对方电脑上运行命令行程序（claude、codex、pi……）</string>
+    <string name="terminal_computer_only">只有电脑支持终端</string>
+    <string name="terminal_connect_hint">在对方电脑上运行命令行，不传输屏幕画面。</string>
     <string name="terminal_active">终端 · 点按回到终端</string>
     <string name="terminal_opening">正在打开终端…</string>
     <string name="terminal_exited">终端里的程序已退出</string>
@@ -314,7 +329,27 @@
     <string name="terminal_close_text">“%1$s”上终端里正在运行的程序会随之结束。</string>
     <string name="terminal_replace_title">关闭现在的终端？</string>
     <string name="terminal_replace_text">同一时间只能开一个终端。“%1$s”上终端里正在运行的程序会随之结束。</string>
-    <string name="terminal_help">上下滑动看前面的输出，双指捏合改字号，长按复制文字。快捷键栏上的 Ctrl、Alt 对下一个键有效（点两下锁定）。断线后自动重连，终端里的程序照常运行，重连后接着显示</string>
+    <string name="terminal_auto_keyboard">进入终端时打开键盘</string>
+    <string name="terminal_auto_keyboard_desc">终端就绪后自动弹出软键盘。</string>
+    <string name="terminal_haptics">触感反馈</string>
+    <string name="terminal_haptics_desc">点按快捷键、长按和终端响铃时振动。</string>
+    <string name="terminal_help">点屏幕直接输入，上下滑动看输出，双指缩放改字号，长按可查找和复制文字。\n\nCtrl、Alt 点一次用于下一个键，点两次锁定，再点取消。方向键可长按连发，Fn 打开更多按键。\n\n点铅笔在本机编辑草稿。「插入」只粘贴内容，「执行」还会发送回车。返回首页不会关闭终端。</string>
+    <string name="terminal_edit">在本机编辑</string>
+    <string name="terminal_draft">本机草稿 · 尚未发送</string>
+    <string name="terminal_insert">插入</string>
+    <string name="terminal_run">执行</string>
+    <string name="terminal_history">命令历史</string>
+    <string name="terminal_history_hint">仅在本次会话中保留从编辑器执行的单行命令。开头加空格可跳过记录。</string>
+    <string name="terminal_history_empty">还没有执行过命令</string>
+    <string name="terminal_paste_review">发送前请确认</string>
+    <string name="terminal_paste_warning">内容包含换行或控制字符，即使不按回车也可能立即执行命令。</string>
+    <string name="terminal_too_long">内容过长，请分段发送。</string>
+    <string name="terminal_search">筛选包含关键词的行</string>
+    <string name="terminal_no_match">没有匹配的行</string>
+    <string name="terminal_more_keys">更多按键</string>
+    <string name="terminal_direct">返回直接输入</string>
+    <string name="terminal_once">仅下一个键</string>
+    <string name="terminal_locked">已锁定</string>
     <string name="terminal_error_unavailable">对方开不了终端（%1$s）</string>
     <string name="terminal_error_no_user">对方电脑上没有登录的用户（停在登录界面）：终端要以登录的用户的身份运行</string>
     <string name="terminal_error_too_many">对方开的终端太多了，先关掉几个</string>
@@ -356,6 +391,13 @@
     <string name="scroll_section_touch">屏幕双指滑动</string>
     <string name="menu_clipboard">剪贴板</string>
     <string name="menu_displays">显示器</string>
+    <string name="extension_toggle">无线扩展屏</string>
+    <string name="extension_off">把这台设备用作电脑的第二块屏幕，电脑原来的屏幕照常使用</string>
+    <string name="extension_starting">正在添加独立显示器，画面会自动切换</string>
+    <string name="extension_on">可以从电脑把窗口拖到这里。在电脑的显示设置中调整屏幕位置。关闭后返回原画面</string>
+    <string name="extension_privacy">请先关闭防窥模式</string>
+    <string name="extension_failed">无线扩展屏未能启动。请确认电脑有亮着的主屏，并在显示设置中检查是否为扩展模式，然后重试</string>
+    <string name="extension_unavailable_mac">这台 Mac 无法创建虚拟显示器</string>
     <string name="menu_fit">适应屏幕</string>
     <string name="menu_fit_desc">将放大后的画面恢复为适应屏幕大小</string>
     <string name="menu_to_landscape">切到横屏</string>
@@ -399,7 +441,7 @@
     <string name="gamepad_refused">手柄没有发给对方：%1$s</string>
     <string name="gamepad_tv_hint">在手柄上同时按 Select 和 Start 打开这个菜单</string>
     <string name="gamepad_screen">屏幕上的手柄（游戏按键）</string>
-    <string name="gamepad_screen_off">屏幕上的手柄没有发给对方：菜单 → 键盘与输入里的“手柄”关着</string>
+    <string name="gamepad_screen_off">屏幕上的手柄没有发给对方：请在菜单 → 游戏与手柄里打开手柄开关。</string>
     <string name="gamepad_screen_unknown">屏幕上的手柄没有发给对方：对方电脑上的 Airhand 版本太旧，不能接手柄，在那台电脑上更新一下</string>
 
     <!-- 游戏按键：控制电脑时叠在画面上的按钮和摇杆 -->
@@ -493,7 +535,7 @@
     <string name="game_tip_aim_desc">一边开火一边瞄准</string>
     <string name="game_tip_pad">手柄按钮</string>
     <string name="game_tip_pad_desc">A B X Y、摇杆、方向键：画面上的 Xbox 手柄，插在对方电脑上</string>
-    <string name="game_tip_edit">菜单 → 游戏按键 → 编辑布局：拖动摆放、换按键、调大小，也可以自己添加。</string>
+    <string name="game_tip_edit">菜单 → 游戏与手柄 → 编辑布局：拖动摆放、换按键、调大小，也可以自己添加。</string>
 
     <!-- 快捷键 -->
     <string name="shortcut_add">添加快捷键</string>
@@ -573,7 +615,9 @@
 
     <!-- 被控端的提示 -->
     <string name="notice_no_displays">对方没有可采集的显示器</string>
-    <string name="notice_wayland">对方电脑是 Wayland 桌面：目前只能采集和操作 X11（XWayland）程序。请在对方电脑的登录界面改用 X11（Xorg）会话</string>
+    <string name="notice_wayland">Wayland 屏幕共享失败。请在对方电脑上检查桌面门户、PipeWire 和 gstreamer1.0-pipewire，然后重新连接</string>
+    <string name="notice_wayland_waiting">正在等待对方在系统对话框中选择屏幕并允许共享</string>
+    <string name="notice_wayland_input">对方的 Wayland 桌面没有授予完整的键鼠权限。如需操作，请重新连接，并在系统允许时勾选键盘和鼠标</string>
     <string name="notice_capture_failed">对方的屏幕采集失败，正在重试：%1$s</string>
     <string name="notice_audio_failed">对方无法采集声音：%1$s</string>
     <string name="notice_android_no_input">对方手机没有开启 Airhand 的“远程操作”（无障碍服务），只能看不能操作</string>
@@ -602,6 +646,7 @@
     <string name="problem_pairing_unavailable">对方暂停了配对（有人多次输错配对码）：请对方换一个配对码</string>
     <string name="problem_peer_incompatible_update_app">与对方设备的版本不兼容：对方较新，请更新这台手机上的 Airhand</string>
     <string name="problem_peer_incompatible_update_peer">与对方设备的版本不兼容：对方较旧，请对方更新 Airhand</string>
+    <string name="problem_application_unavailable">对方设备不支持远程应用。</string>
     <string name="problem_terminal_unavailable">对方没有开启远程终端（请对方在 Airhand 的设置 → 本机里打开“允许远程终端”），或者那台设备（手机）不支持</string>
     <string name="problem_host_ended">对方结束了会话</string>
     <string name="problem_host_unresponsive">对方无响应</string>
@@ -621,7 +666,6 @@
     <string name="tv_sound">声音</string>
     <string name="tv_info">显示连接信息</string>
     <string name="tv_device_delete_hint">删除设备：按设备右边的删除按钮，或者在设备上长按确认键 / 按菜单键</string>
-    <string name="codec_auto_value">自动（%1$s）</string>
     <string name="tv_scale">画面缩放</string>
     <string name="tv_scale_fit">完整显示</string>
     <string name="tv_scale_fill">铺满（裁掉边缘）</string>

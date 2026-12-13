@@ -1,6 +1,6 @@
 //! 直连：在中转之外再打通一条两端之间的路（协议见 `airhand_proto` 的"直连"）。
 //!
-//! * [`Punch`]（`socket`）：连中转的那个 UDP socket 也用来打洞（同一个端口、同一个 NAT 映射）；
+//! * [`Punch`]（`socket`）：连中转的那个 UDP socket 也用来打洞（同一个本地端口，NAT 映射可能不同）；
 //! * `tls`：直连的 QUIC 配置和证书。两端各有一张临时生成的自签名证书，指纹在加密的控制通道上交换
 //!   （`DirectOffer::cert`），TLS 双向认证只认它：握手完成时就知道对面是谁，中间人冒充不了任何一边
 //!   （和 WebRTC 把 DTLS 证书的指纹放进信令里一样）；
@@ -102,14 +102,17 @@ pub(crate) fn usable(theirs: &[SocketAddr], endpoint: &Endpoint) -> Vec<SocketAd
     let Ok(local) = endpoint.local_addr() else {
         return Vec::new();
     };
-    let mut out: Vec<SocketAddr> = theirs
-        .iter()
-        .take(MAX_DIRECT_ADDRS)
-        .map(|a| canonical(*a))
-        .filter(|a| (a.is_ipv4() || local.is_ipv6()) && a.port() != 0)
-        .filter(|a| usable_ip(a.ip()))
-        .collect();
-    out.dedup();
+    let mut out = Vec::new();
+    for &addr in theirs.iter().take(MAX_DIRECT_ADDRS) {
+        let a = canonical(addr);
+        if (a.is_ipv4() || local.is_ipv6())
+            && a.port() != 0
+            && usable_ip(a.ip())
+            && !out.contains(&a)
+        {
+            out.push(a);
+        }
+    }
     out
 }
 

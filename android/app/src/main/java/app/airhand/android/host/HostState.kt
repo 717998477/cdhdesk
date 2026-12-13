@@ -16,6 +16,7 @@ data class Viewer(
     val ip: String,
     val safety: String,
     val justPaired: Boolean = false,
+    val viewOnly: Boolean = false,
 )
 
 /** 本机作为被控端的状态（界面观察，[HostService] 更新）。配对码在 [app.airhand.android.data.PairingStore] 里 */

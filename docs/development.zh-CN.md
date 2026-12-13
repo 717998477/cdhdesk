@@ -27,6 +27,8 @@ cargo test --lib
 cargo test --lib ltr_probe -- --ignored --nocapture
 # 声音环回采集（需要声音输出设备，会以 -60 dBFS 播放 1.5 秒测试音，几乎听不见）
 cargo test --lib loopback_captures_tone -- --ignored --nocapture
+# Windows：两个会话经 usbip-win2 共用一套 USB 键鼠，最后一个会话结束后拔掉（不发送按键或移动）
+cargo test --lib plugs_one_keyboard_and_mouse -- --ignored --nocapture
 # Windows：控制端的麦克风写进经 airhand-dock 插上的 USB 麦克风（要装好 usbip-win2），从它的录音设备录回 1 kHz 的声音；
 # 关掉之后还插着，会话结束了才拔掉。AIRHAND_TEST_MIC_SERIAL=<新的序列号> 当作这台电脑没见过的麦克风（Windows 要先装好它）
 cargo test --lib mic_reaches_airhand_microphone -- --ignored --nocapture
@@ -132,6 +134,8 @@ cd web && cargo run
 
 `bash client/scripts/linux-test.sh` 一次跑完上面所有测试（单元、X11 采集与输入注入、声音环回、端到端、前端）。X11 相关测试会开全屏窗口、注入键鼠，所以脚本自己开一个 Xvfb 虚拟屏幕，不影响当前桌面；没有 PulseAudio / PipeWire 时跳过声音测试。需要 `sudo apt install xvfb x11-apps`。
 
+在登录的 Wayland 桌面上，从 `client/src-tauri/` 运行 `cargo test --lib wayland_capture -- --ignored --nocapture`，在系统提示里选一块屏并允许共享。测试打印门户授予的设备和实际首帧尺寸，不发送输入。启动本地中转服务器后，还可以在同一桌面运行 `cargo test --lib e2e_roundtrip -- --ignored --nocapture` 验证授权、编码和传输（Wayland 下跳过剪贴板检查）。用另一个控制端实测时，检查拒绝不会反复弹窗、缩放后鼠标位置准确、从系统停止共享后控制端断开。
+
 在 Windows 上可以用 WSL2（Ubuntu 24.04 测过，WSLg 自带 PulseAudio）：
 
 ```bash
@@ -141,7 +145,7 @@ cd ~/airhand && bash client/scripts/linux-test.sh
 ```
 
 - 控制台可以在 WSLg 里运行：`AIRHAND_DEV_CONTROLLER=1 npm run tauri dev`，窗口出现在 Windows 桌面上
-- 运行被控端：`Xvfb :99 &`，然后 `DISPLAY=:99 cargo run --example headless_host`（WSLg 自己的桌面是 Wayland）
+- 运行被控端：`Xvfb :99 &`，然后 `XDG_SESSION_TYPE=x11 WAYLAND_DISPLAY= DISPLAY=:99 cargo run --example headless_host`（WSLg 自己的桌面是 Wayland）
 - WSL2 默认是 NAT 网络：Windows 上的程序要通过 WSL 的 IP（`ip addr show eth0`）连 WSL 里的服务器，例如 `AIRHAND_SERVER=172.30.x.x:4433`
 
 ## 约定

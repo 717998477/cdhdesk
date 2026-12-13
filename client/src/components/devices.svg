@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="252" height="158" viewBox="0 0 252 158" fill="none">
+  <defs>
+    <linearGradient id="metal" x2=".9" y2="1">
+      <stop stop-color="#fff"/><stop offset=".52" stop-color="#e3edff"/><stop offset="1" stop-color="#9eaee2"/>
+    </linearGradient>
+    <linearGradient id="edge" x2="0" y2="1">
+      <stop stop-color="#f5f9ff"/><stop offset=".42" stop-color="#dae5ff"/><stop offset=".95" stop-color="#95a7d7"/>
+    </linearGradient>
+    <linearGradient id="sky" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#a4baff"/><stop offset=".5" stop-color="#d4efff"/><stop offset="1" stop-color="#94ddff"/>
+    </linearGradient>
+    <linearGradient id="hill" x1="0" y1=".5" x2="1" y2=".6">
+      <stop stop-color="#7194ff"/><stop offset=".52" stop-color="#5e84ec"/><stop offset="1" stop-color="#89e2ff"/>
+    </linearGradient>
+    <linearGradient id="lake" x2="1" y2="1">
+      <stop stop-color="#4766d6"/><stop offset=".5" stop-color="#5976ea"/><stop offset="1" stop-color="#86bfff"/>
+    </linearGradient>
+    <radialGradient id="shade"><stop stop-color="#415cad" stop-opacity=".32"/><stop offset="1" stop-color="#5674c4" stop-opacity="0"/></radialGradient>
+    <clipPath id="display"><rect x="47" y="32" width="139" height="87" rx="5"/></clipPath>
+    <clipPath id="phone"><rect x="173" y="59" width="40" height="75" rx="7"/></clipPath>
+  </defs>
+  <ellipse cx="124" cy="134" rx="121" ry="14" fill="url(#shade)"/>
+  <g stroke="#839eed" stroke-width="1.2" stroke-linecap="round">
+    <path d="M35 98C-8 60 43 14 119 14c84 0 139 52 106 83" stroke-dasharray="3 6"/>
+    <path d="M19 80h8m-4-4v8m200 21h8m-4-4v8M68 12h6m-3-3v6"/>
+    <circle cx="201" cy="35" r="3" fill="#adcaff"/><circle cx="33" cy="49" r="2" fill="#8acffa"/>
+  </g>
+  <rect x="40" y="25" width="153" height="103" rx="11" fill="url(#metal)" stroke="#9fb5e6"/>
+  <rect x="42" y="27" width="149" height="99" rx="9" stroke="white" stroke-opacity=".9"/>
+  <g clip-path="url(#display)">
+    <path fill="url(#sky)" d="M47 32h139v87H47z"/>
+    <circle cx="144" cy="59" r="17" fill="white" opacity=".75"/>
+    <path d="M40 89C84 91 108 36 190 46v78H40z" fill="#fff" opacity=".38"/>
+    <path d="M40 98C103 99 127 54 194 55v74H40z" fill="url(#hill)"/>
+    <path d="M39 125c34-49 117-29 151-59v64H39z" fill="url(#lake)"/>
+    <path d="M45 120c44-49 91-7 147-47v55H45z" fill="#a5caff" opacity=".57"/>
+    <path d="M43 124c58-48 108 2 151-49" stroke="white" stroke-opacity=".58"/>
+  </g>
+  <path d="M26 125h181v2c0 4-7 7-14 7H40c-7 0-14-3-14-7z" fill="url(#edge)" stroke="#9fb5e6"/>
+  <path d="M99 125h35l-3 3h-29z" fill="#a7b9e5"/>
+  <rect x="168" y="54" width="50" height="85" rx="11" fill="url(#metal)" stroke="#93abe2"/>
+  <g clip-path="url(#phone)">
+    <rect x="173" y="59" width="40" height="75" fill="url(#sky)"/>
+    <path d="M170 112c22-9 24-27 46-32v55h-46z" fill="url(#hill)"/>
+    <path d="M169 126c8-20 24-9 47-34v46h-47z" fill="url(#lake)"/>
+    <path d="M170 136c15-25 32-6 47-29v30z" fill="#a7caff"/>
+  </g>
+  <path d="M187 62h12m-14 68h16" stroke="white" stroke-width="2.2" stroke-linecap="round"/>
+  <g stroke="white" stroke-linecap="round" stroke-linejoin="round" stroke-width="3.2">
+    <path d="M103 67a12 12 0 0 1 12-12M96 67a19 19 0 0 1 19-19" opacity=".9"/>
+    <path d="M115 68v27l7-7 5 10 5-2-5-11h10z" fill="white" stroke-width="2"/>
+  </g>
+</svg>

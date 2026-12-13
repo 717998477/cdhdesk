@@ -217,7 +217,10 @@ async fn main() -> Result<()> {
             if !token.is_empty() {
                 let _ = std::fs::create_dir_all(token_file.parent().unwrap_or(&data_dir));
                 if let Err(e) = std::fs::write(&token_file, format!("{token}\n")) {
-                    tracing::warn!("can't save the access token to {}: {e}", token_file.display());
+                    tracing::warn!(
+                        "can't save the access token to {}: {e}",
+                        token_file.display()
+                    );
                 }
             }
             token
@@ -225,7 +228,11 @@ async fn main() -> Result<()> {
     };
     info!(
         "access token: {}",
-        if access_token.is_empty() { "off (any client may register)".to_string() } else { format!("on, saved in {}", token_file.display()) }
+        if access_token.is_empty() {
+            "off (any client may register)".to_string()
+        } else {
+            format!("on, saved in {}", token_file.display())
+        }
     );
     let broker = broker::Broker::new(broker::Config {
         max_sessions_per_host: max_sessions,

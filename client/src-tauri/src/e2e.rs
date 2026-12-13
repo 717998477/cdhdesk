@@ -276,33 +276,43 @@ async fn e2e_roundtrip() {
     // 之后参考了长期参考帧的增量帧它解不出来（编码器层面的恢复由 mf.rs 的测试用 ffmpeg 检查）
     let mut decoder = openh264::decoder::Decoder::new().unwrap();
     let mut switched = false;
+    // Wayland 要先等本机授权；可能没有 XWayland 或只有 ScreenCast，不能假定剪贴板可用。
+    #[cfg(target_os = "linux")]
+    let wayland = crate::host::wayland::active();
+    #[cfg(not(target_os = "linux"))]
+    let wayland = false;
+    let mut sharing = !wayland;
     // 剪贴板：控制端 → 被控端（写入本机剪贴板），然后本机修改 → 被控端应回传
-    let original_clip = crate::clipboard::get_text().ok();
+    let original_clip = (!wayland)
+        .then(crate::clipboard::get_text)
+        .and_then(Result::ok);
     let to_host = format!("airhand-e2e-to-host-{}", rand::random::<u32>());
     let from_host = format!("airhand-e2e-from-host-{}", rand::random::<u32>());
-    bulk.send(&ControllerMsg::Clipboard {
-        text: to_host.clone(),
-    })
-    .await;
+    if !wayland {
+        bulk.send(&ControllerMsg::Clipboard {
+            text: to_host.clone(),
+        })
+        .await;
+    }
     let mut clip_written = false;
     let mut clip_echo = 0;
     let mut clip_back = false;
-    let started = Instant::now();
+    let mut started = Instant::now();
     let mut last_ping = Instant::now() - Duration::from_secs(1);
 
-    while started.elapsed() < Duration::from_secs(8) {
+    while started.elapsed() < Duration::from_secs(if sharing { 8 } else { 190 }) {
         if last_ping.elapsed() > Duration::from_millis(500) {
             last_ping = Instant::now();
             datagrams.send(&ControllerDatagram::Ping { t: 1 });
         }
-        if !clip_written && started.elapsed() > Duration::from_secs(1) {
+        if !wayland && !clip_written && started.elapsed() > Duration::from_secs(1) {
             let now = crate::clipboard::get_text().unwrap_or_default();
             assert_eq!(now, to_host, "被控端没有写入剪贴板");
             clip_written = true;
             crate::clipboard::set_text(&from_host).unwrap();
         }
         // 3 秒后改变编码尺寸并请求 AV1，验证运行时重建编码器（macOS 也要切换采集尺寸）
-        if !switched && started.elapsed() > Duration::from_secs(3) {
+        if sharing && !switched && started.elapsed() > Duration::from_secs(3) {
             switched = true;
             let s = QualitySettings {
                 codec: Codec::AV1,
@@ -314,7 +324,7 @@ async fn e2e_roundtrip() {
             ctl.send(&ControllerMsg::Settings(s)).await;
         }
         // 6 秒后关闭声音：之后不应再收到声音包
-        if audio_off.is_none() && started.elapsed() > Duration::from_secs(6) {
+        if sharing && audio_off.is_none() && started.elapsed() > Duration::from_secs(6) {
             audio_off = Some(Instant::now());
             ctl.send(&ControllerMsg::Audio { enabled: false }).await;
         }
@@ -398,6 +408,9 @@ async fn e2e_roundtrip() {
         match msg {
             HostMsg::Hello(h) => {
                 rep.hello = true;
+                if wayland {
+                    assert!(h.displays.is_empty(), "授权之前不应列出屏幕");
+                }
                 // 桌面被控端：报告自己的平台，不接收触摸、没有手机那样的系统操作
                 assert!(!h.touch && h.actions.is_empty(), "{h:?}");
                 assert_ne!(h.platform, airhand_proto::session::Platform::Android);
@@ -427,16 +440,22 @@ async fn e2e_roundtrip() {
             }
             HostMsg::Bye(reason) => panic!("意外的 Bye: {reason:?}"),
             // 这个协议级的控制端不建直连（不回答，被控端就一直走中转）
-            HostMsg::Direct(_) => {}
+            HostMsg::Direct(_) | HostMsg::MediaPath { .. } => {}
             // 剪贴板里的文件：这个测试不管（见 airhand_link::files 的测试、服务器的测试）
             HostMsg::Files(_) => {}
-            HostMsg::Displays { .. } => {}
+            HostMsg::Displays { displays, .. } => {
+                if !sharing && !displays.is_empty() {
+                    sharing = true;
+                    started = Instant::now();
+                }
+            }
             HostMsg::Mic { state, detail } => {
                 println!("麦克风: {state:?} {detail:?}");
                 rep.mic = Some(state);
             }
             // 防窥模式（装了虚拟显示器驱动的 Windows、有辅助功能权限的 macOS 被控端能开）：这个测试不开
             HostMsg::Privacy { state, detail } => println!("防窥模式: {state:?} {detail:?}"),
+            HostMsg::Extension { state } => println!("无线扩展屏: {state:?}"),
             HostMsg::Gamepad { state, detail } => {
                 println!("手柄: {state:?} {detail:?}");
                 rep.gamepad = Some(state);
@@ -445,10 +464,12 @@ async fn e2e_roundtrip() {
             HostMsg::Rumble { .. } => panic!("rumble without a gamepad"),
             // 桌面会话里不开终端
             HostMsg::Terminal(_) => panic!("a terminal message in a desktop session"),
+            HostMsg::Applications { .. } => panic!("an app list in a desktop session"),
             HostMsg::Notice(notice) => {
                 println!("提示: {notice:?}");
                 match notice.expect("同一个版本的提示都认识") {
                     Notice::MissingPermissions { screen, .. } => rep.no_screen_permission = screen,
+                    Notice::Wayland => panic!("无法通过桌面门户共享屏幕"),
                     Notice::CaptureFailed { .. } => rep.capture_failed += 1,
                     Notice::AudioFailed { .. } => rep.audio_failed += 1,
                     _ => {}
@@ -462,8 +483,12 @@ async fn e2e_roundtrip() {
     if let Some(t) = original_clip {
         let _ = crate::clipboard::set_text(&t);
     }
-    assert!(clip_back, "本机剪贴板变化没有同步给控制端");
-    assert_eq!(clip_echo, 0, "剪贴板出现回声");
+    if wayland {
+        assert!(sharing && !rep.no_screen_permission, "没有收到共享的屏幕");
+    } else {
+        assert!(clip_back, "本机剪贴板变化没有同步给控制端");
+        assert_eq!(clip_echo, 0, "剪贴板出现回声");
+    }
 
     // 托盘"断开所有控制端"：控制端应收到 Bye
     _host.send(crate::host::HostCmd::KickAll);

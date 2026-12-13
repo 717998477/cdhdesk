@@ -64,6 +64,8 @@ pub enum Problem {
     PeerIncompatible { peer: u16, ours: u16 },
     /// 要开远程终端，对方不提供：那台设备不支持（手机），或者对方的用户关掉了"允许远程终端"。不自动重连
     TerminalUnavailable,
+    /// 被控端不能单独采集一个窗口。
+    ApplicationUnavailable,
 
     // ── 会话 ──
     /// 被控端结束了会话（会话流关闭）
@@ -122,6 +124,7 @@ impl Problem {
                 | Problem::PairingUnavailable
                 | Problem::PeerIncompatible { .. }
                 | Problem::TerminalUnavailable
+                | Problem::ApplicationUnavailable
         )
     }
 }
@@ -163,6 +166,9 @@ impl fmt::Display for Problem {
             ),
             Problem::TerminalUnavailable => {
                 f.write_str("the host doesn't offer a remote terminal (unsupported or turned off)")
+            }
+            Problem::ApplicationUnavailable => {
+                f.write_str("the host doesn't support remote applications")
             }
             Problem::HostEnded => f.write_str("the host ended the session"),
             Problem::HostUnresponsive => f.write_str("the host stopped responding"),

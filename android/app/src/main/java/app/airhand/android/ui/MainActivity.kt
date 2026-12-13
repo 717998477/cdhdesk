@@ -37,7 +37,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -49,6 +52,7 @@ import app.airhand.android.core.UpdateState
 import app.airhand.android.host.HostService
 import app.airhand.android.host.HostState
 import app.airhand.android.ui.phone.ConnectTab
+import app.airhand.android.ui.phone.SettingsCategory
 import app.airhand.android.ui.phone.SettingsTab
 import app.airhand.android.ui.phone.ShareTab
 import app.airhand.android.ui.session.SessionActivity
@@ -79,7 +83,7 @@ class MainActivity : ComponentActivity() {
             return
         }
         intent?.let {
-            tab.intValue = it.getIntExtra(EXTRA_TAB, tab.intValue)
+            tab.intValue = savedInstanceState?.getInt(EXTRA_TAB) ?: it.getIntExtra(EXTRA_TAB, tab.intValue)
             // 从"有人想连这台"的通知点进来的：直接把共享打开
             if (it.action == ACTION_SHARE_REQUEST) (application as AirhandApp).account.askToShare()
         }
@@ -89,6 +93,11 @@ class MainActivity : ComponentActivity() {
                 PhoneHome(tab.intValue) { tab.intValue = it }
             }
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putInt(EXTRA_TAB, tab.intValue)
+        super.onSaveInstanceState(outState)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -119,6 +128,7 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
     val pendingShare by app.account.pendingShare.collectAsState()
     val session by app.session.collectAsState()
     val terminal by app.terminal.collectAsState()
+    var category by rememberSaveable { mutableStateOf(SettingsCategory.VIDEO) }
 
     // 同账号的另一台在列表里点了这台："请打开共享"。系统录屏确认框只能由用户点，
     // 所以这里直接把那个确认框弹出来，点一下"开始共享"对方就接上。
@@ -203,7 +213,10 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
             withDismissAction = true,
             duration = SnackbarDuration.Long,
         )
-        if (r == SnackbarResult.ActionPerformed) onTab(MainActivity.TAB_SETTINGS)
+        if (r == SnackbarResult.ActionPerformed) {
+            category = SettingsCategory.ABOUT
+            onTab(MainActivity.TAB_SETTINGS)
+        }
     }
 
     Scaffold(
@@ -239,8 +252,11 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
         val m = Modifier.padding(padding)
         when (tab) {
             MainActivity.TAB_SHARE -> ShareTab(m, snackbar)
-            MainActivity.TAB_SETTINGS -> SettingsTab(m, snackbar)
-            else -> ConnectTab(m, snackbar, onOpenSettings = { onTab(MainActivity.TAB_SETTINGS) })
+            MainActivity.TAB_SETTINGS -> SettingsTab(m, snackbar, category) { category = it }
+            else -> ConnectTab(m, snackbar, onOpenSettings = {
+                category = SettingsCategory.NETWORK_DEVICE
+                onTab(MainActivity.TAB_SETTINGS)
+            })
         }
     }
 }

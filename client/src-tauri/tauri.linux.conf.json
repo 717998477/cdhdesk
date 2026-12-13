@@ -14,7 +14,7 @@
           "gstreamer1.0-plugins-good",
           "gstreamer1.0-plugins-bad"
         ],
-        "recommends": ["gstreamer1.0-libav"]
+        "recommends": ["gstreamer1.0-libav", "gstreamer1.0-pipewire", "xdg-desktop-portal"]
       }
     }
   }

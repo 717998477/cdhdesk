@@ -122,9 +122,9 @@ fn code_chars_of(input: &str) -> Option<String> {
         .filter(|c| !c.is_whitespace() && *c != '-')
         .map(|c| c.to_ascii_uppercase())
         .collect();
-    (chars.len() == CODE_CHARS && chars.bytes().all(|c| CODE_ALPHABET.contains(&c))).then_some(chars)
+    (chars.len() == CODE_CHARS && chars.bytes().all(|c| CODE_ALPHABET.contains(&c)))
+        .then_some(chars)
 }
-
 
 #[cfg(test)]
 mod tests {

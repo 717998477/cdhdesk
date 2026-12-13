@@ -39,11 +39,22 @@ export function Popover({ className, onClose, children }: { className: string; o
       // offsetTop 是相对 .menu-anchor 的布局位置，不受弹出动画（translateY）影响；
       // 锚点用 getBoundingClientRect：全屏时悬浮工具栏是用 transform 放下来的
       const top = anchor.getBoundingClientRect().top + el.offsetTop;
-      el.style.setProperty("--pop-max-h", `${Math.max(160, window.innerHeight - top - BOTTOM_MARGIN)}px`);
+      el.style.setProperty("--pop-max-h", `${Math.max(64, window.innerHeight - top - BOTTOM_MARGIN)}px`);
+      // 工具栏左侧的按钮也能打开宽面板。每次都从未偏移的位置测量，避免连续缩放时来回跳动。
+      el.style.removeProperty("--pop-shift");
+      const rect = el.getBoundingClientRect();
+      const shift = Math.max(8 - rect.left, Math.min(0, window.innerWidth - 8 - rect.right));
+      el.style.setProperty("--pop-shift", `${shift}px`);
     };
     fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(anchor);
+    observer.observe(el);
     window.addEventListener("resize", fit);
-    return () => window.removeEventListener("resize", fit);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", fit);
+    };
   }, []);
   return (
     // 标签栏整个是窗口的拖动区域：弹出层里的空白处不能拖动窗口

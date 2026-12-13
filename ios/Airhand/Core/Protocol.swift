@@ -77,10 +77,11 @@ enum Commands {
     /// `privacy`：要不要防窥模式（重连时带上现在的开关，对方一开始就保持着，它的屏幕不会在重连的间隙露出来）；
     /// `terminal`：终端会话（不要画面和声音，只开终端，见 TerminalSession.swift）
     static func connect(code: String, resume: String?, settings: Quality, hostKey: String?, pairing: String?, audio: Bool,
-                        privacy: Bool = false, terminal: Bool = false) -> JSON {
+                        privacy: Bool = false, terminal: Bool = false, viewOnly: Bool = false) -> JSON {
         var c: JSON = ["cmd": "connect", "code": code, "resume": Resume.toJson(resume), "hostKey": hostKey ?? NSNull(),
                        "pairing": pairing ?? NSNull(), "settings": settings.json, "audio": audio, "privacy": privacy]
         if terminal { c["terminal"] = true }
+        if viewOnly { c["viewOnly"] = true }
         return c
     }
 
@@ -92,6 +93,7 @@ enum Commands {
     static func mic(_ sid: UInt32, _ on: Bool) -> JSON { var c = cmd("mic", sid); c["enabled"] = on; return c }
     /// 打开 / 关闭对方的防窥模式（对方说过它的状态之后才有用，见 `RemoteSession.setPrivacy`）
     static func privacy(_ sid: UInt32, _ on: Bool) -> JSON { var c = cmd("privacy", sid); c["on"] = on; return c }
+    static func extend(_ sid: UInt32, _ on: Bool) -> JSON { var c = cmd("extend", sid); c["on"] = on; return c }
     static func clipboard(_ sid: UInt32, _ text: String) -> JSON { var c = cmd("clipboard", sid); c["text"] = text; return c }
     static func disconnect(_ sid: UInt32) -> JSON { cmd("disconnect", sid) }
 

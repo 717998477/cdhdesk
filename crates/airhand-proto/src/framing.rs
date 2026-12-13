@@ -524,11 +524,16 @@ mod tests {
                 "[2001:db8::7]:4433".parse().unwrap(),
             ],
             cert: [0xc5; 32],
+            punch: None,
         };
         let h = HostMsg::Direct(offer.clone());
         assert_eq!(h.lane(), SessionLane::Control);
         let back: HostMsg = next(&mut &encode(&h)[..]);
         assert!(matches!(back, HostMsg::Direct(ref o) if *o == offer));
+        let offer = DirectOffer {
+            punch: Some([0x42; 16]),
+            ..offer
+        };
         let c = ControllerMsg::Direct(offer.clone());
         assert_eq!(c.lane(), SessionLane::Control);
         let back: ControllerMsg = next(&mut &encode(&c)[..]);

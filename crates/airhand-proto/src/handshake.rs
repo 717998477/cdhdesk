@@ -226,10 +226,60 @@ pub struct ControllerIntro {
     /// 重连时带上，被控端就不会在重连的间隙里把本机屏幕露出来。false 时不写进线上的数组
     #[cbor(n(6), skip_if = "crate::session::is_false")]
     pub privacy: bool,
-    /// 终端会话（见 [`crate::terminal`]）：不要画面和声音，只开终端（`settings`、`audio`、`view`、`privacy` 都不用）。
-    /// 被控端不提供终端时拒绝（[`Refusal::TerminalUnavailable`]）。false 时不写进线上的数组
-    #[cbor(n(7), skip_if = "crate::session::is_false")]
-    pub terminal: bool,
+    /// 会话种类在握手时确定。应用会话在选定窗口之前不发画面，也不能切到桌面。
+    #[cbor(n(7), skip_if = "SessionMode::is_desktop")]
+    pub mode: SessionMode,
+}
+
+/// 第 7 项原来是终端开关。保留桌面（省略）、终端（true）的编码，应用和仅观看用整数：
+/// 不认识新模式的被控端必须解码失败，不能退回普通的桌面控制。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum SessionMode {
+    #[default]
+    Desktop,
+    Terminal,
+    Application,
+    /// 只看桌面、听声音。会话中不能切换为控制模式。
+    ViewOnly,
+}
+
+impl SessionMode {
+    fn is_desktop(&self) -> bool {
+        *self == Self::Desktop
+    }
+}
+
+impl<C> Encode<C> for SessionMode {
+    fn encode<W: minicbor::encode::Write>(
+        &self,
+        e: &mut minicbor::Encoder<W>,
+        _: &mut C,
+    ) -> Result<(), minicbor::encode::Error<W::Error>> {
+        match self {
+            Self::Desktop => e.bool(false)?,
+            Self::Terminal => e.bool(true)?,
+            Self::Application => e.u8(2)?,
+            Self::ViewOnly => e.u8(3)?,
+        };
+        Ok(())
+    }
+}
+
+impl<'b, C> Decode<'b, C> for SessionMode {
+    fn decode(d: &mut minicbor::Decoder<'b>, _: &mut C) -> Result<Self, minicbor::decode::Error> {
+        if d.datatype()? == minicbor::data::Type::Bool {
+            return Ok(if d.bool()? {
+                Self::Terminal
+            } else {
+                Self::Desktop
+            });
+        }
+        match d.u8()? {
+            2 => Ok(Self::Application),
+            3 => Ok(Self::ViewOnly),
+            _ => Err(minicbor::decode::Error::message("unknown session mode")),
+        }
+    }
 }
 
 /// 被控端的决定（加密，见 [`HandshakeReply::verdict`]）。
@@ -250,8 +300,9 @@ open_enum! {
         Incompatible = 0 => "incompatible",
         /// 这个控制端没配对过，被控端要求配对码
         PairingRequired = 1 => "pairingRequired",
-        /// 要的是终端会话（[`ControllerIntro::terminal`]），被控端不提供终端：平台不支持，或者本机用户没有允许
+        /// 要的是终端会话，被控端不提供终端：平台不支持，或者本机用户没有允许
         TerminalUnavailable = 2 => "terminalUnavailable",
+        ApplicationUnavailable = 3 => "applicationUnavailable",
     }
 }
 

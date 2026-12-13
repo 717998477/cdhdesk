@@ -37,6 +37,7 @@ import {
   IconWarn,
 } from "./Icons";
 import { Logo } from "./Logo";
+import { PairingCode } from "./PairingCode";
 
 const SECTIONS: { id: SettingsSection; label: MsgKey; icon: typeof IconSettings }[] = [
   { id: "general", label: "settings.general", icon: IconSettings },
@@ -66,7 +67,8 @@ export function SettingsView() {
     const esc = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented) return;
       const el = document.activeElement;
-      if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) return;
+      if (e.isComposing || e.keyCode === 229 || el instanceof HTMLTextAreaElement) return;
+      if (el instanceof HTMLInputElement && !["checkbox", "radio"].includes(el.type)) return;
       if (document.querySelector("dialog[open], .popover")) return;
       store.closeSettings();
     };
@@ -95,8 +97,8 @@ export function SettingsView() {
           </button>
         ))}
       </nav>
-      <div className="settings-body">
-        <div className="settings-page" key={section}>
+      <div className="settings-body" key={section}>
+        <div className="settings-page">
           {section === "general" && <GeneralPage />}
           {section === "host" && host && <HostPage host={host} />}
           {section === "server" && <ServerPage />}
@@ -174,6 +176,7 @@ function ToggleRow({
         <input
           id={id}
           type="checkbox"
+          {...{ switch: "" }}
           role="switch"
           className="switch"
           checked={pending ?? checked}
@@ -313,13 +316,8 @@ function ThemePicker() {
         {THEMES.map((p) => {
           const Icon = THEME_ICONS[p];
           return (
-            <button
-              key={p}
-              role="radio"
-              aria-checked={pref === p}
-              className={`theme-option ${pref === p ? "active" : ""}`}
-              onClick={() => choose(p)}
-            >
+            <label key={p} className={`theme-option ${pref === p ? "active" : ""}`}>
+              <input type="radio" className="visually-hidden" name="theme" value={p} checked={pref === p} onChange={() => choose(p)} />
               <span className={`theme-preview ${p}`} aria-hidden>
                 <span className="tp-bar" />
                 <span className="tp-card" />
@@ -329,7 +327,7 @@ function ThemePicker() {
                 <Icon size={15} />
                 {t(`theme.${p}`)}
               </span>
-            </button>
+            </label>
           );
         })}
       </div>
@@ -595,9 +593,7 @@ function HostPage({ host }: { host: HostState }) {
             onSave={(code) => hostAction({ cmd: "setCustomCode", code: codeToNumber(code) })}
           />
           <Row title={t("host.pairing")} desc={t("security.pairingHint")}>
-            {host.pairing && !host.pairingLocked && (
-              <span className="row-value mono">{`${host.pairing.slice(0, 3)} ${host.pairing.slice(3)}`}</span>
-            )}
+            {host.pairing && !host.pairingLocked && <PairingCode value={host.pairing} />}
             <button className="ghost-btn small" onClick={() => hostAction({ cmd: "newPairing" })}>
               <IconRefresh size={14} />
               {t("common.change")}
@@ -827,7 +823,7 @@ function ServerForm({ onCancel, onSaved }: { onCancel: () => void; onSaved: (cfg
           onChange={(e) => setFingerprint(e.target.value)}
           // 指纹里没有换行：回车和地址栏一样是保存
           onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) {
               e.preventDefault();
               void save();
             }

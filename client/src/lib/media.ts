@@ -22,6 +22,11 @@ export const VIDEO = 1;
 export const CURSOR = 2;
 export const AUDIO = 3;
 
+/** 与 airhand_proto::media 一致：声音和麦克风都是 48 kHz、每包 20 ms；声音是立体声，麦克风是单声道 */
+export const AUDIO_RATE = 48000;
+export const AUDIO_FRAME = 960;
+export const AUDIO_CHANNELS = 2;
+
 /** 头里的编码格式编号 → 格式（编号和 Rust 的 Codec 一样） */
 const CODECS: Codec[] = ["h264", "h265", "av1"];
 

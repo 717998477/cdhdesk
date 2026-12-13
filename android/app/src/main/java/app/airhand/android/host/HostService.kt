@@ -197,6 +197,7 @@ class HostService : Service() {
                         it.optString("ip"),
                         it.optString("safety"),
                         it.optBoolean("justPaired"),
+                        it.optBoolean("viewOnly"),
                     )
                 }
                 val before = HostState.value.viewers.map { it.id }.toSet()
@@ -266,7 +267,7 @@ class HostService : Service() {
             PendingIntent.FLAG_IMMUTABLE,
         )
         val name = v.name.ifBlank { getString(R.string.unknown_device) }
-        val what = getString(if (InputService.isEnabled(this)) R.string.connected_can_control else R.string.connected_can_view)
+        val what = getString(if (!v.viewOnly && InputService.isEnabled(this)) R.string.connected_can_control else R.string.connected_can_view)
         // 安全码：控制端显示的是同一个，本机用户可以和对方对一下（见 airhand_proto::handshake）
         val text = getString(R.string.connected_text, what, v.ip, v.safety)
         val b = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -450,7 +451,7 @@ class HostService : Service() {
         }
 
         /** 现在能不能把手机上的文件放进正在控制本机的设备的剪贴板（在共享、有人连着） */
-        fun canOfferFiles() = (instance?.handle ?: 0L) != 0L && HostState.value.viewers.isNotEmpty()
+        fun canOfferFiles() = (instance?.handle ?: 0L) != 0L && HostState.value.viewers.any { !it.viewOnly }
 
         /**
          * 手机上分享给 Airhand 的文件（[ClipFiles.offer]）：放进正在控制本机的设备的剪贴板。文件描述符不管成不成都归这里：
@@ -465,7 +466,7 @@ class HostService : Service() {
             val ok = HostState.value.viewers.isNotEmpty()
             Trace.log("files", "交给正在控制本机的设备：${files.length()} 个，有人在看=$ok")
             Native.hostCall(h, JSONObject().put("op", "offerFiles").put("files", files).toString())
-            return ok
+            return canOfferFiles()
         }
 
         /** 手机自己复制了文本（只有应用在前台时读得到）：发给正在控制本机的设备 */

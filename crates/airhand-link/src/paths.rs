@@ -51,16 +51,12 @@ pub struct Paths(Arc<Shared>);
 
 struct Shared {
     relay: Connection,
-    state: Mutex<State>,
+    /// 已接上的直连（控制、文件能用）。修改媒体选路时也持有这把锁，不能换到已被摘掉的连接上。
+    direct: Mutex<Option<Direct>>,
+    /// 媒体实际选中的直连，None 表示中转。发送端和界面读的是同一个值。
+    media: watch::Sender<Option<Connection>>,
     /// 往现在这条直连上写画面失败了几次（[`Paths::report_broken`]）
     broken: watch::Sender<u64>,
-}
-
-#[derive(Default)]
-struct State {
-    direct: Option<Direct>,
-    /// 画面、声音走直连
-    media_direct: bool,
 }
 
 struct Direct {
@@ -74,7 +70,8 @@ impl Paths {
     pub fn new(relay: Connection) -> Self {
         Self(Arc::new(Shared {
             relay,
-            state: Mutex::default(),
+            direct: Mutex::default(),
+            media: watch::Sender::new(None),
             broken: watch::Sender::new(0),
         }))
     }
@@ -85,15 +82,21 @@ impl Paths {
 
     /// 通着的直连
     pub fn direct(&self) -> Option<Connection> {
-        let st = self.0.state.lock().unwrap();
-        st.direct.as_ref().map(|d| d.conn.clone())
+        self.0
+            .direct
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|d| d.conn.clone())
     }
 
     /// 画面、声音现在走的直连；`None`：走中转
     pub fn media(&self) -> Option<Connection> {
-        let st = self.0.state.lock().unwrap();
-        let direct = st.direct.as_ref().filter(|_| st.media_direct);
-        direct.map(|d| d.conn.clone())
+        self.0.media.borrow().clone()
+    }
+
+    pub(crate) fn media_changes(&self) -> watch::Receiver<Option<Connection>> {
+        self.0.media.subscribe()
     }
 
     /// 直连通了：从现在起控制通道的每一帧也写进 `control`（本端在直连上开的控制通道），控制数据报也从 `conn` 发；
@@ -104,13 +107,10 @@ impl Paths {
         mut control: SendStream,
     ) -> impl Future<Output = ()> + Send + 'static {
         let (tx, mut rx) = mpsc::channel::<Bytes>(MIRROR_QUEUE);
-        *self.0.state.lock().unwrap() = State {
-            direct: Some(Direct {
-                conn,
-                control: Some(tx),
-            }),
-            media_direct: false,
-        };
+        self.replace_direct(Some(Direct {
+            conn,
+            control: Some(tx),
+        }));
         async move {
             while let Some(b) = rx.recv().await {
                 if control.write_chunk(b).await.is_err() {
@@ -123,20 +123,34 @@ impl Paths {
 
     /// 直连断了：只剩中转，画面、声音也回到中转
     pub(crate) fn detach(&self) {
-        *self.0.state.lock().unwrap() = State::default();
+        self.replace_direct(None);
     }
 
-    /// 画面、声音换到 `via` 上（直连没通时只能是中转）
-    pub(crate) fn set_media(&self, via: Via) {
-        let mut st = self.0.state.lock().unwrap();
-        st.media_direct = via == Via::Direct && st.direct.is_some();
+    fn replace_direct(&self, new: Option<Direct>) {
+        let mut direct = self.0.direct.lock().unwrap();
+        self.0.media.send_if_modified(|m| m.take().is_some());
+        *direct = new;
+    }
+
+    /// 画面、声音换到 `via` 上，返回实际是否走直连（直连没通时只能是中转）
+    pub(crate) fn set_media(&self, via: Via) -> bool {
+        let direct = self.0.direct.lock().unwrap();
+        let selected = direct.as_ref().filter(|_| via == Via::Direct);
+        self.0.media.send_if_modified(|m| {
+            if m.is_some() == selected.is_some() {
+                return false;
+            }
+            *m = selected.map(|d| d.conn.clone());
+            true
+        });
+        selected.is_some()
     }
 
     /// 控制通道的写任务每加密一帧就调用一次（`sealed`：带长度前缀的密文）：直连通着的话也从直连发一份。
     /// 直连上排不下就不发了（中转上还有一份）
     pub(crate) fn mirror(&self, sealed: &Bytes) {
-        let mut st = self.0.state.lock().unwrap();
-        let Some(d) = &mut st.direct else { return };
+        let mut direct = self.0.direct.lock().unwrap();
+        let Some(d) = &mut *direct else { return };
         if let Some(c) = &d.control
             && let Err(mpsc::error::TrySendError::Closed(_)) = c.try_send(sealed.clone())
         {
@@ -147,15 +161,13 @@ impl Paths {
     /// 往直连 `conn` 上写画面失败了（画面的写任务已经放弃了它上面的流）：告诉直连任务（[`Paths::broken`]）。
     /// 不是现在这条直连的（之前那条的）不算
     pub(crate) fn report_broken(&self, conn: &Connection) {
-        let current = self
-            .0
-            .state
-            .lock()
-            .unwrap()
-            .direct
+        let direct = self.0.direct.lock().unwrap();
+        if direct
             .as_ref()
-            .is_some_and(|d| d.conn.stable_id() == conn.stable_id());
-        if current {
+            .is_some_and(|d| d.conn.stable_id() == conn.stable_id())
+        {
+            // 这帧已改走中转。直连任务处理故障前，其他屏和声音也不要再试这条路。
+            self.0.media.send_if_modified(|m| m.take().is_some());
             self.0.broken.send_modify(|n| *n += 1);
         }
     }
@@ -219,5 +231,45 @@ impl DatagramSender {
             .inspect_err(|e| debug!("can't seal a control datagram: {e:#}"))
             .ok()
             .map(Bytes::from)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::quic_pair;
+
+    #[tokio::test]
+    async fn media_tracks_selection_not_connectivity_and_never_reuses_a_detached_path() {
+        let (relay, _peer) = quic_pair().await;
+        let paths = Paths::new(relay);
+        let mut media = paths.media_changes();
+        let (first, _peer1) = quic_pair().await;
+        let _mirror = paths.attach(first.clone(), first.open_uni().await.unwrap());
+        assert!(paths.direct().is_some());
+        assert!(paths.media().is_none());
+        assert!(!media.has_changed().unwrap());
+        assert!(paths.set_media(Via::Direct));
+        assert!(media.has_changed().unwrap());
+        assert_eq!(
+            media.borrow_and_update().as_ref().unwrap().stable_id(),
+            first.stable_id()
+        );
+        assert!(paths.set_media(Via::Direct));
+        assert!(!media.has_changed().unwrap());
+
+        paths.detach();
+        assert!(media.has_changed().unwrap());
+        assert!(media.borrow_and_update().is_none());
+        assert!(!paths.set_media(Via::Direct));
+        let (second, _peer2) = quic_pair().await;
+        let _mirror = paths.attach(second.clone(), second.open_uni().await.unwrap());
+        assert!(paths.media().is_none());
+        assert!(paths.set_media(Via::Direct));
+        paths.report_broken(&first);
+        assert_eq!(paths.media().unwrap().stable_id(), second.stable_id());
+        paths.report_broken(&second);
+        assert!(paths.media().is_none());
+        assert!(paths.direct().is_some());
     }
 }

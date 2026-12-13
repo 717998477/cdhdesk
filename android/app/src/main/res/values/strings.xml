@@ -26,6 +26,9 @@
     <string name="off">Off</string>
     <string name="unknown_device">Unknown device</string>
     <string name="connect">Connect</string>
+    <string name="control">Control</string>
+    <string name="view_only">View only</string>
+    <string name="view_only_hint">Watch and listen without controlling the remote device or syncing the clipboard.</string>
     <string name="connecting">Connecting…</string>
     <string name="disconnect">Disconnect</string>
     <string name="hardware">hardware</string>
@@ -45,7 +48,24 @@
 
     <!-- Remote tab -->
     <string name="connect_title">Connect to a device</string>
-    <string name="connect_hint">Enter the 6-digit control code shown in Airhand on the other device</string>
+    <string name="connect_hint">6-digit code · connects automatically</string>
+    <string name="control_hint">See the screen and control the remote device.</string>
+    <string name="settings_media">Media</string>
+    <string name="settings_input">Input</string>
+    <string name="settings_network">Relay</string>
+    <string name="quality_custom">Custom</string>
+    <string name="quality_auto">Auto</string>
+    <string name="quality_native">Native</string>
+    <string name="quality_short">Short side (px)</string>
+    <string name="quality_short_hint">0 for native, or 64–65535 px. Keeps the aspect ratio and never upscales.</string>
+    <string name="quality_fps_hint">1–120 fps. The host may send fewer frames when idle.</string>
+    <string name="quality_bitrate_hint">0.1–100 Mbps, up to three decimal places.</string>
+    <string name="quality_adaptive">Adaptive bitrate</string>
+    <string name="quality_adaptive_hint">Reduce bitrate on a slow link and recover up to the limit above.</string>
+    <string name="quality_codec_hint">Auto prefers AV1, then HEVC, then H.264. Unsupported codecs are dimmed.</string>
+    <string name="quality_live_hint">Requesting %1$s. Changes are saved for future sessions. Automatic fallback never changes your preference.</string>
+    <string name="decoder_fallback">%1$s decoding failed. Switched to %2$s for this session.</string>
+    <string name="decoder_failed">Cannot decode %1$s. Try a lower resolution in Quality.</string>
     <string name="connect_paste">Paste code</string>
     <string name="connect_no_code_in_clipboard">There\'s no control code on the clipboard</string>
     <string name="my_devices">My devices</string>
@@ -158,9 +178,8 @@
     <string name="cat_mouse_touch">Mouse &amp; touch</string>
     <string name="cat_keyboard">Keyboard &amp; input</string>
     <string name="cat_on_screen_keys">On-screen keys</string>
-    <string name="cat_network_device">Network &amp; device</string>
-    <string name="cat_about_data">About &amp; data</string>
-    <string name="on_screen_keys_game_note">Game keys for computers are in the session menu → On-screen keys, remembered for each computer</string>
+    <string name="menu_gaming">Game controls</string>
+    <string name="on_screen_keys_game_note">Set up gamepads and on-screen keys in the session menu → Game controls. Layouts are remembered for each computer.</string>
     <string name="settings_server">Server</string>
     <string name="server_address">Server address</string>
     <string name="server_address_hint">The relay server\'s host:port, e.g. relay.example.com:4433</string>
@@ -231,7 +250,7 @@
     </plurals>
     <string name="crash_log_text">Recorded when Airhand crashes, stops responding or is closed by the system while you\'re using it: the app version, phone model, system version and where it went wrong, without screen content or anything you typed. Paste it into a GitHub issue to help fix the problem. It stays in the app\'s private folder and is deleted when you uninstall.</string>
     <string name="crash_log_cleared">Crash log cleared</string>
-    <string name="crash_log_notice">Airhand closed unexpectedly. To report it, copy the crash log in Settings → About &amp; data</string>
+    <string name="crash_log_notice">Airhand closed unexpectedly. To report it, copy the crash log in Settings → About</string>
     <string name="crash_log_view">View</string>
 
     <!-- Updates (see core/Update.kt) -->
@@ -270,16 +289,11 @@
     <string name="update_problem_install">installation failed (%1$s)</string>
 
     <!-- Quality presets (same as the desktop console) -->
-    <string name="preset_saver">Data saver</string>
-    <string name="preset_saver_desc">720p · 24 fps · 1.2 Mbps, for mobile data</string>
+    <string name="preset_saver">Saver</string>
     <string name="preset_balanced">Balanced</string>
-    <string name="preset_balanced_desc">1080p · 30 fps · 4 Mbps</string>
     <string name="preset_smooth">Smooth</string>
-    <string name="preset_smooth_desc">1080p · 60 fps · 8 Mbps</string>
     <string name="preset_hd">HD</string>
-    <string name="preset_hd_desc">1440p · 60 fps · 16 Mbps</string>
-    <string name="preset_native">Original</string>
-    <string name="preset_native_desc">Native resolution · 60 fps · 30 Mbps</string>
+    <string name="preset_native">Native</string>
     <string name="codec">Video format</string>
     <string name="encoder_info">Using %1$s %2$d×%3$d (%4$s, %5$s)</string>
 
@@ -295,7 +309,8 @@
     <!-- Remote terminal (no screen, see TerminalSession / TerminalActivity) -->
     <string name="terminal">Terminal</string>
     <string name="terminal_open">Open a terminal (no screen)</string>
-    <string name="terminal_connect_hint">Terminal: run command-line programs (claude, codex, pi…) on the computer without streaming its screen</string>
+    <string name="terminal_computer_only">Terminal requires a computer</string>
+    <string name="terminal_connect_hint">Run commands on a computer without streaming its screen.</string>
     <string name="terminal_active">Terminal · tap to return</string>
     <string name="terminal_opening">Opening the terminal…</string>
     <string name="terminal_exited">The program in the terminal exited</string>
@@ -321,7 +336,27 @@
     <string name="terminal_close_text">Programs running in the terminal on “%1$s” will end.</string>
     <string name="terminal_replace_title">Close the open terminal?</string>
     <string name="terminal_replace_text">Only one terminal can be open at a time. Programs running in the terminal on “%1$s” will end.</string>
-    <string name="terminal_help">Swipe to scroll back, pinch to change the text size, long-press to copy text. Ctrl and Alt on the key bar apply to the next key (tap twice to lock). If the connection drops it reconnects by itself: the programs keep running and the output catches up</string>
+    <string name="terminal_auto_keyboard">Open keyboard on entry</string>
+    <string name="terminal_auto_keyboard_desc">Start typing as soon as the terminal is ready.</string>
+    <string name="terminal_haptics">Haptic feedback</string>
+    <string name="terminal_haptics_desc">Feel key taps, long presses and the terminal bell.</string>
+    <string name="terminal_help">Tap to type directly. Swipe to scroll, pinch to zoom, long-press to copy or search output.\n\nCtrl and Alt affect the next key. Tap twice to lock, again to release. Hold arrows to repeat. Fn opens more keys.\n\nUse the pencil to draft text locally. Insert pastes it; Run also sends Enter. Back keeps the terminal running.</string>
+    <string name="terminal_edit">Compose locally</string>
+    <string name="terminal_draft">Draft · not sent</string>
+    <string name="terminal_insert">Insert</string>
+    <string name="terminal_run">Run</string>
+    <string name="terminal_history">Command history</string>
+    <string name="terminal_history_hint">Only single-line commands run from the editor in this session. Start with a space to skip history.</string>
+    <string name="terminal_history_empty">No commands yet</string>
+    <string name="terminal_paste_review">Review before sending</string>
+    <string name="terminal_paste_warning">Line breaks and control characters may execute commands immediately, even without pressing Enter.</string>
+    <string name="terminal_too_long">Text is too long. Send it in smaller parts.</string>
+    <string name="terminal_search">Filter output lines</string>
+    <string name="terminal_no_match">No matching lines</string>
+    <string name="terminal_more_keys">More keys</string>
+    <string name="terminal_direct">Back to direct input</string>
+    <string name="terminal_once">Next key</string>
+    <string name="terminal_locked">Locked</string>
     <string name="terminal_error_unavailable">The remote computer can\'t open a terminal (%1$s)</string>
     <string name="terminal_error_no_user">Nobody is signed in on the remote computer (it\'s at the sign-in screen): the terminal runs as the signed-in user</string>
     <string name="terminal_error_too_many">Too many terminals are open on the remote computer, close some first</string>
@@ -363,6 +398,13 @@
     <string name="scroll_section_touch">Two-finger touch scroll</string>
     <string name="menu_clipboard">Clipboard</string>
     <string name="menu_displays">Displays</string>
+    <string name="extension_toggle">Wireless second display</string>
+    <string name="extension_off">Use this device as an extra monitor without changing what you see on the computer</string>
+    <string name="extension_starting">Adding a display. The picture will switch automatically</string>
+    <string name="extension_on">Drag windows here from the computer. Arrange the screens in its display settings. Turn off to return to your previous view</string>
+    <string name="extension_privacy">Turn off privacy mode first</string>
+    <string name="extension_failed">Could not extend the desktop. Check that the main display is on and the displays are set to extend, then try again</string>
+    <string name="extension_unavailable_mac">This Mac cannot create a virtual display</string>
     <string name="menu_fit">Fit screen</string>
     <string name="menu_fit_desc">Reset zoomed view to fit the screen</string>
     <string name="menu_to_landscape">To landscape</string>
@@ -406,7 +448,7 @@
     <string name="gamepad_refused">The gamepad isn\'t sent to the remote computer: %1$s</string>
     <string name="gamepad_tv_hint">Select + Start on the gamepad opens this menu</string>
     <string name="gamepad_screen">On-screen gamepad (game keys)</string>
-    <string name="gamepad_screen_off">The on-screen gamepad isn\'t sent: Gamepads is turned off in the menu (Keyboard &amp; input)</string>
+    <string name="gamepad_screen_off">To send gamepad input, turn on Gamepads in Menu → Game controls.</string>
     <string name="gamepad_screen_unknown">The on-screen gamepad isn\'t sent: Airhand on the remote computer is too old for gamepads, update it there</string>
 
     <!-- Game keys: buttons and a joystick over the picture when controlling a computer -->
@@ -500,7 +542,7 @@
     <string name="game_tip_aim_desc">Fire and aim at the same time</string>
     <string name="game_tip_pad">Gamepad buttons</string>
     <string name="game_tip_pad_desc">A B X Y, sticks, D-pad: an on-screen Xbox controller plugged into the remote computer</string>
-    <string name="game_tip_edit">Menu → Game keys → Edit layout: move buttons, change keys and sizes, add your own.</string>
+    <string name="game_tip_edit">Menu → Game controls → Edit layout: move buttons, change keys and sizes, add your own.</string>
 
     <!-- Shortcuts -->
     <string name="shortcut_add">Add shortcut</string>
@@ -580,7 +622,9 @@
 
     <!-- Notices from the host -->
     <string name="notice_no_displays">The other device has no display to capture</string>
-    <string name="notice_wayland">The other computer runs a Wayland desktop: only X11 (XWayland) apps can be captured and controlled. Log in with an X11 (Xorg) session there</string>
+    <string name="notice_wayland">Wayland screen sharing failed. Check the desktop portal, PipeWire and gstreamer1.0-pipewire on the remote computer, then reconnect</string>
+    <string name="notice_wayland_waiting">Waiting for someone at the remote computer to select a screen and allow sharing in the system dialog</string>
+    <string name="notice_wayland_input">The Wayland desktop did not grant full keyboard and mouse access. To control it, reconnect and allow both devices if offered</string>
     <string name="notice_capture_failed">Screen capture failed on the other device, retrying: %1$s</string>
     <string name="notice_audio_failed">The other device can\'t capture sound: %1$s</string>
     <string name="notice_android_no_input">Remote control (the accessibility service) is off on the other phone: you can watch but not operate it</string>
@@ -609,6 +653,7 @@
     <string name="problem_pairing_unavailable">The other device paused pairing after too many wrong codes: ask its user to pick a new pairing code</string>
     <string name="problem_peer_incompatible_update_app">Incompatible with the other device: it\'s newer, please update Airhand on this phone</string>
     <string name="problem_peer_incompatible_update_peer">Incompatible with the other device: it\'s older, ask its user to update Airhand</string>
+    <string name="problem_application_unavailable">The other device does not support remote applications.</string>
     <string name="problem_terminal_unavailable">The other device doesn\'t offer a remote terminal (its user can turn on “Allow remote terminal” in Airhand\'s Settings → This device), or it can\'t (phones)</string>
     <string name="problem_host_ended">The other side ended the session</string>
     <string name="problem_host_unresponsive">The other device stopped responding</string>
@@ -628,7 +673,6 @@
     <string name="tv_sound">Sound</string>
     <string name="tv_info">Connection info</string>
     <string name="tv_device_delete_hint">To remove a device, use the delete button next to it, or hold OK / press Menu on it</string>
-    <string name="codec_auto_value">Auto (%1$s)</string>
     <string name="tv_scale">Picture size</string>
     <string name="tv_scale_fit">Fit</string>
     <string name="tv_scale_fill">Fill (crop edges)</string>

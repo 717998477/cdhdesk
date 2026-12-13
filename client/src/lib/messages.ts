@@ -69,7 +69,10 @@ export function gamepadHint(state: GamepadSupport, platform: Platform | null, de
   }
 }
 
-export function noticeText(n: SessionNotice): string {
+export function noticeText(n: SessionNotice, platform: Platform | null = null): string {
+  if (n.kind === "missingPermissions" && platform === "linux") {
+    return t(n.screen ? "notice.waylandWaiting" : "notice.waylandInput");
+  }
   if (n.kind === "fileError") return t("notice.fileError", { name: n.name, reason: t(`fileError.${n.error}` as const) });
   if (n.kind === "gamepadUnavailable") {
     return t("notice.gamepadUnavailable", { reason: gamepadHint(n.state, n.platform, n.detail) });

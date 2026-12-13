@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use airhand_proto::datagram;
 use airhand_proto::framing;
-use airhand_proto::handshake::{Confirm, PublicKey};
+use airhand_proto::handshake::{Confirm, PublicKey, SessionMode};
 use airhand_proto::session::{
     ControllerDatagram, ControllerMsg, DirectOffer, HostDatagram, InputEvent, MAX_CLIPBOARD_TEXT,
     QualitySettings, StreamView,
@@ -74,10 +74,10 @@ pub struct HostStreams {
     /// 剪贴板文件处理端和收文件流的任务（见 [`crate::files`]）。
     pub files: Option<Files>,
     _files_task: Option<OwnedTask<()>>,
-    /// 反向共享的发送任务：把本机要问控制端的磁盘请求（`Roots`、读……）转给它的通道。
+    /// 反向共享的发送任务：把本机要问控制端的磁盘请求（`Roots`、读……）转给它的通道。`None`：仅观看的会话不共享。
     /// 必须跟会话一样长命——以前它随 [`Self::new`] 返回就 abort 了，通道一断，
     /// 反向的请求全部立刻失败（disk.log 里的"没问到（0ms）"）。
-    _rdisk_pump: OwnedTask<()>,
+    _rdisk_pump: Option<OwnedTask<()>>,
     started: Arc<Notify>,
     /// 在中转连接上的登记：会话结束时注销
     _registration: crate::lanes::Registration,
@@ -273,6 +273,7 @@ pub(crate) fn request(m: ControllerMsg) -> Option<Request> {
             Request::Keyframe(Some((stream, after)))
         }
         ControllerMsg::SelectDisplay { index } => Request::View(vec![StreamView::display(index)]),
+        ControllerMsg::Application { id } => Request::Application(id),
         ControllerMsg::View { mut streams } => {
             // 太长的不要（平台再按自己有几个显示器、能发几路去掉不要的，见 resolve_view）
             streams.truncate(MAX_STREAMS as usize);
@@ -286,6 +287,7 @@ pub(crate) fn request(m: ControllerMsg) -> Option<Request> {
         ControllerMsg::Audio { enabled } => Request::Audio(enabled),
         ControllerMsg::Mic { enabled } => Request::Mic(enabled),
         ControllerMsg::Privacy { on } => Request::Privacy(on),
+        ControllerMsg::Extend { on } => Request::Extend(on),
         ControllerMsg::Terminal(Some(t)) => Request::Terminal(t),
         // 直连的回答交给直连任务，剪贴板里的文件交给 Files（都在读任务里）；对方版本新增的终端消息跳过
         ControllerMsg::Direct(_)
@@ -346,8 +348,7 @@ pub struct Admitted {
     pub view: Vec<StreamView>,
     /// 开始时要不要防窥模式（见 `airhand_proto::session` 的"防窥模式"）
     pub privacy: bool,
-    /// 终端会话（见 `airhand_proto::terminal`）：不要画面和声音，只开终端。被控端不提供终端时握手里就拒绝了
-    pub terminal: bool,
+    pub mode: SessionMode,
 }
 
 impl HostStreams {
@@ -390,7 +391,7 @@ impl HostStreams {
                 .take(MAX_STREAMS as usize)
                 .collect(),
             privacy: r.intro.privacy,
-            terminal: r.intro.terminal,
+            mode: r.intro.mode,
         };
         info!(
             session_id,
@@ -442,26 +443,42 @@ impl HostStreams {
         let (answers_tx, answers) = mpsc::channel(4);
         let (echoes_tx, echoes) = mpsc::channel(ECHO_QUEUE);
         let started = Arc::new(Notify::new());
-        let disk = Some(crate::disk::Disk::start(out.clone()));
+        // 仅观看不接入文件通道；共享磁盘同理由被控端拒绝，免得只读会话能改文件。
+        let view_only = admitted.mode == SessionMode::ViewOnly;
+        let disk = (!view_only).then(|| crate::disk::Disk::start(out.clone()));
         // 反向共享：控制端把它的盘共享过来，本机（被控端）把它挂成盘符
-        let (rdisk, mut rdisk_rx) =
-            crate::controller::disk::DiskClient::new(16, tokio::runtime::Handle::current());
+        let (rdisk, rdisk_rx) = if view_only {
+            (None, None)
+        } else {
+            let (d, rx) =
+                crate::controller::disk::DiskClient::new(16, tokio::runtime::Handle::current());
+            (Some(d), Some(rx))
+        };
         let rdisk_out = out.clone();
-        let _rdisk_pump = OwnedTask(tokio::spawn(async move {
-            while let Some(m) = rdisk_rx.recv().await {
-                // 通道由消息自己挑（读写的字节走大块通道，见 queue 的 Place::of）
-                let _ = rdisk_out.send(&HostMsg::Disk(Some(m)));
-            }
-        }));
-        crate::host::call_remote_disk(session_id, rdisk.clone());
-        let (files, files_task) = Files::start(
-            session_id,
-            paths.clone(),
-            secured.files,
-            inc.file_limit,
-            HostPeer(Mutex::new(Some(out.clone()))),
-            inbox.files,
-        );
+        let _rdisk_pump = rdisk_rx.map(|mut rx| {
+            OwnedTask(tokio::spawn(async move {
+                while let Some(m) = rx.recv().await {
+                    // 通道由消息自己挑（读写的字节走大块通道，见 queue 的 Place::of）
+                    let _ = rdisk_out.send(&HostMsg::Disk(Some(m)));
+                }
+            }))
+        });
+        if let Some(rdisk) = rdisk.clone() {
+            crate::host::call_remote_disk(session_id, rdisk);
+        }
+        // 文件消息在读任务里直接处理，不经过平台请求的过滤。仅观看不接入文件通道。
+        let (files, files_task) = (!view_only)
+            .then(|| {
+                Files::start(
+                    session_id,
+                    paths.clone(),
+                    secured.files,
+                    inc.file_limit,
+                    HostPeer(Mutex::new(Some(out.clone()))),
+                    inbox.files,
+                )
+            })
+            .unzip();
         let direct = inc.direct.as_ref().map(|link| {
             OwnedTask(tokio::spawn(direct::host::run(direct::host::Session {
                 link: link.clone(),
@@ -481,7 +498,7 @@ impl HostStreams {
             session_id,
             control,
             bulk,
-            files: Some(files.clone()),
+            files: files.clone(),
             disk: disk.clone(),
             rdisk: rdisk.clone(),
             datagrams: (inbox.datagrams, secured.datagrams.opener),
@@ -502,9 +519,9 @@ impl HostStreams {
                 writer: Writer(writer),
                 reader,
                 direct,
-                files: Some(files),
+                files,
                 disk,
-                _files_task: Some(files_task),
+                _files_task: files_task,
                 _rdisk_pump,
                 started,
                 _registration: registration,
@@ -582,7 +599,7 @@ struct Readers {
     /// 共享磁盘处理端。
     disk: Option<crate::disk::Disk>,
     /// 反向：本机要读控制端共享过来的盘（挂成本机的盘符）
-    rdisk: crate::controller::disk::DiskClient,
+    rdisk: Option<crate::controller::disk::DiskClient>,
     /// 控制数据报（Ping、确认、回声）：从哪条路来、整个数据报，和它们的解密端
     datagrams: (mpsc::Receiver<(Via, Bytes)>, Opener),
     /// 控制端麦克风的声音数据报（整个数据报，还是密文）和它们的解密端
@@ -678,7 +695,7 @@ async fn read_all(r: Readers) -> Result<()> {
                         if let Some(disk) = &disk {
                             disk.handle(d);
                         }
-                    } else {
+                    } else if let Some(rdisk) = &rdisk {
                         rdisk.handle(d);
                     }
                 }
@@ -844,6 +861,10 @@ mod tests {
         assert_eq!(
             request(ControllerMsg::Privacy { on: false }),
             Some(Request::Privacy(false))
+        );
+        assert_eq!(
+            request(ControllerMsg::Extend { on: true }),
+            Some(Request::Extend(true))
         );
         let wild = QualitySettings {
             fps: 0,
@@ -1056,7 +1077,9 @@ mod tests {
             bulk,
             files: None,
             disk: None,
-            rdisk: crate::controller::disk::DiskClient::new(4, tokio::runtime::Handle::current()).0,
+            rdisk: Some(
+                crate::controller::disk::DiskClient::new(4, tokio::runtime::Handle::current()).0,
+            ),
             datagrams: (dgram_rx, test_lane(false).1),
             mic: (mic_rx, test_lane(false).1),
             express: express.clone(),
@@ -1149,11 +1172,10 @@ mod tests {
                 bulk,
                 files: None,
                 disk: None,
-                rdisk: crate::controller::disk::DiskClient::new(
-                    4,
-                    tokio::runtime::Handle::current(),
-                )
-                .0,
+                rdisk: Some(
+                    crate::controller::disk::DiskClient::new(4, tokio::runtime::Handle::current())
+                        .0,
+                ),
                 datagrams: (dgram_rx, test_lane(false).1),
                 mic: (mic_rx, test_lane(false).1),
                 express: Express::new(|_| {}),

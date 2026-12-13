@@ -262,7 +262,150 @@ pub(super) fn facts(enabled: bool) -> Result<Facts> {
     }
     f.physical_connected.sort_unstable();
     f.physical_connected.dedup();
+    f.extended = f.physical_active && extension_path(&cfg, &mut displays).is_some();
     Ok(f)
+}
+
+/// 同一个源上的两个输出是镜像；跨显卡还要比较桌面坐标。也不把独占桌面的补屏当扩展屏。
+fn extension_path<'a>(
+    cfg: &'a Config,
+    displays: &mut Displays,
+) -> Option<&'a DISPLAYCONFIG_PATH_INFO> {
+    let vd = cfg
+        .paths
+        .iter()
+        .find(|p| active(p) && p.targetInfo.targetAvailable.as_bool() && displays.is_virtual(p))?;
+    let pos = source_mode(cfg, vd)?.position;
+    if (pos.x, pos.y) == (0, 0) {
+        return None;
+    }
+    let mut local_primary = false;
+    for p in cfg
+        .paths
+        .iter()
+        .filter(|p| active(p) && !displays.is_virtual(p))
+    {
+        let other = source_mode(cfg, p)?.position;
+        if source(p) == source(vd) || (other.x, other.y) == (pos.x, pos.y) {
+            return None;
+        }
+        local_primary |= (other.x, other.y) == (0, 0) && p.targetInfo.targetAvailable.as_bool();
+    }
+    local_primary.then_some(vd)
+}
+
+pub(super) fn extended_name() -> Option<String> {
+    let cfg = query(QDC_ONLY_ACTIVE_PATHS).ok()?;
+    let p = extension_path(&cfg, &mut Displays::new())?;
+    source_name(p.sourceInfo.adapterId, p.sourceInfo.id)
+        .map(|name| name.trim_start_matches(r"\\.\").to_string())
+}
+
+/// 只在虚拟屏未加入桌面、被镜像或成了主屏时使用。保留本机所有活动路径、模式和相对位置，
+/// 不用全局的 SDC_TOPOLOGY_EXTEND（会把用户关掉的其它屏也接上）。
+fn extended_config(cfg: &Config, displays: &mut Displays, mode: Mode) -> Result<Config> {
+    let mut paths: Vec<_> = cfg
+        .paths
+        .iter()
+        .copied()
+        .filter(|p| active(p) && !displays.is_virtual(p))
+        .collect();
+    let mut vd = cfg
+        .paths
+        .iter()
+        .copied()
+        .find(|p| {
+            p.targetInfo.targetAvailable.as_bool()
+                && displays.is_virtual(p)
+                && !paths.iter().any(|local| source(local) == source(p))
+        })
+        .context("no free source for the virtual display")?;
+    let mut origin = None;
+    let mut right = None::<POINTL>;
+    for p in &paths {
+        let m = source_mode(cfg, p).context("missing local display mode")?;
+        if origin.is_none() || (m.position.x, m.position.y) == (0, 0) {
+            origin = Some(m.position);
+        }
+        let x = m.position.x + m.width as i32;
+        if right.is_none_or(|r| x > r.x) {
+            right = Some(POINTL { x, y: m.position.y });
+        }
+    }
+    let origin = origin.context("no local display to extend")?;
+    let right = right.context("no local display to extend")?;
+    let mut modes = Vec::new();
+    // 同一源的几条本机镜像路径仍须共用同一个模式编号
+    let mut remap = HashMap::new();
+    for p in &mut paths {
+        let indices = unsafe {
+            [
+                &mut p.sourceInfo.Anonymous.modeInfoIdx,
+                &mut p.targetInfo.Anonymous.modeInfoIdx,
+            ]
+        };
+        for idx in indices {
+            if *idx == DISPLAYCONFIG_PATH_MODE_IDX_INVALID {
+                continue;
+            }
+            let mut m = *cfg
+                .modes
+                .get(*idx as usize)
+                .context("missing display mode")?;
+            *idx = *remap.entry(*idx).or_insert_with(|| {
+                if m.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE {
+                    let pos = unsafe { &mut m.Anonymous.sourceMode.position };
+                    pos.x -= origin.x;
+                    pos.y -= origin.y;
+                }
+                modes.push(m);
+                modes.len() as u32 - 1
+            });
+        }
+    }
+    vd.flags |= DISPLAYCONFIG_PATH_ACTIVE;
+    vd.sourceInfo.Anonymous.modeInfoIdx = modes.len() as u32;
+    vd.targetInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+    vd.targetInfo.rotation = DISPLAYCONFIG_ROTATION_IDENTITY;
+    vd.targetInfo.scaling = DISPLAYCONFIG_SCALING_PREFERRED;
+    vd.targetInfo.refreshRate = DISPLAYCONFIG_RATIONAL::default();
+    vd.targetInfo.scanLineOrdering = DISPLAYCONFIG_SCANLINE_ORDERING_UNSPECIFIED;
+    modes.push(DISPLAYCONFIG_MODE_INFO {
+        infoType: DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE,
+        id: vd.sourceInfo.id,
+        adapterId: vd.sourceInfo.adapterId,
+        Anonymous: DISPLAYCONFIG_MODE_INFO_0 {
+            sourceMode: DISPLAYCONFIG_SOURCE_MODE {
+                width: mode.width,
+                height: mode.height,
+                pixelFormat: DISPLAYCONFIG_PIXELFORMAT_32BPP,
+                position: POINTL {
+                    x: right.x - origin.x,
+                    y: right.y - origin.y,
+                },
+            },
+        },
+    });
+    paths.push(vd);
+    Ok(Config { paths, modes })
+}
+
+pub(super) fn extend(mode: Mode) -> Result<()> {
+    let cfg = query(QDC_ALL_PATHS)?;
+    let mut displays = Displays::new();
+    if extension_path(&cfg, &mut displays).is_some() {
+        return Ok(());
+    }
+    let c = extended_config(&cfg, &mut displays, mode)?;
+    let r = unsafe {
+        SetDisplayConfig(
+            Some(&c.paths),
+            Some(&c.modes),
+            SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG,
+        )
+    };
+    ensure!(r == 0, "SetDisplayConfig(extend) failed ({r})");
+    Ok(())
 }
 
 /// 本机的主显示器现在的分辨率和刷新率（不在桌面上时为 `None`）：虚拟显示器用一样的，控制端看到的画面大小不变
@@ -478,6 +621,75 @@ pub(super) fn apply_mode(mode: Mode) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extension_splits_a_clone_without_replacing_local_sources() {
+        // 0 和 1 是本机屏，虚拟屏在同一块显卡上，正和 1 镜像，2 是空闲的源
+        let path = |src, dst, active: bool| {
+            let mut p = DISPLAYCONFIG_PATH_INFO::default();
+            p.sourceInfo.id = src;
+            p.targetInfo.id = dst;
+            p.targetInfo.targetAvailable = true.into();
+            p.sourceInfo.Anonymous.modeInfoIdx = if active {
+                src
+            } else {
+                DISPLAYCONFIG_PATH_MODE_IDX_INVALID
+            };
+            p.targetInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+            if active {
+                p.flags = DISPLAYCONFIG_PATH_ACTIVE;
+            }
+            p
+        };
+        let mode = |id, x, y| DISPLAYCONFIG_MODE_INFO {
+            infoType: DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE,
+            id,
+            Anonymous: DISPLAYCONFIG_MODE_INFO_0 {
+                sourceMode: DISPLAYCONFIG_SOURCE_MODE {
+                    width: 1600,
+                    height: 900,
+                    position: POINTL { x, y },
+                    ..Default::default()
+                },
+            },
+            ..Default::default()
+        };
+        let mut cfg = Config {
+            paths: vec![
+                path(0, 1, true),
+                path(1, 2, true),
+                path(1, 3, true),
+                path(2, 3, false),
+            ],
+            modes: vec![mode(0, 0, 0), mode(1, 1600, -100)],
+        };
+        let mut displays = Displays {
+            airhand_node: None,
+            adapters: HashMap::from([(0, false)]),
+            monitors: HashMap::from([
+                ((0, 1), Monitor::Other),
+                ((0, 2), Monitor::Other),
+                ((0, 3), Monitor::Airhand),
+            ]),
+        };
+        assert!(extension_path(&cfg, &mut displays).is_none());
+        let next = extended_config(&cfg, &mut displays, Mode::default()).unwrap();
+        let vd = extension_path(&next, &mut displays).expect("separate desktop");
+        assert_eq!(source(vd), (0, 2));
+        assert_eq!(next.paths.len(), 3);
+        for (i, (x, y)) in [(0, 0), (1600, -100), (3200, -100)].into_iter().enumerate() {
+            let p = &next.paths[i];
+            assert!(active(p));
+            assert_eq!(target(p), (0, i as u32 + 1));
+            let m = source_mode(&next, p).unwrap();
+            assert_eq!((m.position.x, m.position.y), (x, y));
+        }
+        cfg.paths.pop();
+        assert!(
+            extended_config(&cfg, &mut displays, Mode::default()).is_err(),
+            "don't steal a local source"
+        );
+    }
 
     /// 虚拟显示器和本机的显示器在同一块显卡下（显卡不是 Airhand 建的设备）：一个个输出各认各的
     #[test]

@@ -35,7 +35,9 @@ pub fn spawn(broker: Arc<Broker>) {
     let token = match std::env::var("AIRHAND_ADMIN_TOKEN") {
         Ok(v) if !v.trim().is_empty() => v.trim().to_string(),
         _ => {
-            warn!("AIRHAND_ADMIN_LISTEN is set but AIRHAND_ADMIN_TOKEN is not: admin port stays closed");
+            warn!(
+                "AIRHAND_ADMIN_LISTEN is set but AIRHAND_ADMIN_TOKEN is not: admin port stays closed"
+            );
             return;
         }
     };
@@ -166,7 +168,13 @@ async fn handle(mut stream: TcpStream, token: &str, broker: Arc<Broker>) -> Resu
     let req = match read_request(&mut stream).await {
         Ok(r) => r,
         Err(e) => {
-            let _ = respond(&mut stream, 400, "Bad Request", r#"{"error":"bad request"}"#).await;
+            let _ = respond(
+                &mut stream,
+                400,
+                "Bad Request",
+                r#"{"error":"bad request"}"#,
+            )
+            .await;
             return Err(e);
         }
     };
@@ -197,12 +205,24 @@ async fn handle(mut stream: TcpStream, token: &str, broker: Arc<Broker>) -> Resu
             let r: Release = match serde_json::from_str(&req.body) {
                 Ok(r) => r,
                 Err(_) => {
-                    respond(&mut stream, 400, "Bad Request", r#"{"error":"invalid JSON"}"#).await?;
+                    respond(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        r#"{"error":"invalid JSON"}"#,
+                    )
+                    .await?;
                     return Ok(());
                 }
             };
             let Some(code) = airhand_proto::parse_code(&r.code) else {
-                respond(&mut stream, 400, "Bad Request", r#"{"error":"invalid code"}"#).await?;
+                respond(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    r#"{"error":"invalid code"}"#,
+                )
+                .await?;
                 return Ok(());
             };
             let released = broker.forget_code(code);
@@ -233,7 +253,13 @@ async fn handle(mut stream: TcpStream, token: &str, broker: Arc<Broker>) -> Resu
             let r: Set = match serde_json::from_str(&req.body) {
                 Ok(r) => r,
                 Err(_) => {
-                    respond(&mut stream, 400, "Bad Request", r#"{"error":"invalid JSON"}"#).await?;
+                    respond(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        r#"{"error":"invalid JSON"}"#,
+                    )
+                    .await?;
                     return Ok(());
                 }
             };

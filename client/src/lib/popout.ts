@@ -86,13 +86,18 @@ export class Popout {
    * 打开一个弹出窗口（要在用户操作里调用：浏览器只在点击这类操作里让开新窗口）。打不开（被拦住了）时为 null。
    * 返回时还没准备好，准备好了调用 onReady
    */
-  static open(title: string): Popout | null {
-    const label = `popout-${Date.now().toString(36)}-${(seq++).toString(36)}`;
-    // 桌面版：位置大小由 Rust 定（放到控制台不在的那个显示器上）；网页版：和主窗口差不多大
-    const features =
+  static open(title: string, app?: { width: number; height: number }): Popout | null {
+    const label = `popout-${app ? "app-" : ""}${Date.now().toString(36)}-${(seq++).toString(36)}`;
+    let features =
       api.kind === "desktop"
         ? "popup"
         : `popup,width=${Math.round(window.outerWidth * 0.8)},height=${Math.round(window.outerHeight * 0.8)}`;
+    // 应用优先按原始像素打开，过大时等比缩到工作区内。之后用户可以自由移动、缩放。
+    if (app && app.width > 0 && app.height > 0) {
+      const scale = Math.min(1 / (window.devicePixelRatio || 1),
+        screen.availWidth * 0.9 / app.width, screen.availHeight * 0.85 / app.height);
+      features = `popup,width=${Math.max(260, Math.round(app.width * scale))},height=${Math.max(160, Math.round(app.height * scale))}`;
+    }
     let win: Window | null = null;
     try {
       win = window.open(`about:blank#${label}`, label, features);
@@ -248,7 +253,7 @@ export class Popout {
   }
 
   /** 进入 / 退出全屏（网页全屏 + 键盘锁定 + 窗口全屏）。要进入时在这个窗口里的点击里调用 */
-  async setFullscreen(on: boolean) {
+  async setFullscreen(on: boolean, lockKeyboard = true) {
     if (!this.ready || this.closed) return;
     this.fsAt = performance.now();
     this.applyFullscreenFlag(on);
@@ -257,7 +262,7 @@ export class Popout {
     if (WEB_FULLSCREEN && on) {
       // 先进入网页全屏（键盘锁定的前提），再让窗口全屏
       if (!doc.fullscreenElement) await doc.documentElement.requestFullscreen?.().catch(() => {});
-      await keyboard?.lock?.().catch(() => {});
+      if (lockKeyboard) await keyboard?.lock?.().catch(() => {});
     } else if (WEB_FULLSCREEN) {
       keyboard?.unlock?.();
       if (doc.fullscreenElement) await doc.exitFullscreen().catch(() => {});

@@ -10,7 +10,7 @@ use tracing::{info, warn};
 
 use super::block::Blocker;
 use super::plan::{Plan, Step, Wants};
-use super::{HUB, Mode, device, fail, topology};
+use super::{HUB, Mode, device, displays_changed as bump, fail, topology};
 use crate::host::desktop;
 
 /// 有事的时候多久看一次（启用之后等它出来、改完设置之后看结果）
@@ -37,10 +37,6 @@ pub(super) fn spawn() {
     }
 }
 
-fn bump() {
-    HUB.displays.send_modify(|g| *g = g.wrapping_add(1));
-}
-
 fn run() {
     info!("virtual display manager started");
     let mut plan = Plan::new(device::was_isolated());
@@ -59,6 +55,7 @@ fn run() {
             let w = HUB.wants.lock().unwrap();
             let wants = Wants {
                 privacy: w.privacy(now),
+                extend: w.extending(),
                 sessions: w.sessions(now),
                 always: w.always,
             };
@@ -104,13 +101,15 @@ fn run() {
             mode = m;
         }
         let step = plan.step(wants, &facts, now);
+        // 扩展屏默认用 1080p，避免直接把 4K 主屏的分辨率搬到手机上
+        let target = if wants.extend { Mode::default() } else { mode };
         let mut busy = true;
         match step {
             Step::Idle => {
                 busy = false;
                 failures = 0;
-                if facts.virtual_active && !mode_set {
-                    match topology::apply_mode(mode) {
+                if facts.virtual_active && !mode_set && (!facts.physical_active || facts.extended) {
+                    match topology::apply_mode(target) {
                         Ok(true) => mode_set = true,
                         Ok(false) => {}
                         Err(e) => {
@@ -130,8 +129,8 @@ fn run() {
                 }
             }
             Step::Enable => {
-                info!(?mode, "enabling the virtual display");
-                if let Err(e) = device::write_settings(mode) {
+                info!(?target, "enabling the virtual display");
+                if let Err(e) = device::write_settings(target) {
                     warn!("{e:#}");
                 }
                 match device::set_enabled(true) {
@@ -144,11 +143,17 @@ fn run() {
                         warn!("{e:#}");
                         if wants.privacy {
                             fail(crate::host::capture::wire_detail(&e));
+                        } else if wants.extend {
+                            super::fail_extension();
                         }
                     }
                 }
             }
             Step::Disable => {
+                if wants.extend {
+                    // 本机屏已不在桌面，交回补屏逻辑，避免扩展反复启用设备
+                    super::fail_extension();
+                }
                 info!("disabling the virtual display");
                 match device::set_enabled(false) {
                     Ok(()) => {
@@ -163,6 +168,16 @@ fn run() {
             }
             // 停用刚失败过：等着再试（要退出了也等：不然虚拟显示器就留在桌面上了）
             Step::Backoff => {}
+            Step::Extend => {
+                // Windows 可能记着“复制”或“断开此显示器”，不能只看驱动是否已启用
+                match topology::extend(target) {
+                    Ok(()) => {
+                        mode_set = false;
+                        bump();
+                    }
+                    Err(e) => warn!("can't extend the desktop: {e:#}"),
+                }
+            }
             Step::Isolate => {
                 info!("privacy mode: only the virtual display stays on the desktop");
                 // 先记下来：改到一半进程没了，下次启动按它恢复

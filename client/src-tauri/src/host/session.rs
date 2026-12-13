@@ -25,8 +25,8 @@ use airhand_link::host::{
 };
 use airhand_proto::MAX_STREAMS;
 use airhand_proto::session::{
-    DisplayInfo, HostHello, HostMsg, InputEvent, MicState, Notice, QualitySettings, StreamView,
-    stricter_short,
+    ByeReason, DisplayInfo, ExtensionState, HostHello, HostMsg, InputEvent, MicState, Notice,
+    QualitySettings, StreamView, stricter_short,
 };
 use anyhow::Result;
 use bytes::Bytes;
@@ -44,7 +44,9 @@ use super::input::InjectorThread;
 use super::mic::{self, MicInput, MicLease, MicSession};
 use super::pipeline::{self, Pipeline};
 use super::power::{self, Awake};
-use super::virtual_display::{self, Lease, Privacy};
+use super::virtual_display::{self, Lease, Privacy, VirtualScreen};
+#[cfg(target_os = "linux")]
+use super::wayland;
 use crate::clipboard::{self, ClipSync};
 use crate::config;
 use airhand_link::controller::Clip;
@@ -77,7 +79,7 @@ const GAMEPAD_CHECK: Duration = Duration::from_secs(5);
 /// 显示器列表变了之后，每一路画面看的显示器在新列表里的序号：按名字找（插拔别的显示器时序号可能变），
 /// 找不到（被拔掉了）的那一路不要了；一路都不剩就改看主显示器（新列表的第一个，见 [`resolve_view`]）。
 ///
-/// `fill_in`：补屏的虚拟显示器（见 [`virtual_display::filling_in`]）。本机的显示器回到桌面上了，它马上就要停用：
+/// `fill_in`：补屏的虚拟显示器（见 [`virtual_display::virtual_screen`]）。本机的显示器回到桌面上了，它马上就要停用：
 /// 看着它的那一路也不要了，一路都不剩时改看本机的显示器（主显示器排在前面）。不然先跟着它，它停用时再换一次，
 /// 控制端的画面多跳一下
 fn follow_view(
@@ -105,6 +107,43 @@ fn follow_view(
         return vec![StreamView::display(i as u8)];
     }
     resolve_view(&followed, new.len(), MAX_STREAMS)
+}
+
+/// 只有能采集到、与主屏分开的那块虚拟屏才可选，不能按“最后一个显示器”猜。
+fn extension_index(displays: &[DisplayInfo], screen: &VirtualScreen) -> Option<u8> {
+    let name = screen.extension.as_deref()?;
+    let main = displays.iter().find(|d| d.primary)?;
+    displays
+        .iter()
+        .position(|d| !d.primary && d.name == name && (d.x, d.y) != (main.x, main.y))
+        .map(|i| i as u8)
+}
+
+/// 扩展期间临时接管本会话的视图。关闭时按显示器名字恢复，不用可能已分给别的屏的旧序号。
+#[derive(Default)]
+struct ExtendedView {
+    before: Option<(Vec<DisplayInfo>, Vec<StreamView>)>,
+}
+
+impl ExtendedView {
+    fn select(
+        &mut self,
+        old: &[DisplayInfo],
+        view: &[StreamView],
+        new: &[DisplayInfo],
+        fill_in: Option<&str>,
+        extension: Option<u8>,
+    ) -> Vec<StreamView> {
+        if let Some(index) = extension {
+            self.before
+                .get_or_insert_with(|| (old.to_vec(), view.to_vec()));
+            return vec![StreamView::display(index)];
+        }
+        if let Some((saved, streams)) = self.before.take() {
+            return follow_view(&saved, &streams, new, fill_in);
+        }
+        follow_view(old, view, new, fill_in)
+    }
 }
 
 /// 等到声音采集的状态有变化；没有订阅声音时一直等下去
@@ -144,7 +183,7 @@ fn notice(n: Notice) -> HostMsg {
 }
 
 /// 列不出显示器时注入输入用的
-fn fallback_display() -> DisplayInfo {
+pub(super) fn fallback_display() -> DisplayInfo {
     DisplayInfo {
         index: 0,
         name: String::new(),
@@ -192,15 +231,30 @@ pub async fn run(inc: Incoming, gate: Arc<DesktopGate>) -> Result<()> {
         audio::QUEUE,
         |admitted, senders| {
             let identity = (gate.clone(), ip, admitted.clone());
-            if admitted.terminal {
+            use airhand_proto::handshake::SessionMode;
+            if admitted.mode == SessionMode::Terminal {
                 return Either::Right(super::terminal::TerminalSession::new(
                     session_id,
                     senders.out,
                     identity,
                 ));
             }
-            let mut desktop = Desktop::new(session_id, senders, slot, admitted.key);
+            #[cfg(windows)]
+            if admitted.mode == SessionMode::Application {
+                return Either::Left(Either::Right(super::application::Application::new(
+                    session_id, senders, slot, identity,
+                )));
+            }
+            let mut desktop = Desktop::new(
+                session_id,
+                senders,
+                slot,
+                admitted.key,
+                admitted.mode == SessionMode::ViewOnly,
+            );
             desktop.identity = Some(identity);
+            #[cfg(windows)]
+            let desktop = Either::Left(desktop);
             Either::Left(desktop)
         },
     )
@@ -217,6 +271,8 @@ pub async fn run(inc: Incoming, gate: Arc<DesktopGate>) -> Result<()> {
 /// 桌面版一个会话里的东西
 struct Desktop {
     session_id: u64,
+    /// 仅观看不接入本机输入设备和剪贴板；请求已由 airhand-link 按握手模式过滤。
+    view_only: bool,
     /// 认证完成后暂存，控制端确认了握手（[`Platform::confirmed`]）才发布为活动控制端。
     identity: Option<(
         Arc<DesktopGate>,
@@ -239,9 +295,13 @@ struct Desktop {
     /// 每一路画面的编码管线（第 `i` 项是第 `i` 路，一共 [`MAX_STREAMS`] 项）
     pipelines: Vec<Option<Pipeline>>,
     /// 注入输入的线程：注入可能很慢（X11 上输入文字），会话的任务不等它
-    injector: InjectorThread,
+    injector: Option<InjectorThread>,
+    /// Wayland：握手确认之后才向本机用户请求授权，等待时照常处理 Ping 和断开。
+    #[cfg(target_os = "linux")]
+    portal: Option<wayland::Portal>,
     sound: Option<AudioSubscription>,
-    clip: ClipSync,
+    /// 从同意控制时起同步，不把等待授权时复制的东西发出去。纯 Wayland 没有 X11 剪贴板。
+    clip: Option<ClipSync>,
     clip_tick: Interval,
     /// 剪贴板里的文件（见 `airhand_link::files`）。
     files: Option<airhand_link::files::Files>,
@@ -257,6 +317,8 @@ struct Desktop {
     display_changes: watch::Receiver<u64>,
     /// 告诉过控制端的防窥状态（一样的不再发）
     privacy_sent: Option<Privacy>,
+    extension_sent: Option<ExtensionState>,
+    extended_view: ExtendedView,
     /// 控制端在握手里要了防窥模式：确认了握手才打开（重放的握手消息不能让本机黑屏）
     privacy_at_start: bool,
     /// 会话期间不熄屏、不睡眠
@@ -317,6 +379,8 @@ enum Tick {
     Audio(Option<String>),
     Permissions,
     Displays,
+    #[cfg(target_os = "linux")]
+    Portal(wayland::Event),
     /// 麦克风的播放线程的状态变了（打开了设备、打不开、设备没了……）
     Mic(mic::Status),
     /// 别的会话放开了麦克风，或者该再找一次设备了
@@ -337,10 +401,12 @@ impl Desktop {
         senders: Senders,
         presence: ending::Slot,
         controller: gamepad::Controller,
+        view_only: bool,
     ) -> Self {
         let screens = virtual_display::join(session_id);
         Self {
             session_id,
+            view_only,
             identity: None,
             gamepads: Gamepads::new(controller, session_id, senders.out.clone()),
             gamepad_changes: gamepad::status_changes(),
@@ -355,9 +421,11 @@ impl Desktop {
             flows: Arc::default(),
             cursor: Arc::default(),
             pipelines: (0..MAX_STREAMS).map(|_| None).collect(),
-            injector: InjectorThread::new(),
+            injector: None,
+            #[cfg(target_os = "linux")]
+            portal: None,
             sound: None,
-            clip: ClipSync::new(),
+            clip: None,
             clip_tick: ticker(clipboard::POLL),
             files: senders.files,
             permission_tick: ticker(PERMISSION_CHECK),
@@ -376,6 +444,8 @@ impl Desktop {
             display_changes: screens.display_changes(),
             screens,
             privacy_sent: None,
+            extension_sent: None,
+            extended_view: ExtendedView::default(),
             privacy_at_start: false,
             _awake: None,
             #[cfg(target_os = "macos")]
@@ -405,6 +475,49 @@ impl Desktop {
         })?;
         self.privacy_sent = Some(p);
         Ok(())
+    }
+
+    fn send_extension(&mut self, state: Option<ExtensionState>) -> Result<()> {
+        if !self.view_only
+            && let Some(state) = state
+            && self.extension_sent != Some(state)
+        {
+            self.out.send(&HostMsg::Extension { state })?;
+            self.extension_sent = Some(state);
+        }
+        Ok(())
+    }
+
+    async fn refresh_displays(&mut self) -> Result<()> {
+        let (mut now, screen) = tokio::task::spawn_blocking(|| {
+            (capture::displays(), virtual_display::virtual_screen())
+        })
+        .await
+        .unwrap_or_default();
+        // 切换显示模式的瞬间可能列不出来，不用空列表代替上一份，也不能用旧列表确认新屏就绪。
+        let index = extension_index(&now, &screen);
+        if now.is_empty() {
+            now.clone_from(&self.displays);
+        }
+        let state = self.screens.extension(index.is_some());
+        // 第二个控制端加入已有的扩展屏、或者其中一个退出时，设备列表并不会变
+        let extension = index.filter(|_| state == Some(ExtensionState::On));
+        let switching = extension.is_some() != self.extended_view.before.is_some()
+            || extension.is_some_and(|i| i != self.current());
+        if now != self.displays || switching {
+            let next = self.extended_view.select(
+                &self.displays,
+                &self.view,
+                &now,
+                screen.fill_in.as_deref(),
+                extension,
+            );
+            info!(session_id = self.session_id, ?now, view = ?next, ?state, "displays changed");
+            self.displays = now;
+            self.apply_view(next).await;
+            self.out.send(&self.displays_msg())?;
+        }
+        self.send_extension(state)
     }
 
     /// 告诉控制端能不能接手柄（和上次说的一样就不说了）
@@ -446,6 +559,8 @@ impl Desktop {
     /// 第 `stream` 路画面的画质：画质设置，短边上限和这一路按显示的大小要的取较严的
     fn stream_settings(&self, stream: usize) -> QualitySettings {
         let mut s = self.settings;
+        // 扩展或仅观看时操作者在电脑前，要看到电脑上真实的鼠标位置。
+        s.draw_cursor |= self.view_only || self.extended_view.before.is_some();
         if let Some(v) = self.view.get(stream) {
             s.max_short = stricter_short(s.max_short, v.max_short);
         }
@@ -479,9 +594,9 @@ impl Desktop {
                 .iter()
                 .zip(&self.view)
                 .any(|(a, b)| a.display != b.display);
-        if moved {
+        if moved && let Some(injector) = &mut self.injector {
             // 按着的鼠标键、按键不要带到另一个显示器上
-            self.injector.release_all();
+            injector.release_all();
         }
         self.cursor.lock().unwrap().set_streams(self.view.len());
         for stream in 0..self.pipelines.len() {
@@ -498,9 +613,8 @@ impl Desktop {
                     }
                 }
                 (Some(w), Some(n)) if running && w.display == n.display => {
-                    if w.max_short != n.max_short
-                        && let Some(p) = &self.pipelines[stream]
-                    {
+                    // 序号没变也可能刚切换了扩展模式（要不要把光标画进画面）
+                    if let Some(p) = &self.pipelines[stream] {
                         p.update_settings(self.stream_settings(stream));
                     }
                 }
@@ -510,7 +624,7 @@ impl Desktop {
                     }
                     self.pipelines[stream] = Some(Pipeline::start(pipeline::Config {
                         stream: stream as u8,
-                        display: n.display,
+                        display: self.source(n.display),
                         settings: self.stream_settings(stream),
                         video: self.video[stream].clone(),
                         out: self.out.clone(),
@@ -528,6 +642,52 @@ impl Desktop {
             info!(session_id = self.session_id, view = ?self.view, "showing displays");
         }
         moved
+    }
+
+    fn source(&self, index: u8) -> capture::Source {
+        #[cfg(target_os = "linux")]
+        if let Some(portal) = &self.portal {
+            return capture::Source::Wayland(portal.session.clone().expect("shared screen"), index);
+        }
+        capture::Source::Display(index)
+    }
+
+    fn enable_input(&mut self, injector: InjectorThread) {
+        self.injector = Some(injector);
+        #[cfg(target_os = "linux")]
+        if std::env::var_os("DISPLAY").is_none_or(|v| v.is_empty()) {
+            return;
+        }
+        self.clip = Some(ClipSync::new());
+    }
+
+    fn missing_permissions(&self) -> (bool, bool) {
+        let (screen, input) = super::missing_permissions();
+        (screen, input && !self.view_only)
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn shared(&mut self, session: Arc<wayland::Session>) -> Result<()> {
+        let input_missing =
+            !self.view_only && session.devices != (wayland::KEYBOARD | wayland::POINTER);
+        self.displays = session.displays();
+        self.presence.confirmed(self.session_id);
+        if !self.view_only && session.devices != 0 {
+            self.enable_input(InjectorThread::wayland(session.clone()));
+            self.gamepads.confirmed();
+        }
+        let portal = self.portal.as_mut().expect("Wayland session");
+        portal.session = Some(session);
+        let view = resolve_view(&portal.view, self.displays.len(), MAX_STREAMS);
+        let audio = portal.audio;
+        self.apply_view(view).await;
+        self.out.send(&self.displays_msg())?;
+        self.out
+            .send(&notice(permission_notice((false, input_missing))))?;
+        if audio {
+            self.subscribe_audio()?;
+        }
+        Ok(())
     }
 
     /// 每一路画面对应的显示器（鼠标坐标按它换算）；列不出显示器时是一个占位的
@@ -581,11 +741,10 @@ impl Platform for Desktop {
         if !dark {
             power::wake_display();
         }
-        let (mut displays, codecs, env_notice, encoder_notice) = tokio::task::spawn_blocking(|| {
+        let (mut displays, codecs, encoder_notice) = tokio::task::spawn_blocking(|| {
             (
                 capture::displays(),
                 super::encoder::available_codecs(),
-                capture::environment_notice(),
                 super::encoder::environment_notice(),
             )
         })
@@ -630,30 +789,45 @@ impl Platform for Desktop {
             // 每个显示器一路：采集、编码各是各的（硬件编码器同时开不了那么多时自己退回软件编码）
             streams: MAX_STREAMS,
         }))?;
-        if self.displays.is_empty() {
-            self.out.send(&notice(Notice::NoDisplays))?;
+        // 门户的屏幕列表要等本机用户选好才有，先发 Hello，不让授权对话框阻塞握手。
+        #[cfg(target_os = "linux")]
+        let waiting = wayland::active();
+        #[cfg(not(target_os = "linux"))]
+        let waiting = false;
+        #[cfg(target_os = "linux")]
+        if waiting {
+            self.portal = Some(wayland::Portal::new(start.view, start.audio));
+            self.out
+                .send(&notice(permission_notice((true, !self.view_only))))?;
         }
-        if let Some(n) = env_notice {
-            self.out.send(&notice(n))?;
+        if !waiting && !self.view_only {
+            self.enable_input(InjectorThread::new());
+        }
+        if self.displays.is_empty() && !waiting {
+            self.out.send(&notice(Notice::NoDisplays))?;
         }
         // Windows 被标记成了 Windows To Go：只能软件编码，告诉控制端为什么、怎么办
         if let Some(n) = encoder_notice {
             self.out.send(&notice(n))?;
         }
         // 缺少系统权限（macOS）：告诉控制端为什么没有画面 / 不能操作；之后权限有变化时再发
-        self.missing = super::missing_permissions();
+        self.missing = self.missing_permissions();
         if self.missing != (false, false) {
             self.out.send(&notice(permission_notice(self.missing)))?;
         }
         // 开始时的画质和看哪几个显示器在握手里：编码器一开始就按它建，不用先建一个默认的、等设置到了再重建
         self.settings = start.settings;
         self.apply_view(view).await;
-        if start.audio {
+        if start.audio && !waiting {
             self.subscribe_audio()?;
+        }
+        if self.view_only {
+            return Ok(());
         }
         let status = mic::probe(self.session_id).await;
         self.send_mic(status)?;
         self.send_privacy()?;
+        self.send_extension(self.screens.extension(false))?;
         let status = tokio::task::spawn_blocking(gamepad::probe)
             .await
             .unwrap_or_else(|_| gamepad::status());
@@ -667,9 +841,21 @@ impl Platform for Desktop {
         if let Some((gate, ip, admitted)) = self.identity.take() {
             gate.admitted(self.session_id, ip, &admitted);
         }
+        #[cfg(target_os = "linux")]
+        if let Some(portal) = &mut self.portal {
+            // 还没同意共享不算远程控制：取消授权不能导致锁屏。
+            portal.confirmed(self.view_only);
+            return;
+        }
         self.presence.confirmed(self.session_id);
+        #[cfg(windows)]
+        if let Some(injector) = &mut self.injector {
+            injector.prepare();
+        }
         // 这个控制端的手柄（断线重连的：还插着的那几个）从现在起归这个会话
-        self.gamepads.confirmed();
+        if !self.view_only {
+            self.gamepads.confirmed();
+        }
         if self.privacy_at_start {
             self.screens.set_privacy(true);
         }
@@ -680,7 +866,23 @@ impl Platform for Desktop {
     }
 
     async fn request(&mut self, req: Request) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        if let Some(portal) = &mut self.portal
+            && portal.session.is_none()
+        {
+            // 只记住观看偏好。授权前收到的输入不能在同意之后补放，也不读写剪贴板。
+            match req {
+                Request::Settings(s) => self.settings = s,
+                Request::View(view) => portal.view = view,
+                Request::Audio(audio) => portal.audio = audio,
+                Request::ClipboardFiles(offer) => offer.ready(),
+                _ => {}
+            }
+            return Ok(());
+        }
         match req {
+            // 只有 ScreenCast 的会话只能看，手柄和麦克风也不能用来操作本机。
+            Request::Input(_) | Request::Mic(_) if self.injector.is_none() => {}
             // 晚到太久的输入已经换成了"释放所有按键"。交给注入线程就返回：在这里等它注入完的话，
             // 这期间 Pong、画面的确认、本机用户的断开都处理不了（见 input::thread）
             Request::Input(mut events) => {
@@ -696,7 +898,9 @@ impl Platform for Desktop {
                 }
                 if !events.is_empty() {
                     let displays = self.stream_displays();
-                    self.injector.handle(events, &displays);
+                    if let Some(injector) = &mut self.injector {
+                        injector.handle(events, &displays);
+                    }
                 }
             }
             Request::Settings(s) => {
@@ -718,15 +922,24 @@ impl Platform for Desktop {
                     p.request_keyframe(None);
                 }
             }
+            // 扩展期间固定看新屏，晚到的普通选屏请求不能把画面切回主屏
+            Request::View(_) if self.extended_view.before.is_some() => {}
             Request::View(view) => {
                 let view = resolve_view(&view, self.displays.len(), MAX_STREAMS);
                 if view != self.view && self.apply_view(view).await {
                     self.out.send(&self.displays_msg())?;
                 }
             }
-            Request::Clipboard(text) => self.clip.apply(text),
+            Request::Clipboard(text) => {
+                if let Some(clip) = &self.clip {
+                    clip.apply(text);
+                }
+            }
             // 控制端复制了文件：放进本机剪贴板，粘贴时才取（见 crate::clipfiles）
-            Request::ClipboardFiles(offer) => self.clip.apply_files(offer),
+            Request::ClipboardFiles(offer) => match &self.clip {
+                Some(clip) => clip.apply_files(offer),
+                None => offer.ready(),
+            },
             Request::Audio(enabled) => {
                 if !enabled {
                     self.sound = None;
@@ -740,8 +953,14 @@ impl Platform for Desktop {
                 self.presence.confirmed(self.session_id);
                 self.screens.set_privacy(on);
             }
+            Request::Extend(on) => {
+                if self.extension_sent.is_some() {
+                    self.screens.set_extension(on);
+                    self.refresh_displays().await?;
+                }
+            }
             // 终端会话的请求由会话自己处理（见 airhand_link::host::terminal），到不了这里
-            Request::Terminal(_) => {}
+            Request::Terminal(_) | Request::Application(_) => {}
             Request::Mic(enabled) => {
                 self.mic.wanted = enabled;
                 if enabled && self.mic.lease.is_none() {
@@ -758,31 +977,50 @@ impl Platform for Desktop {
     }
 
     async fn next_event(&mut self) -> Tick {
+        let portal = async {
+            #[cfg(target_os = "linux")]
+            if let Some(portal) = &mut self.portal {
+                return Tick::Portal(portal.next().await);
+            }
+            std::future::pending().await
+        };
         tokio::select! {
-            _ = self.clip_tick.tick() => Tick::Clipboard,
+            event = portal => event,
+            _ = self.clip_tick.tick(), if self.clip.is_some() => Tick::Clipboard,
             // 声音采集打不开 / 恢复了（只在控制端开着声音时）
             failure = audio_failure(&mut self.sound) => Tick::Audio(failure),
             _ = self.permission_tick.tick() => Tick::Permissions,
             _ = self.display_tick.tick() => Tick::Displays,
             status = mic_changed(&mut self.mic.lease) => Tick::Mic(status),
             // 只关心别的会话放开了麦克风：自己打开、放开的时候不在等
-            _ = self.mic.owner.changed(), if self.mic.waiting() => Tick::MicCheck,
+            _ = self.mic.owner.changed(), if !self.view_only && self.mic.waiting() => Tick::MicCheck,
             _ = self.mic.tick.tick(), if self.mic.missing() => Tick::MicCheck,
-            _ = self.privacy_changes.changed() => Tick::Privacy,
+            _ = self.privacy_changes.changed(), if !self.view_only => Tick::Privacy,
             // 虚拟显示器改了显示设置：马上重新列出显示器，不等定时检查
             _ = self.display_changes.changed() => Tick::Displays,
             () = awdl_due(&mut self.awdl_tick) => Tick::Awdl,
-            Ok(()) = self.gamepad_changes.changed() => Tick::Gamepad,
+            Ok(()) = self.gamepad_changes.changed(), if !self.view_only => Tick::Gamepad,
             _ = self.gamepad_tick.tick(), if self.gamepad_sent.as_ref().is_some_and(gamepad::missing) => {
                 Tick::GamepadCheck
             }
         }
     }
 
-    async fn event(&mut self, tick: Tick) -> Result<()> {
+    async fn event(&mut self, tick: Tick) -> Result<Option<ByeReason>> {
         let session_id = self.session_id;
         match tick {
-            Tick::Clipboard => match self.clip.poll() {
+            #[cfg(target_os = "linux")]
+            Tick::Portal(event) => match event {
+                wayland::Event::Started(session) => self.shared(session).await?,
+                // 取消或撤销授权算本机断开；即使控制端不回应，也要停止整个会话。
+                wayland::Event::Closed => return Ok(Some(ByeReason::Kicked)),
+                wayland::Event::Failed => {
+                    self._awake = None;
+                    self.out.send(&notice(permission_notice((false, false))))?;
+                    self.out.send(&notice(Notice::Wayland))?;
+                }
+            },
+            Tick::Clipboard => match self.clip.as_mut().and_then(ClipSync::poll) {
                 // 走大块通道：1 MiB 的剪贴板不挡控制消息。网络慢、前面排满了就丢掉这一次
                 Some(Clip::Text(text)) => {
                     if let Some(f) = &self.files {
@@ -815,7 +1053,7 @@ impl Platform for Desktop {
             }
             // 例如本机用户在会话中途打开了"辅助功能"：更新（两项都授予时撤下）控制端的提示
             Tick::Permissions => {
-                let now = super::missing_permissions();
+                let now = self.missing_permissions();
                 if now != self.missing {
                     info!(
                         session_id,
@@ -831,21 +1069,19 @@ impl Platform for Desktop {
             // （例如把显示器转成竖屏后宽高对调）。更新列表并告诉控制端；采集线程自己会重新打开。
             // 正在看的显示器换了序号就跟着它走，被拔掉了就改看主显示器
             Tick::Displays => {
-                let (now, fill_in) = tokio::task::spawn_blocking(|| {
-                    (capture::displays(), virtual_display::filling_in())
-                })
-                .await
-                .unwrap_or_default();
-                // 列不出来（例如切换显示模式的瞬间）时保留原来的列表
-                if !now.is_empty() && now != self.displays {
-                    let next = follow_view(&self.displays, &self.view, &now, fill_in.as_deref());
-                    info!(session_id, ?now, view = ?next, "displays changed");
-                    self.displays = now;
-                    // 序号没变的那几路接着编：采集线程自己会重新打开（旋转、改分辨率……）
-                    self.apply_view(next).await;
-                    // 只留最新的一个（见 airhand_link::host::queue）
-                    self.out.send(&self.displays_msg())?;
+                #[cfg(target_os = "linux")]
+                if let Some(portal) = &self.portal {
+                    if let Some(s) = &portal.session {
+                        // 只有门户没给逻辑尺寸的屏幕需要用实际帧大小更新；屏幕列表在授权期间固定。
+                        let now = s.displays();
+                        if now != self.displays {
+                            self.displays = now;
+                            self.out.send(&self.displays_msg())?;
+                        }
+                    }
+                    return Ok(None);
                 }
+                self.refresh_displays().await?;
             }
             Tick::Mic(status) => self.send_mic(status)?,
             Tick::Privacy => self.send_privacy()?,
@@ -878,7 +1114,7 @@ impl Platform for Desktop {
                 }
             }
         }
-        Ok(())
+        Ok(None)
     }
 
     /// 在看的任何一路画面很久没有确认了
@@ -895,7 +1131,13 @@ impl Platform for Desktop {
     }
 
     async fn stop(mut self) {
-        self.injector.cancel();
+        if let Some(injector) = &mut self.injector {
+            injector.cancel();
+        }
+        #[cfg(target_os = "linux")]
+        {
+            self.portal = None;
+        }
         // 先停掉还拿着画面 / 声音发送端的东西，写任务才能把排着队的（例如 Bye）发完
         for p in self.pipelines.iter_mut().filter_map(Option::take) {
             p.stop().await;
@@ -923,6 +1165,87 @@ mod tests {
 
     fn view(displays: &[u8]) -> Vec<StreamView> {
         displays.iter().copied().map(StreamView::display).collect()
+    }
+
+    #[test]
+    fn extension_follows_its_own_display_and_restores_the_previous_streams() {
+        let mut mode = ExtendedView::default();
+        let mut screens = vec![d(0, "Main", 0, 1920, 1080), d(1, "Other", 1920, 1600, 900)];
+        let mut original = view(&[1, 0]);
+        original[0].max_short = 720;
+        let vd = VirtualScreen {
+            extension: Some("Airhand".into()),
+            ..Default::default()
+        };
+        assert_eq!(extension_index(&screens, &vd), None);
+        let mirrored = [screens[0].clone(), d(1, "Airhand", 0, 1920, 1080)];
+        assert_eq!(extension_index(&mirrored, &vd), None);
+        assert_eq!(
+            extension_index(&[d(0, "Airhand", 0, 1920, 1080)], &vd),
+            None
+        );
+        let old = screens.clone();
+        screens.push(d(2, "Airhand", 3520, 1920, 1080));
+        let selected = mode.select(
+            &old,
+            &original,
+            &screens,
+            None,
+            extension_index(&screens, &vd),
+        );
+        assert_eq!(selected, view(&[2]));
+        // 新屏换到了左边，原有的副屏成了 2。不能用刚看到的临时视图覆盖之前保存的视图
+        let moved = vec![
+            old[0].clone(),
+            d(1, "Airhand", -1920, 1920, 1080),
+            d(2, "Other", 1920, 1600, 900),
+        ];
+        let selected = mode.select(
+            &screens,
+            &selected,
+            &moved,
+            None,
+            extension_index(&moved, &vd),
+        );
+        assert_eq!(selected, view(&[1]));
+        original[0].display = 2;
+        assert_eq!(mode.select(&moved, &selected, &moved, None, None), original);
+        assert!(mode.before.is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn waiting_for_wayland_only_keeps_viewing_preferences() {
+        let (out, mut control, _bulk) = airhand_link::host::queue::channel();
+        let senders = Senders {
+            out,
+            video: vec![],
+            audio: mpsc::channel(1).0,
+            files: None,
+        };
+        let mut desktop = Desktop::new(42, senders, ending::Slot::default(), [0; 32], false);
+        desktop.portal = Some(wayland::Portal::new(Vec::new(), false));
+        for request in [
+            Request::View(view(&[1])),
+            Request::Audio(true),
+            Request::Mic(true),
+            Request::Input(vec![InputEvent::ReleaseAll]),
+        ] {
+            desktop.request(request).await.unwrap();
+        }
+        desktop.event(Tick::Displays).await.unwrap();
+        let portal = desktop.portal.as_ref().unwrap();
+        assert_eq!(portal.view, view(&[1]));
+        assert!(portal.audio);
+        assert!(desktop.view.is_empty() && desktop.displays.is_empty());
+        assert!(desktop.sound.is_none() && !desktop.mic.wanted);
+        assert!(desktop.injector.is_none() && desktop.clip.is_none());
+        assert!(control.try_recv().is_none());
+        let closed = Tick::Portal(wayland::Event::Closed);
+        assert_eq!(
+            desktop.event(closed).await.unwrap(),
+            Some(ByeReason::Kicked)
+        );
     }
 
     #[test]

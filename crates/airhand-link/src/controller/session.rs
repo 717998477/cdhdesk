@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use super::receiver::{FromHost, HostReceiver};
 use crate::audio::Bundler;
+use crate::lanes::Via;
 use crate::merge::Video;
 use crate::paths::{DatagramSender, Paths};
 use crate::secure::Sealer;
@@ -20,9 +21,9 @@ use airhand_proto::framing;
 use airhand_proto::handshake::SEAL_OVERHEAD;
 use airhand_proto::media::{self, VideoHeader};
 use airhand_proto::session::{
-    ByeReason, Codec, ControllerDatagram, ControllerMsg, DirectOffer, DisplayInfo, GamepadSupport,
-    HostMsg, MAX_GAMEPADS, MicState, Notice, Platform, PrivacyState, REPORT_EVERY, SystemAction,
-    VideoReport,
+    AppWindow, ApplicationState, ByeReason, Codec, ControllerDatagram, ControllerMsg, DirectOffer,
+    DisplayInfo, ExtensionState, GamepadSupport, HostMsg, MAX_GAMEPADS, MicState, Notice, Platform,
+    PrivacyState, REPORT_EVERY, SystemAction, VideoReport,
 };
 use airhand_proto::terminal::{TermError, TermEvent};
 use airhand_proto::{MAX_STREAMS, datagram};
@@ -272,7 +273,7 @@ pub enum SessionEvent {
         current: u8,
         shown: Vec<u8>,
     },
-    /// 每秒一次。`fps`：最快的那一路的帧率；`kbps`：所有的画面和声音；`width` / `height`：第 0 路画面的大小；
+    /// 每秒一次，媒体换路时立即更新。`fps`：最快的那一路的帧率；`kbps`：所有的画面和声音；`width` / `height`：第 0 路画面的大小；
     /// `frames`：一共收到了几帧（所有的路）；`jitter_ms`：往返时延前后两次差多少（毫秒，平滑过，还没量过两次时没有）；
     /// `stall_pct`：最近收到的画面里受丢包影响的占百分之几（等重传卡住过的，或者收到了却解不了、跳过的；平滑过）
     Stats {
@@ -284,7 +285,7 @@ pub enum SessionEvent {
         width: u16,
         height: u16,
         frames: u64,
-        /// 画面是从直连来的（不经过中转，见 [`crate::direct`]）
+        /// 被控端当前选用直连传输画面、声音（不表示控制消息、文件也只走这条路）
         direct: bool,
     },
     /// 被控端发来的提示，由控制台按自己的界面语言显示
@@ -308,6 +309,13 @@ pub enum SessionEvent {
     Privacy {
         state: PrivacyState,
         detail: Option<String>,
+    },
+    /// 被控端是否支持无线扩展屏、本会话是否正在使用它
+    Extension { state: ExtensionState },
+    Applications {
+        state: ApplicationState,
+        windows: Vec<AppWindow>,
+        first_seq: u32,
     },
     /// 被控端能不能接手柄（见 `airhand_proto::session` 的"手柄"）：会话开始时一次，之后有变化再来。
     /// 被控端不能接（手机）时不会有，界面也就不发手柄的输入。`detail`：出错时给排查问题用的技术信息（英文）
@@ -394,6 +402,9 @@ impl From<Notice> for NoticeView {
 }
 
 struct Stats {
+    /// 上一个完整统计周期的速率。换路时只刷新界面，不提前结算这一秒。
+    fps: f32,
+    kbps: f32,
     /// 这一秒每一路收到的帧
     frames: [u32; MAX_STREAMS as usize],
     bytes: usize,
@@ -414,13 +425,13 @@ struct Stats {
     /// 受丢包影响的帧占百分之几（[`stall_share`]）
     stall_pct: f32,
     last_msg: Instant,
-    /// 最近一帧画面是从直连来的
-    direct: bool,
 }
 
 impl Default for Stats {
     fn default() -> Self {
         Self {
+            fps: 0.0,
+            kbps: 0.0,
             frames: [0; MAX_STREAMS as usize],
             bytes: 0,
             total: 0,
@@ -434,7 +445,34 @@ impl Default for Stats {
             skipped: 0,
             stall_pct: 0.0,
             last_msg: Instant::now(),
-            direct: false,
+        }
+    }
+}
+
+impl Stats {
+    fn finish_interval(&mut self, dt: Duration) {
+        let seconds = dt.as_secs_f32().max(0.001);
+        self.fps = self.frames.iter().copied().max().unwrap_or(0) as f32 / seconds;
+        self.kbps = self.bytes as f32 * 8.0 / 1000.0 / seconds;
+        self.stall_pct = stall_share(self.stall_pct, self.reported, self.stalled + self.skipped);
+        self.frames.fill(0);
+        self.bytes = 0;
+        self.reported = 0;
+        self.stalled = 0;
+        self.skipped = 0;
+    }
+
+    fn event(&self, direct: bool) -> SessionEvent {
+        SessionEvent::Stats {
+            fps: self.fps,
+            kbps: self.kbps,
+            rtt_ms: self.rtt,
+            jitter_ms: self.jitter,
+            stall_pct: self.stall_pct,
+            width: self.w,
+            height: self.h,
+            frames: self.total,
+            direct,
         }
     }
 }
@@ -578,8 +616,8 @@ pub(super) async fn run(
     let files_in = files.clone();
     let files_out = files.clone();
     let mic_paths = paths.clone();
-    // 画面最近是从直连来的：麦克风的声音也走直连（被控端按两条路的时延选的，见 crate::direct）
-    let video_direct = Arc::new(AtomicBool::new(false));
+    let media_paths = paths.clone();
+    let mut media = paths.media_changes();
     info!(sid, "session started");
     let local_clip = match mode {
         Mode::Desktop { clip, enabled } => Some((clip, enabled)),
@@ -661,11 +699,12 @@ pub(super) async fn run(
         std::future::pending::<Result<()>>().await
     };
     let acker = feedback.clone();
-    let on_direct = video_direct.clone();
     let video_stats = recv.video_stats();
     let reporter_feedback = feedback.clone();
     let reader = async move {
         let mut cursor = super::cursor::CursorReceiver::default();
+        // 没有选路通知的被控端只能按帧推断。收到首次通知后，旧路的在途帧（包括其他屏）不能再改选路。
+        let mut path_announced = false;
         // 每个终端被拆开的半个 UTF-8 字符（见 utf8_chunk）
         let mut partial: std::collections::HashMap<u32, Vec<u8>> = Default::default();
         loop {
@@ -697,9 +736,10 @@ pub(super) async fn run(
                             s.w = h.width;
                             s.h = h.height;
                         }
-                        s.direct = direct;
                     }
-                    on_direct.store(direct, Ordering::Relaxed);
+                    if !path_announced {
+                        media_paths.set_media(if direct { Via::Direct } else { Via::Relay });
+                    }
                     arrivals.lock().unwrap()[stream as usize].record(h.seq, arrived);
                     out.packet(p).map_err(|_| ui_closed())?;
                     continue;
@@ -777,6 +817,21 @@ pub(super) async fn run(
                         platform: h.platform.or_linux(),
                         touch: h.touch,
                         actions: h.actions.into_iter().filter(|a| a.is_known()).collect(),
+                    });
+                }
+                HostMsg::Applications {
+                    state,
+                    windows,
+                    first_seq,
+                } => {
+                    let _ = out.event(SessionEvent::Applications {
+                        state: if state.is_known() {
+                            state
+                        } else {
+                            ApplicationState::Failed
+                        },
+                        windows,
+                        first_seq,
                     });
                 }
                 HostMsg::Displays {
@@ -881,6 +936,11 @@ pub(super) async fn run(
                 HostMsg::Direct(offer) => {
                     let _ = offers.try_send(offer);
                 }
+                HostMsg::MediaPath { direct } => {
+                    debug!(sid, direct, "host selected the media path");
+                    path_announced = true;
+                    media_paths.set_media(if direct { Via::Direct } else { Via::Relay });
+                }
                 HostMsg::Mic { state, detail } => {
                     // 对方版本新增的状态：不知道能不能接，当作不支持（界面不显示麦克风）
                     let state = if state.is_known() {
@@ -898,6 +958,14 @@ pub(super) async fn run(
                         PrivacyState::Unavailable
                     };
                     let _ = out.event(SessionEvent::Privacy { state, detail });
+                }
+                HostMsg::Extension { state } => {
+                    let state = if state.is_known() {
+                        state
+                    } else {
+                        ExtensionState::Unavailable
+                    };
+                    let _ = out.event(SessionEvent::Extension { state });
                 }
                 HostMsg::Gamepad { state, detail } => {
                     // 对方版本新增的状态：不知道能不能接，当作不支持（界面不发手柄的输入）
@@ -978,38 +1046,30 @@ pub(super) async fn run(
     let ticker = async move {
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut last = Instant::now();
+        let mut last = None;
         loop {
-            tick.tick().await;
-            let dt = last.elapsed().as_secs_f32().max(0.001);
-            last = Instant::now();
+            let periodic = tokio::select! {
+                _ = tick.tick() => true,
+                Ok(()) = media.changed() => false,
+            };
             let event = {
                 let mut s = stats.lock().unwrap();
                 if s.last_msg.elapsed() > HOST_TIMEOUT {
                     return Err(Problem::HostUnresponsive.into());
                 }
-                s.stall_pct = stall_share(s.stall_pct, s.reported, s.stalled + s.skipped);
-                let e = SessionEvent::Stats {
-                    fps: s.frames.iter().copied().max().unwrap_or(0) as f32 / dt,
-                    kbps: s.bytes as f32 * 8.0 / 1000.0 / dt,
-                    rtt_ms: s.rtt,
-                    jitter_ms: s.jitter,
-                    stall_pct: s.stall_pct,
-                    width: s.w,
-                    height: s.h,
-                    frames: s.total,
-                    direct: s.direct,
-                };
-                s.frames = [0; MAX_STREAMS as usize];
-                s.bytes = 0;
-                s.reported = 0;
-                s.stalled = 0;
-                s.skipped = 0;
-                e
+                if periodic {
+                    let now = Instant::now();
+                    if let Some(prev) = last.replace(now) {
+                        s.finish_interval(now.duration_since(prev));
+                    }
+                }
+                s.event(media.borrow_and_update().is_some())
             };
             out.event(event).map_err(|_| ui_closed())?;
-            // 也是保活：被控端很久收不到控制端的消息就会结束会话
-            pinger.ping();
+            if periodic {
+                // 也是保活：被控端很久收不到控制端的消息就会结束会话
+                pinger.ping();
+            }
         }
         #[allow(unreachable_code)]
         anyhow::Ok(())
@@ -1093,10 +1153,7 @@ pub(super) async fn run(
                     continue;
                 }
             };
-            let direct = video_direct
-                .load(Ordering::Relaxed)
-                .then(|| mic_paths.direct())
-                .flatten();
+            let direct = mic_paths.media();
             let conn = direct.as_ref().unwrap_or(mic_paths.relay());
             if let Err(e) = conn.send_datagram(d) {
                 debug!(sid, "dropped a microphone packet: {e}");
@@ -1186,6 +1243,30 @@ fn shown_or_current(shown: Vec<u8>, current: u8) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn path_updates_do_not_consume_the_rate_interval() {
+        let mut stats = Stats::default();
+        stats.frames[0] = 30;
+        stats.bytes = 1000;
+        stats.finish_interval(Duration::from_secs(1));
+        stats.frames[1] = 60;
+        stats.bytes = 2000;
+        for direct in [true, false] {
+            let SessionEvent::Stats {
+                fps,
+                kbps,
+                direct: path,
+                ..
+            } = stats.event(direct)
+            else {
+                unreachable!()
+            };
+            assert_eq!((fps, kbps, path), (30.0, 8.0, direct));
+        }
+        stats.finish_interval(Duration::from_secs(1));
+        assert_eq!((stats.fps, stats.kbps), (60.0, 16.0));
+    }
 
     /// 终端的输出被拆在哪里都解得对：拆开的字符留到下一段，坏字节换成 U+FFFD，用掉的字节数加起来就是收到的
     #[test]
@@ -1387,6 +1468,13 @@ mod tests {
             })
             .unwrap(),
             json!({ "type": "terminalFailed", "term": 2, "error": "noUser", "detail": null })
+        );
+        assert_eq!(
+            serde_json::to_value(SessionEvent::Extension {
+                state: ExtensionState::Starting
+            })
+            .unwrap(),
+            json!({"type": "extension", "state": "starting"})
         );
         let c = SessionEvent::Clipboard { text: "hi".into() };
         assert_eq!(

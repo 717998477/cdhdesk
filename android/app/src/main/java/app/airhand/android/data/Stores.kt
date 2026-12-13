@@ -6,6 +6,9 @@ import android.provider.Settings as SystemSettings
 import android.util.AtomicFile
 import android.util.Log
 import app.airhand.android.BuildConfig
+import app.airhand.android.core.Codec
+import app.airhand.android.core.Preset
+import app.airhand.android.core.Quality
 import app.airhand.android.core.UpdateChannel
 import app.airhand.android.core.optStringOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -77,8 +80,10 @@ data class Settings(
     val trustedFp: String = "",
     /** 告诉对方的本机名称，空字符串表示用系统里的设备名称 */
     val deviceName: String = "",
-    /** 默认画质预设 */
-    val preset: String = "balanced",
+    val fps: Int = Preset.DEFAULT.fps,
+    val kbps: Int = Preset.DEFAULT.kbps,
+    val maxShort: Int = Preset.DEFAULT.maxShort,
+    val adaptive: Boolean = true,
     val touchMode: TouchMode = TouchMode.AUTO,
     /** 连接后播放对方的声音 */
     val audio: Boolean = true,
@@ -129,12 +134,22 @@ data class Settings(
     val checkUpdates: Boolean = true,
     /** 远程终端的字号（终端页面的 CSS 像素，[TERMINAL_FONT_MIN]..[TERMINAL_FONT_MAX]）：双指缩放、菜单里改，所有终端共用 */
     val terminalFont: Int = TERMINAL_FONT_DEFAULT,
+    val terminalAutoKeyboard: Boolean = false,
+    val terminalHaptics: Boolean = true,
     /**
      * 首页输满控制码（、粘贴控制码）时开终端而不是远程画面：跟着最近一次点的是"终端"还是"连接"
      * （和桌面控制台按回车接着最近一次的连法一样）
      */
     val preferTerminal: Boolean = false,
+    /** 首页选择了仅观看，输入控制码和点设备都按这个方式连接。 */
+    val preferViewOnly: Boolean = false,
 ) {
+    fun quality(effective: Codec = Codec.fromWire(codec) ?: Codec.H264) =
+        Quality(fps, kbps, maxShort, adaptive, effective)
+
+    /** 只存用户设置，不把协商结果、自动回退或屏幕缩放写成偏好。 */
+    fun withQuality(q: Quality) = copy(fps = q.fps, kbps = q.kbps, maxShort = q.maxShort, adaptive = q.adaptive)
+
     /** 为现在的服务器记下的指纹（换了服务器就不算） */
     val learnedFp: String? get() = trustedFp.takeIf { it.isNotBlank() && trustedServer.trim() == server.trim() }
 
@@ -148,7 +163,11 @@ data class Settings(
         .put("trustedServer", trustedServer)
         .put("trustedFp", trustedFp)
         .put("deviceName", deviceName)
-        .put("preset", preset)
+        .put("preset", (Preset.match(quality()) ?: Preset.DEFAULT).id)
+        .put("fps", fps)
+        .put("bitrateKbps", kbps)
+        .put("maxShort", maxShort)
+        .put("adaptive", adaptive)
         .put("touchMode", touchMode.id)
         .put("audio", audio)
         .put("avSync", avSync)
@@ -170,7 +189,10 @@ data class Settings(
         .put("updateChannel", updateChannel.id)
         .put("checkUpdates", checkUpdates)
         .put("terminalFont", terminalFont)
+        .put("terminalAutoKeyboard", terminalAutoKeyboard)
+        .put("terminalHaptics", terminalHaptics)
         .put("preferTerminal", preferTerminal)
+        .put("preferViewOnly", preferViewOnly)
 
     companion object {
         const val WHEEL_SPEED_MIN = 5
@@ -189,6 +211,7 @@ data class Settings(
 
         fun parse(o: JSONObject): Settings {
             val d = Settings()
+            val preset = Preset.of(o.optString("preset"))
             val tips = o.optJSONArray("tipsSeen")
             return Settings(
                 server = o.optString("server", d.server).ifBlank { d.server },
@@ -196,7 +219,10 @@ data class Settings(
                 trustedServer = o.optString("trustedServer", ""),
                 trustedFp = o.optString("trustedFp", ""),
                 deviceName = o.optString("deviceName", ""),
-                preset = o.optString("preset", d.preset),
+                fps = o.optInt("fps", preset.fps).takeIf { it in Quality.FPS } ?: preset.fps,
+                kbps = o.optInt("bitrateKbps", preset.kbps).takeIf { it in Quality.KBPS } ?: preset.kbps,
+                maxShort = o.optInt("maxShort", preset.maxShort).takeIf(Quality::validShort) ?: preset.maxShort,
+                adaptive = o.optBoolean("adaptive", d.adaptive),
                 touchMode = TouchMode.of(o.optStringOrNull("touchMode")),
                 audio = o.optBoolean("audio", d.audio),
                 avSync = o.optBoolean("avSync", d.avSync),
@@ -219,7 +245,10 @@ data class Settings(
                 checkUpdates = o.optBoolean("checkUpdates", d.checkUpdates),
                 terminalFont = o.optInt("terminalFont", d.terminalFont)
                     .takeIf { it in TERMINAL_FONT_MIN..TERMINAL_FONT_MAX } ?: d.terminalFont,
+                terminalAutoKeyboard = o.optBoolean("terminalAutoKeyboard", d.terminalAutoKeyboard),
+                terminalHaptics = o.optBoolean("terminalHaptics", d.terminalHaptics),
                 preferTerminal = o.optBoolean("preferTerminal", d.preferTerminal),
+                preferViewOnly = o.optBoolean("preferViewOnly", d.preferViewOnly),
             )
         }
     }

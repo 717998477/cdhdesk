@@ -5,7 +5,7 @@
 // * 音频线程定期报告"正在播放的是被控端哪一刻的声音"，这里换算成本地时间后交给音画同步（在 Worker 里）。
 import type { ControlMessage, WorkletMessage } from "./audio-worklet";
 import workletUrl from "./audio-worklet?worker&url";
-import { CHANNELS, OPUS, SAMPLE_RATE } from "./audio-decoder";
+import { AUDIO_CHANNELS, AUDIO_RATE } from "./media";
 import type { JitterStats } from "./jitter";
 
 let shared: { ctx: AudioContext; ready: Promise<void> } | null = null;
@@ -14,7 +14,7 @@ function audioContext() {
   if (shared) return shared;
   let ctx: AudioContext;
   try {
-    ctx = new AudioContext({ latencyHint: "interactive", sampleRate: SAMPLE_RATE });
+    ctx = new AudioContext({ latencyHint: "interactive", sampleRate: AUDIO_RATE });
   } catch {
     ctx = new AudioContext({ latencyHint: "interactive" });
   }
@@ -28,21 +28,6 @@ function audioContext() {
   resume();
   shared = { ctx, ready };
   return shared;
-}
-
-let support: Promise<boolean> | null = null;
-
-/** 本机能否解码 Opus（WebView2 自带软件解码器，正常都支持） */
-export function opusSupported(): Promise<boolean> {
-  support ??= (async () => {
-    if (typeof AudioDecoder === "undefined") return false;
-    try {
-      return (await AudioDecoder.isConfigSupported(OPUS)).supported === true;
-    } catch {
-      return false;
-    }
-  })();
-  return support;
 }
 
 export class AudioOutput {
@@ -67,33 +52,33 @@ export class AudioOutput {
     if (this.enabled) return;
     this.enabled = true;
     const gen = ++this.gen;
-    void (async () => {
-      if (!(await opusSupported())) {
-        if (gen === this.gen) this.onUnsupported?.();
-        return;
-      }
-      const { ctx, ready } = audioContext();
-      try {
-        await ready;
-      } catch (e) {
-        console.warn("can't load the audio worklet", e);
-        return;
-      }
+    void this.start(gen).catch((e) => {
       if (gen !== this.gen) return;
-      const node = new AudioWorkletNode(ctx, "airhand-audio", {
-        numberOfInputs: 0,
-        numberOfOutputs: 1,
-        outputChannelCount: [CHANNELS],
-        processorOptions: { inputRate: SAMPLE_RATE },
-      });
-      node.port.onmessage = (e: MessageEvent<WorkletMessage>) => this.onWorklet(e.data);
-      node.connect(ctx.destination);
-      this.node = node;
-      this.ctx = ctx;
-      const pipe = new MessageChannel();
-      this.post({ type: "port", port: pipe.port2 }, [pipe.port2]);
-      this.attach(pipe.port1);
-    })();
+      console.warn("can't start audio output", e);
+      this.onUnsupported?.();
+    });
+  }
+
+  private async start(gen: number) {
+    // 主线程只负责 Web Audio，Opus 能力由实际编解码的 Worker 判断。
+    const { ctx, ready } = audioContext();
+    await ready;
+    if (gen !== this.gen) return;
+    const node = new AudioWorkletNode(ctx, "airhand-audio", {
+      numberOfInputs: 0,
+      numberOfOutputs: 1,
+      outputChannelCount: [AUDIO_CHANNELS],
+      processorOptions: { inputRate: AUDIO_RATE },
+    });
+    node.port.onmessage = (e: MessageEvent<WorkletMessage>) => {
+      if (gen === this.gen) this.onWorklet(e.data);
+    };
+    node.connect(ctx.destination);
+    this.node = node;
+    this.ctx = ctx;
+    const pipe = new MessageChannel();
+    this.post({ type: "port", port: pipe.port2 }, [pipe.port2]);
+    this.attach(pipe.port1);
   }
 
   disable() {
@@ -110,7 +95,9 @@ export class AudioOutput {
   }
 
   private onWorklet(m: WorkletMessage) {
-    if (m.type === "stats") {
+    if (m.type === "unsupported") {
+      this.onUnsupported?.();
+    } else if (m.type === "stats") {
       this.stats = m;
     } else if (m.type === "clock" && this.ctx && this.onClock) {
       // 音频上下文时间 → 本地时间：getOutputTimestamp 给出"此刻扬声器正在播放的位置"，已含输出延迟

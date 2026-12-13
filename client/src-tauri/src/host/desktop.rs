@@ -59,6 +59,25 @@ pub fn on_input_desktop() -> bool {
     }
 }
 
+/// 应用会话只在普通用户桌面工作；绝不跟随输入切到登录界面或 UAC。
+pub fn user_desktop() -> bool {
+    unsafe {
+        let Ok(input) = OpenInputDesktop(
+            DESKTOP_CONTROL_FLAGS(0),
+            false,
+            windows::Win32::System::StationsAndDesktops::DESKTOP_READOBJECTS,
+        ) else {
+            return false;
+        };
+        let target = name(input);
+        let _ = CloseDesktop(input);
+        target
+            .as_deref()
+            .is_some_and(|s| s.eq_ignore_ascii_case("Default"))
+            && GetThreadDesktop(GetCurrentThreadId()).ok().and_then(name) == target
+    }
+}
+
 /// 输入桌面是不是安全桌面 `Winlogon`（锁屏、登录界面、UAC 确认框）。打不开输入桌面时也当作是：
 /// 只有 SYSTEM 打得开安全桌面（见模块说明）
 pub fn input_is_secure() -> bool {

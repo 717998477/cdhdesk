@@ -137,7 +137,11 @@ pub enum Cmd {
     /// 每项是 `DiskEntry`（`name`/`dir`/`size`/`mtime`）
     DiskList { sid: u32, path: String },
     /// 把一个文件取到手机上的 `dest`（应用自己的目录，绝对路径）：回复 `{"ok":{"bytes":N}}`
-    DiskGet { sid: u32, path: String, dest: String },
+    DiskGet {
+        sid: u32,
+        path: String,
+        dest: String,
+    },
     /// 对会话的操作
     #[serde(untagged)]
     Session(Command),
@@ -219,9 +223,11 @@ impl Ctl {
                     self.svc.offer_files(sid, Arc::new(provider), true)
                 }
             }
-            Cmd::DiskRoots { sid } => return self.disk(sid, airhand_proto::disk::DiskMsg::Roots { req: 0 }),
+            Cmd::DiskRoots { sid } => {
+                return self.disk(sid, airhand_proto::disk::DiskMsg::Roots { req: 0 });
+            }
             Cmd::DiskList { sid, path } => {
-                return self.disk(sid, airhand_proto::disk::DiskMsg::List { req: 0, path })
+                return self.disk(sid, airhand_proto::disk::DiskMsg::List { req: 0, path });
             }
             Cmd::DiskGet { sid, path, dest } => return self.disk_get(sid, path, dest),
             Cmd::Session(c) => {
@@ -265,7 +271,9 @@ impl Ctl {
                 None => json!({ "ok": entry }).to_string(),
             },
             Some(other) => err(Problem::failed(format!("对方答的不是要的：{other:?}"))),
-            None => err(Problem::failed("对方没有回答（磁盘没共享、会话断了或者超时）")),
+            None => err(Problem::failed(
+                "对方没有回答（磁盘没共享、会话断了或者超时）",
+            )),
         }
     }
 
@@ -286,7 +294,9 @@ impl Ctl {
             truncate: false,
         }));
         let id = match opened {
-            Some(DiskMsg::OpenReply { id, entry, error, .. }) => {
+            Some(DiskMsg::OpenReply {
+                id, entry, error, ..
+            }) => {
                 if let Some(e) = error {
                     return err(Problem::failed(format!("打不开 {path}：{e:?}")));
                 }
@@ -322,7 +332,9 @@ impl Ctl {
                         offset += data.len() as u64;
                     }
                     Some(other) => {
-                        return Err(std::io::Error::other(format!("对方答的不是要的：{other:?}")))
+                        return Err(std::io::Error::other(format!(
+                            "对方答的不是要的：{other:?}"
+                        )));
                     }
                     None => return Err(std::io::Error::other("对方没有回答")),
                 }

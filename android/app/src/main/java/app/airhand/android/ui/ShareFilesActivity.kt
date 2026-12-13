@@ -22,9 +22,10 @@ class ShareFilesActivity : Activity() {
         val uris = sharedUris(intent)
         val app = application as AirhandApp
         // 先定下交给谁：文件描述符交出去一次就不归这里了（见 ClipFiles.offer），不能失败了再换一个
-        val session = app.session.value?.takeIf { it.canOfferFiles() }
+        val session = app.session.value
         val send: ((JSONArray) -> Boolean)? = when {
-            session != null -> { files -> session.offerFiles(files) }
+            session?.viewOnly == true -> null // 不能把准备发给观看对象的文件转发给其他连接。
+            session?.canOfferFiles() == true -> { files -> session.offerFiles(files) }
             HostService.canOfferFiles() -> { files -> HostService.offerFiles(files) }
             else -> null
         }

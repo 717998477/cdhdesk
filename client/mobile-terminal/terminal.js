@@ -8,7 +8,8 @@
 // * 页面 → 原生：JSON 字符串，Android 是 AirhandAndroid.post(json)，iOS 是 webkit.messageHandlers.airhand.postMessage(json)：
 //   - {t:"ready", cols, rows, measured}：页面好了（在这之前原生调的方法不算数，原生要等它）。measured：已经按页面的大小
 //     算过几列几行了（页面还没显示出来时是 false，cols、rows 是默认的 80×24）
-//   - {t:"data", d}：要发给终端的输入（按键、粘贴、终端回答程序的查询）
+//   - {t:"data", d, term}：要发给终端的输入（按键、粘贴、终端回答程序的查询）
+//   - {t:"scroll", scrolled}：Android 显示 / 隐藏回到底部的按钮
 //   - {t:"size", cols, rows}：终端的大小（字符数）变了
 //   - {t:"ack", term, offset}：显示了到 offset 为止的输出（流量控制：xterm 处理完才确认，见 airhand_proto::terminal）
 //   - {t:"tap"} / {t:"longPress"}：点了一下（原生弹出键盘）/ 长按（原生打开"复制文字"）
@@ -85,12 +86,13 @@
     return Math.min(FONT_MAX, Math.max(FONT_MIN, px));
   }
 
+  var android = !!window.AirhandAndroid;
   var fontSize = clampFont(new URLSearchParams(location.search).get("font") || FONT_DEFAULT);
 
   var term = new Terminal({
     allowProposedApi: true,
-    cursorBlink: false,
-    // 终端一直没有键盘焦点（键盘在原生那边）：光标照样画成实心的方块，不画成空心的
+    cursorBlink: android,
+    // 没有焦点时也画实心方块，不画成空心的
     cursorInactiveStyle: "block",
     fontFamily:
       'ui-monospace, Menlo, "SF Mono", "Roboto Mono", "Droid Sans Mono", "Noto Sans Mono", "Cascadia Mono", monospace',
@@ -109,11 +111,13 @@
     term.textarea.setAttribute("inputmode", "none");
     term.textarea.readOnly = true;
     term.textarea.tabIndex = -1;
+    // xterm.js 首次获焦才初始化光标，获焦时才闪烁。只通知 xterm，不调用 focus() 抢原生输入框的焦点。
+    if (android) term.textarea.dispatchEvent(new FocusEvent("focus"));
   }
   var screen = term.element.querySelector(".xterm-screen") || term.element;
 
   term.onData(function (d) {
-    post({ t: "data", d: d });
+    post({ t: "data", d: d, term: gen });
   });
   term.onBell(function () {
     post({ t: "bell" });
@@ -166,9 +170,7 @@
     clearTimeout(reportTimer);
     reportTimer = setTimeout(report, RESIZE_DELAY_MS);
   });
-  new ResizeObserver(function () {
-    fit();
-  }).observe(box);
+  if (window.ResizeObserver) new ResizeObserver(fit).observe(box);
   window.addEventListener("resize", fit);
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(fit);
 
@@ -207,6 +209,21 @@
   term.onCursorMove(updateShift);
   term.onScroll(updateShift);
   term.onResize(updateShift);
+
+  // 只在离开 / 回到末尾时跨一次桥。全屏程序的滚动由程序处理。
+  if (android) {
+    var scrolled = false;
+    function reportScroll() {
+      var b = term.buffer.active;
+      var next = b.type === "normal" && b.viewportY < b.baseY;
+      if (next === scrolled) return;
+      scrolled = next;
+      post({ t: "scroll", scrolled: next });
+    }
+    term.onScroll(reportScroll);
+    term.buffer.onBufferChange(reportScroll);
+    term.onResize(reportScroll);
+  }
 
   // ───────────────────────── 输出和确认 ─────────────────────────
 
@@ -439,6 +456,8 @@
     /** 清掉一切（开一个新的终端之前） */
     reset: function () {
       term.reset();
+      // xterm.reset() 会保留上个程序关闭闪烁或隐藏光标的设置。只在新开终端时恢复，不干扰断线重连。
+      if (android) term.write("\x1b[?12;25h");
     },
     /** 快捷键栏 / 外接键盘的特殊键（见 keys.js） */
     key: function (name, mods) {
@@ -451,8 +470,10 @@
       if (d) term.input(d, true);
     },
     /** 粘贴（程序打开了括号粘贴模式时 xterm 会加上标记） */
-    paste: function (s) {
+    paste: function (s, enter, id) {
+      if (id !== undefined && id !== gen) return;
       term.paste(s);
+      if (enter) term.input("\r", true);
     },
     font: setFont,
     /** 软键盘（和它上面的快捷键栏）挡住了页面底下多高（CSS 像素），0 是没挡住 */

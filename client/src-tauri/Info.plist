@@ -6,6 +6,9 @@
 	<!-- 启动时只有菜单栏图标、程序坞里没有图标（打开控制台时程序自己切换成普通程序） -->
 	<key>LSUIElement</key>
 	<true/>
+	<!-- 被控端：用 ScreenCaptureKit 共享本机画面和系统声音。 -->
+	<key>NSScreenCaptureUsageDescription</key>
+	<string>Airhand shares this Mac’s screen and system audio with the connected controller during remote control. 远程控制时，Airhand 将这台 Mac 的画面和系统声音共享给已连接的控制端。</string>
 	<!-- 被控端：把本进程自己的语音播放通过 Core Audio tap 发给录音设备。 -->
 	<key>NSAudioCaptureUsageDescription</key>
 	<string>Airhand routes the controller’s voice into Airhand Microphone when microphone forwarding is on. 打开麦克风转发时，Airhand 将控制端的语音送进 Airhand Microphone。</string>

@@ -14,6 +14,7 @@ declare class AudioWorkletProcessor {
 export type PlayerMessage =
   | { type: "pcm"; planes: Float32Array[]; start: boolean; hostUs: number }
   | { type: "extra"; ms: number }
+  | { type: "unsupported" }
   | { type: "reset" };
 
 /** 主线程 → 音频线程 */
@@ -21,6 +22,7 @@ export type ControlMessage = { type: "port"; port: MessagePort } | { type: "clos
 
 /** 音频线程 → 主线程 */
 export type WorkletMessage =
+  | { type: "unsupported" }
   | ({ type: "stats" } & JitterStats)
   /** `ctxTime` 这一刻（AudioContext 时间）开始输出的声音，是被控端 `hostUs` 时采集的 */
   | { type: "clock"; ctxTime: number; hostUs: number; appliedMs: number };
@@ -56,6 +58,7 @@ class AirhandAudio extends AudioWorkletProcessor {
         // 到达时刻用墙上时钟：AudioContext 暂停（例如还没有用户操作）时 currentTime 不走，包却照样在到
         if (m.type === "pcm") this.jb.push(m.planes, m.start, m.hostUs, Date.now());
         else if (m.type === "extra") this.jb.setExtraMs(m.ms);
+        else if (m.type === "unsupported") this.post(m);
         else this.jb.reset();
       };
     };

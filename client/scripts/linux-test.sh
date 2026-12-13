@@ -27,6 +27,7 @@ PIDS+=($!)
 export DISPLAY=:$n
 # 原生 Wayland 的 GTK 程序不会出现在 Xvfb 上
 export WAYLAND_DISPLAY=
+export XDG_SESSION_TYPE=x11
 for _ in $(seq 50); do [ -e /tmp/.X11-unix/X$n ] && break; sleep 0.1; done
 # 让屏幕上有东西在动（端到端测试要收到画面变化）
 if command -v xclock >/dev/null; then

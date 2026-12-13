@@ -101,7 +101,9 @@ impl DiskClient {
                 dir,
                 truncate,
             },
-            DiskMsg::Read { id, offset, len, .. } => DiskMsg::Read {
+            DiskMsg::Read {
+                id, offset, len, ..
+            } => DiskMsg::Read {
                 req,
                 id,
                 offset,
@@ -163,7 +165,10 @@ impl DiskClient {
     pub fn call_batch_blocking(&self, msgs: Vec<DiskMsg>) -> Vec<Result<DiskMsg, CallFail>> {
         let n = msgs.len();
         if n <= 1 {
-            return msgs.into_iter().map(|m| self.call_blocking_reason(m)).collect();
+            return msgs
+                .into_iter()
+                .map(|m| self.call_blocking_reason(m))
+                .collect();
         }
         self.rt.block_on(async move {
             let mut set = tokio::task::JoinSet::new();

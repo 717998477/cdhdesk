@@ -25,7 +25,7 @@ use std::sync::{Arc, LazyLock, OnceLock};
 use airhand_link::host::{
     Acks, Admitted, Outbox, Platform, Pty, Request, Shells, SpawnError, Start, TermHost,
 };
-use airhand_proto::session::{HostHello, HostMsg};
+use airhand_proto::session::{ByeReason, HostHello, HostMsg};
 use airhand_proto::terminal::{TermError, TermSize};
 use anyhow::{Result, bail};
 use tokio::sync::watch;
@@ -188,7 +188,7 @@ impl Platform for TerminalSession {
         }
     }
 
-    async fn event(&mut self, _event: ()) -> Result<()> {
+    async fn event(&mut self, _event: ()) -> Result<Option<ByeReason>> {
         bail!("remote terminals were turned off on this computer")
     }
 

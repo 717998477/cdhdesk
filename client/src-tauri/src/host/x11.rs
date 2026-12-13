@@ -1,11 +1,9 @@
-//! Linux 被控端的 X11 公共部分：连接、显示器枚举、Wayland 检测。
+//! Linux 被控端的 X11 公共部分：连接、显示器枚举。
 //!
 //! 用 x11rb 的纯 Rust 连接（不依赖 libX11/libxcb）。采集线程、每个会话的输入注入、
 //! 剪贴板监听各用一条独立连接，互不阻塞。
 
-use std::sync::OnceLock;
-
-use airhand_proto::session::{DisplayInfo, Notice};
+use airhand_proto::session::DisplayInfo;
 use anyhow::{Context, Result, anyhow, bail};
 use x11rb::connection::{Connection, RequestConnection};
 use x11rb::protocol::randr::{self, ConnectionExt as _};
@@ -27,12 +25,7 @@ impl X11 {
                 } else {
                     e.to_string()
                 };
-                let hint = if is_wayland_session() {
-                    "; this is a Wayland session, log in with an X11 (Xorg) session instead"
-                } else {
-                    ""
-                };
-                bail!("can't connect to the X11 display server ({why}){hint}")
+                bail!("can't connect to the X11 display server ({why})")
             }
         }
     }
@@ -54,21 +47,6 @@ impl X11 {
         self.conn.get_input_focus()?.reply()?;
         Ok(())
     }
-}
-
-fn is_wayland_session() -> bool {
-    std::env::var("XDG_SESSION_TYPE").is_ok_and(|v| v.eq_ignore_ascii_case("wayland"))
-}
-
-/// 被控端运行环境的提示（发给控制端，由控制端按自己的语言显示）：Wayland 桌面下只能看到/操作 X11 程序。
-pub fn environment_notice() -> Option<Notice> {
-    static WAYLAND: OnceLock<bool> = OnceLock::new();
-    let wayland = *WAYLAND.get_or_init(|| {
-        // XWayland 会注册 XWAYLAND 扩展：这时 X11 只能看到 X11 程序的窗口，原生 Wayland 窗口是黑的
-        let xwayland = X11::connect().is_ok_and(|x| x.has_extension("XWAYLAND"));
-        xwayland || is_wayland_session()
-    });
-    wayland.then_some(Notice::Wayland)
 }
 
 /// 一个显示器在根窗口坐标系中的位置。

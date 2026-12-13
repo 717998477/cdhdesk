@@ -34,6 +34,13 @@ use crate::host::input::INJECTED;
 /// 挡下了本机的人按键、点鼠标、滚滚轮：钩子里只记一下，消息循环里再告诉 `ending`（见模块说明）
 static PRESSED: AtomicBool = AtomicBool::new(false);
 
+// USB HID 的事件和本机硬件一样，不带 INJECTED。装钩子之前切回有记号的输入，卸完才切回来。
+static BLOCKING: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn blocking_input() -> bool {
+    BLOCKING.load(Ordering::Acquire)
+}
+
 /// 本机的输入被挡住了（[`Blocker`] 开着期间）。Drop 时放开
 pub(super) struct Blocker {
     stop: Arc<AtomicBool>,
@@ -43,6 +50,7 @@ pub(super) struct Blocker {
 
 impl Blocker {
     pub fn start() -> Self {
+        BLOCKING.store(true, Ordering::Release);
         let stop = Arc::new(AtomicBool::new(false));
         let thread_id = Arc::new(AtomicU32::new(0));
         let (s, t) = (stop.clone(), thread_id.clone());
@@ -71,6 +79,7 @@ impl Drop for Blocker {
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
+        BLOCKING.store(false, Ordering::Release);
         info!("the local keyboard and mouse work again");
     }
 }

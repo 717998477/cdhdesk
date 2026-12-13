@@ -34,6 +34,8 @@ pub(super) struct Facts {
     pub virtual_connected: bool,
     /// 虚拟显示器在桌面上
     pub virtual_active: bool,
+    /// 虚拟显示器是本机桌面上的独立副屏，不是镜像
+    pub extended: bool,
     /// 有本机的显示器在桌面上（接着的，见 `physical_stale`）
     pub physical_active: bool,
     /// 有拔掉了的本机显示器还在桌面上（见模块说明）
@@ -47,6 +49,8 @@ pub(super) struct Facts {
 pub(super) struct Wants {
     /// 防窥模式
     pub privacy: bool,
+    /// 有会话要独立的扩展屏
+    pub extend: bool,
     /// 有会话（或者最后一个会话刚结束不久）：要有显示器可看
     pub sessions: bool,
     /// 总是使用虚拟显示器：桌面上只留它，没有会话也留着（见模块说明的"总是使用"）
@@ -66,6 +70,8 @@ pub(super) enum Step {
     Disable,
     /// 只留虚拟显示器在桌面上（防窥）
     Isolate,
+    /// 保留本机的显示器，给虚拟显示器单独的桌面坐标
+    Extend,
     /// 按 Windows 记着的设置恢复本机的显示器（防窥结束）
     Restore,
     /// 补着屏：把拔掉了、还在桌面上的本机显示器撤下来，只留虚拟显示器（见模块说明）
@@ -90,6 +96,8 @@ pub(super) const RETRY: Duration = Duration::from_secs(2);
 pub(super) struct Plan {
     /// 撤下了本机的显示器（防窥），还没恢复。由执行的一方在撤下 / 恢复成功之后设置
     pub isolated: bool,
+    /// 已在有本机屏的桌面申请过扩展。Windows 若自动套用“仅虚拟显示器”，要撤回这次启用
+    extending: bool,
     /// 为了补屏启用的：那时接着哪些本机显示器
     headless: Option<Vec<Target>>,
     /// 让新接上的显示器回到桌面上：这之前不补屏
@@ -183,6 +191,7 @@ impl Plan {
             self.pruned_at = None;
         }
         if wants.privacy {
+            self.extending = false;
             self.headless = None;
             self.probing = None;
             if !f.enabled {
@@ -197,6 +206,7 @@ impl Plan {
             return Step::Idle;
         }
         if !f.enabled {
+            self.extending = false;
             self.retry_at = None;
             self.plugged_since = None;
             self.probe_seen = None;
@@ -207,6 +217,26 @@ impl Plan {
             } else {
                 Step::Restore
             };
+        }
+        // 先结束防窥并恢复本机显示器，不能把防窥用的唯一显示器当成扩展屏。
+        // 没有本机屏时照常补屏；只有补屏不算扩展成功，会话自己有超时。
+        if wants.extend && f.physical_active {
+            self.extending = true;
+            self.headless = None;
+            self.probing = None;
+            return if !f.enabled {
+                Step::Enable
+            } else if !f.virtual_connected {
+                Step::Wait
+            } else if !f.extended {
+                Step::Extend
+            } else {
+                Step::Idle
+            };
+        }
+        if self.extending && !f.physical_active && !f.physical_connected.is_empty() {
+            // 虚拟屏出来后原来的显示器都被 Windows 撤下了（并没拔线）。停用一次让它恢复。
+            return self.disable(now);
         }
         if !f.enabled {
             if let Some(until) = self.probing {
@@ -281,6 +311,7 @@ mod tests {
             enabled,
             virtual_connected: enabled,
             virtual_active,
+            extended: virtual_active && physical_active,
             physical_active,
             physical_stale: false,
             physical_connected: if physical_active {
@@ -293,22 +324,26 @@ mod tests {
 
     const ALWAYS: Wants = Wants {
         privacy: false,
+        extend: false,
         sessions: false,
         always: true,
     };
 
     const SESSION: Wants = Wants {
         privacy: false,
+        extend: false,
         sessions: true,
         always: false,
     };
     const PRIVACY: Wants = Wants {
         privacy: true,
+        extend: false,
         sessions: true,
         always: false,
     };
     const NOBODY: Wants = Wants {
         privacy: false,
+        extend: false,
         sessions: false,
         always: false,
     };
@@ -322,6 +357,70 @@ mod tests {
         assert_eq!(p.step(ALWAYS, &facts(true, false, true), t0), Step::Wait);
         assert_eq!(p.step(ALWAYS, &facts(true, true, true), t0), Step::Isolate);
         assert_eq!(p.step(ALWAYS, &facts(true, true, false), t0), Step::Idle);
+    }
+
+    #[test]
+    fn extension_keeps_local_displays_and_yields_to_privacy() {
+        let mut p = Plan::default();
+        let now = Instant::now();
+        let extend = Wants {
+            extend: true,
+            ..SESSION
+        };
+        assert_eq!(
+            p.step(extend, &facts(false, false, true), now),
+            Step::Enable
+        );
+        let mut f = facts(true, false, true);
+        f.virtual_connected = false;
+        assert_eq!(p.step(extend, &f, now), Step::Wait);
+        f.virtual_connected = true;
+        assert_eq!(p.step(extend, &f, now), Step::Extend);
+        f.virtual_active = true; // 还在镜像
+        assert_eq!(p.step(extend, &f, now), Step::Extend);
+        f.extended = true;
+        assert_eq!(p.step(extend, &f, now + SETTLE), Step::Idle);
+        assert_eq!(p.step(SESSION, &f, now + SETTLE), Step::Disable);
+        assert_eq!(
+            p.step(
+                Wants {
+                    privacy: true,
+                    ..extend
+                },
+                &f,
+                now
+            ),
+            Step::Isolate
+        );
+        p.isolated = true;
+        assert_eq!(
+            p.step(extend, &facts(true, true, false), now),
+            Step::Disable
+        );
+        assert_eq!(
+            p.step(extend, &facts(false, false, true), now),
+            Step::Restore
+        );
+    }
+
+    #[test]
+    fn extension_rolls_back_if_windows_disconnects_the_primary() {
+        let now = Instant::now();
+        let mut p = Plan::default();
+        let extend = Wants {
+            extend: true,
+            ..SESSION
+        };
+        assert_eq!(
+            p.step(extend, &facts(false, false, true), now),
+            Step::Enable
+        );
+        let only_virtual = Facts {
+            physical_connected: vec![MONITOR],
+            ..facts(true, true, false)
+        };
+        assert_eq!(p.step(extend, &only_virtual, now), Step::Disable);
+        assert_eq!(p.step(SESSION, &facts(false, false, true), now), Step::Idle);
     }
 
     /// 显示器开着：什么也不做；关了电源（从桌面上没了）：补一个，开回来一会儿之后停用

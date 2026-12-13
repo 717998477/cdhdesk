@@ -2,14 +2,15 @@
 import { api, toProblem, type HostAction, type QualitySettings, type SavedDevice } from "./api";
 import * as devices from "./devices";
 import { OS } from "./platform";
-import { RemoteSession } from "./session";
+import { RemoteSession, type DesktopMode } from "./session";
 import { emptyDraft, isDesktop, store, type Session } from "./store";
 import type { TerminalSession } from "./terminal";
 
 export { fmtCode } from "./devices";
 
-/** 主页上正在连的会话（点"取消"就放弃） */
-let pending: Session | null = null;
+/** 终端模块还在加载时也允许取消。每次尝试有独立标识，旧结果不能覆盖新草稿。 */
+type Pending = { session?: Session };
+let pending: Pending | null = null;
 
 /**
  * 怎么连：配对码（对方要求配对时；对方的身份变了、用户确认是重装之后也是重新配对，
@@ -23,9 +24,11 @@ export interface OpenOptions {
  * 连接控制码为 `code` 的电脑，在主页上显示进度和错误，连上后打开一个会话标签。
  * 已经有这台电脑的标签：切过去（断开了就重新连接）。
  */
-export async function openSession(code: string, settings: QualitySettings, opts: OpenOptions = {}): Promise<void> {
+export async function openSession(code: string, settings: QualitySettings, opts: OpenOptions & { mode?: DesktopMode } = {}): Promise<void> {
   const st = store.get();
-  const dup = st.sessions.filter(isDesktop).find((s) => s.code === code);
+  const mode = opts.mode ?? "desktop";
+  // 仅观看绝不能复用能操作的标签。同一台电脑的不同应用仍可同时打开。
+  const dup = mode !== "application" && st.sessions.filter(isDesktop).find((s) => s.mode === mode && s.code === code);
   if (dup) {
     store.setView(dup.id);
     if (dup.state === "closed") {
@@ -36,31 +39,29 @@ export async function openSession(code: string, settings: QualitySettings, opts:
   }
   if (st.draft.busy) return;
   if (st.view !== "home") store.setView("home");
-  store.patchDraft({ digits: code.split(""), busy: true, error: null, terminal: false });
+  store.patchDraft({ code, pairing: opts.pairing ?? "", busy: true, error: null, mode });
   // 我的设备里有：带着上次的重连凭证连（对方不在线时等它上线，而不是报错），连上之前就显示它的名字；
   // 只认记着的对方公钥（带着配对码时认配对码，连上之后记下对方现在的公钥）
   const saved = st.devices.find((d) => d.code === code);
-  const s = new RemoteSession(code, settings, saved, opts.pairing);
-  pending = s;
+  const attempt: Pending = {};
+  pending = attempt;
+  let s: RemoteSession;
   try {
+    s = new RemoteSession(code, settings, saved, opts.pairing, mode);
+    attempt.session = s;
     await s.open();
-    if (pending !== s) {
-      // 等待期间取消了
-      s.dispose();
-      return;
-    }
-    store.add(s);
-    // 连上了就记进我的设备（在等对方上线的，等连上时再记）；之后每次重连、改画质也更新
-    if (s.sid !== null) rememberSession(s);
-    s.onConnected = rememberSession;
-    s.onSettingsChange = rememberQuality;
-    s.onInputSettingsChange = rememberInputSettings;
   } catch (e) {
-    s.dispose();
-    if (pending === s) store.patchDraft({ busy: false, error: toProblem(e) });
-  } finally {
-    if (pending === s) pending = null;
+    if (pending === attempt) failConnect(e);
+    return;
   }
+  if (pending !== attempt) return;
+  pending = null;
+  store.add(s);
+  // 等对方上线的会话在连上时再记。
+  if (s.sid !== null) rememberSession(s);
+  s.onConnected = rememberSession;
+  s.onSettingsChange = rememberQuality;
+  s.onInputSettingsChange = rememberInputSettings;
 }
 
 /**
@@ -71,41 +72,44 @@ export async function openTerminal(code: string, opts: OpenOptions = {}): Promis
   const st = store.get();
   if (st.draft.busy) return;
   if (st.view !== "home") store.setView("home");
-  store.patchDraft({ digits: code.split(""), busy: true, error: null, terminal: true });
+  store.patchDraft({ code, pairing: opts.pairing ?? "", busy: true, error: null, mode: "terminal" });
   // 和桌面会话一样：我的设备里有的带着上次的重连凭证、只认记着的对方公钥
   const saved = st.devices.find((d) => d.code === code);
   // 终端（xterm.js）用到时才加载：不开终端的不用多下载它
+  const attempt: Pending = {};
+  pending = attempt;
   let s: TerminalSession;
   try {
     const { TerminalSession } = await import("./terminal");
+    if (pending !== attempt) return;
     s = new TerminalSession(code, saved, opts.pairing);
+    attempt.session = s;
+    await s.open();
   } catch (e) {
-    store.patchDraft({ busy: false, error: toProblem(e) });
+    if (pending === attempt) failConnect(e);
     return;
   }
-  pending = s;
-  try {
-    await s.open();
-    if (pending !== s) {
-      s.dispose();
-      return;
-    }
-    store.add(s);
-    if (s.sid !== null) rememberTerminal(s);
-    s.onConnected = rememberTerminal;
-  } catch (e) {
-    s.dispose();
-    if (pending === s) store.patchDraft({ busy: false, error: toProblem(e) });
-  } finally {
-    if (pending === s) pending = null;
-  }
+  if (pending !== attempt) return;
+  pending = null;
+  store.add(s);
+  if (s.sid !== null) rememberTerminal(s);
+  s.onConnected = rememberTerminal;
+}
+
+function failConnect(e: unknown) {
+  const error = toProblem(e);
+  pending?.session?.dispose();
+  pending = null;
+  store.patchDraft({ busy: false, error, pairing: "" });
 }
 
 /** 放弃主页上正在进行的连接 */
 export function cancelConnect() {
   if (!pending) return;
+  const { session } = pending;
   pending = null;
-  store.patchDraft({ busy: false, error: null });
+  session?.dispose();
+  store.patchDraft({ busy: false, error: null, pairing: "" });
 }
 
 /** 关闭标签：会话标签 = 断开连接（主页、多屏总览不能关） */
@@ -118,7 +122,7 @@ export function closeTab(view: string) {
 export function reopenLast() {
   const r = store.get().recent[0];
   if (!r) return;
-  if (r.settings) void openSession(r.code, r.settings);
+  if (r.settings && r.mode !== "terminal") void openSession(r.code, r.settings, { mode: r.mode });
   else void openTerminal(r.code);
 }
 
@@ -180,7 +184,7 @@ export function rememberSession(s: RemoteSession) {
     resume: s.resumeToken,
     quality: s.settings,
     hostKey: s.hostKey,
-    mouse: s.mouseMode,
+    mouse: s.mode === "desktop" ? s.mouseMode : undefined,
     swapCtrlCommand: s.swapCtrlCommand,
   };
   setDevices(devices.remember(store.get().devices, seen, Date.now()));
@@ -223,9 +227,10 @@ export function focusActive() {
   st.sessions.find((s) => s.id === st.view)?.focus();
 }
 
-/** 主页上的连接：清空输入（画质的选择留着） */
+/** 清空输入，保留连接方式和画质。 */
 export function resetDraft() {
-  store.patchDraft({ ...emptyDraft(), preset: store.get().draft.preset });
+  const { preset, mode } = store.get().draft;
+  store.patchDraft({ ...emptyDraft(), preset, mode });
 }
 
 // ── 关闭窗口 ──
@@ -302,12 +307,21 @@ const keyboardApi = () => (navigator as Navigator & { keyboard?: KeyboardLock })
 // 而且 WebKit 会把网页挪进它自己的全屏窗口，再加上窗口全屏就成了两个全屏空间
 const WEB_FULLSCREEN = !(api.frame && OS === "mac");
 
+/** 仅观看不占用系统快捷键；保持全屏切换会话时也要重新判断。 */
+export function syncKeyboardLock() {
+  if (!WEB_FULLSCREEN || !document.fullscreenElement) return;
+  const { sessions, view } = store.get();
+  const active = sessions.find((s) => s.id === view);
+  if (active?.kind === "desktop" && active.viewOnly) keyboardApi()?.unlock?.();
+  else void keyboardApi()?.lock?.().catch(() => {});
+}
+
 /** 进入 / 退出全屏（网页全屏 + 键盘锁定 + 窗口全屏）。可以重复调用 */
 export async function applyFullscreen(on: boolean) {
   if (WEB_FULLSCREEN && on) {
     // 先进入网页全屏（Keyboard Lock 的前提），再让窗口全屏
     if (!document.fullscreenElement) await document.documentElement.requestFullscreen?.().catch(() => {});
-    await keyboardApi()?.lock?.().catch(() => {});
+    syncKeyboardLock();
   } else if (WEB_FULLSCREEN) {
     keyboardApi()?.unlock?.();
     if (document.fullscreenElement) await document.exitFullscreen().catch(() => {});

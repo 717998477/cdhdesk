@@ -20,6 +20,84 @@ function load(): Keys {
 
 const keys = load();
 
+function loadTerminal(android = true) {
+  const active = { type: "normal", baseY: 4, viewportY: 4 };
+  const messages: unknown[] = [];
+  const scroll: Array<() => void> = [];
+  const events: string[] = [];
+  const writes: string[] = [];
+  let cursorBlink = false;
+  const noop = () => {};
+  class Terminal {
+    constructor(options: { cursorBlink: boolean }) { cursorBlink = options.cursorBlink; }
+    textarea = { setAttribute: noop, dispatchEvent: (e: Event) => events.push(e.type) };
+    unicode = {};
+    element = { querySelector: noop };
+    buffer = { active, onBufferChange: noop };
+    loadAddon = noop;
+    open = noop;
+    reset = noop;
+    write = (s: string) => writes.push(s);
+    onBell = noop;
+    onCursorMove = noop;
+    onResize = noop;
+    onScroll = (fn: () => void) => scroll.push(fn);
+    input: (s: string) => void = noop;
+    onData = (fn: (s: string) => void) => { this.input = fn; };
+    paste = (s: string) => this.input(`paste:${s}`);
+  }
+  type Bridge = { begin(id: number, offset: number): void; reset(): void; paste(s: string, enter?: boolean, id?: number): void };
+  const window = {
+    addEventListener: noop,
+    AirhandAndroid: android ? { post: (s: string) => messages.push(JSON.parse(s)) } : undefined,
+    airhand: undefined as Bridge | undefined,
+  };
+  runInNewContext(readFileSync(new URL("../mobile-terminal/terminal.js", import.meta.url), "utf8"), {
+    Terminal, Unicode11Addon: { Unicode11Addon: class {} }, window, URLSearchParams, FocusEvent: Event,
+    location: { search: "" }, document: { getElementById: () => ({ addEventListener: noop }) },
+    setTimeout: noop, clearTimeout: noop,
+  });
+  return { active, messages, scroll, bridge: window.airhand!, cursorBlink, events, writes };
+}
+
+test("Android：不抢键盘焦点也启动闪烁光标，接回会话时保留远端的光标模式", () => {
+  const { bridge, cursorBlink, events, writes } = loadTerminal();
+  assert.equal(cursorBlink, true);
+  assert.deepEqual(events, ["focus"]);
+  bridge.begin(1, 0);
+  bridge.begin(2, 42);
+  assert.deepEqual(writes, []);
+  bridge.reset();
+  assert.deepEqual(writes, ["\x1b[?12;25h"]);
+
+  const ios = loadTerminal(false);
+  ios.bridge.reset();
+  assert.equal(ios.cursorBlink, false);
+  assert.deepEqual(ios.events, []);
+  assert.deepEqual(ios.writes, []);
+});
+
+test("终端桥：滚动只报告边界；粘贴和执行区分，重连后丢弃过期输入", () => {
+  const { active, scroll, messages, bridge } = loadTerminal();
+  active.viewportY = 3;
+  scroll.forEach((fn) => fn());
+  active.viewportY = 2;
+  scroll.forEach((fn) => fn());
+  active.viewportY = 4;
+  scroll.forEach((fn) => fn());
+  bridge.begin(2, 0);
+  bridge.paste("old", true, 1);
+  bridge.paste("draft", false, 2);
+  bridge.paste("run", true, 2);
+  bridge.paste("legacy");
+  assert.deepEqual(messages, [
+    { t: "scroll", scrolled: true }, { t: "scroll", scrolled: false },
+    { t: "data", d: "paste:draft", term: 2 },
+    { t: "data", d: "paste:run", term: 2 }, { t: "data", d: "\r", term: 2 },
+    { t: "data", d: "paste:legacy", term: 2 },
+  ]);
+});
+
 test("方向键跟着应用光标键模式，带修饰键时是 CSI 1;m", () => {
   assert.equal(keys.key("ArrowUp"), "\x1b[A");
   assert.equal(keys.key("ArrowUp", {}, true), "\x1bOA");

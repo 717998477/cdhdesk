@@ -16,12 +16,12 @@ export function GridView() {
   const cols = total <= 1 ? 1 : total <= 4 ? 2 : total <= 9 ? 3 : 4;
   return (
     <div className="grid-view">
-      <div className="grid-head muted small">{t("grid.summary", { n })}</div>
-      <div className="grid" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}>
+      <h1 className="grid-head muted small">{t("grid.summary", { n })}</h1>
+      <div className="grid" style={{ "--cols": cols } as React.CSSProperties}>
         {sessions.map((s) => (
           <Tile key={s.id} s={s} />
         ))}
-        <button className="tile add" onClick={store.goHome}>
+        <button type="button" className="tile add" onClick={store.goHome}>
           <IconPlus size={26} />
           <span>{t("grid.add")}</span>
         </button>
@@ -35,9 +35,11 @@ function Tile({ s }: { s: RemoteSession }) {
   useSession(s);
   const name = useSessionTitle(s);
   return (
-    <div className={`tile ${s.state}`} onClick={() => store.setView(s.id)} title={t("grid.open")}>
+    <article className={`tile ${s.state}`}>
       <div className="tile-screen">
-        <CanvasHost s={s} interactive={false} />
+        {s.application && (!s.appWindow || s.isPopped(0)) ? (
+          <div className="tile-overlay">{t(s.appWindow ? "session.inWindow" : "apps.choose")}</div>
+        ) : <CanvasHost s={s} interactive={false} />}
         {s.state !== "live" && (
           <div className="tile-overlay">
             {s.state === "closed" || s.state === "waiting" ? (
@@ -49,20 +51,27 @@ function Tile({ s }: { s: RemoteSession }) {
         )}
       </div>
       <div className="tile-bar">
-        <span className={`dot ${s.state}`} />
-        <span className="tile-name">{name}</span>
+        <span className={`dot ${s.state}`} aria-hidden="true" />
+        <span className="tile-name">{s.appWindow?.title ?? name}</span>
+        {s.viewOnly && <span className="badge">{t("connect.viewOnly")}</span>}
         <span className="muted small tile-stats">{s.state === "live" ? sessionStateText(s) : fmtCode(s.code)}</span>
-        <button
-          className="icon-btn subtle"
-          title={t("common.disconnect")}
-          onClick={(e) => {
-            e.stopPropagation();
-            closeTab(s.id);
-          }}
-        >
-          <IconClose size={14} />
-        </button>
       </div>
-    </div>
+      <button
+        type="button"
+        className="tile-open"
+        aria-label={`${t("grid.open")} ${name} ${fmtCode(s.code)}`}
+        title={t("grid.open")}
+        onClick={() => store.setView(s.id)}
+      />
+      <button
+        type="button"
+        className="icon-btn subtle tile-close"
+        title={t("common.disconnect")}
+        aria-label={`${t("common.disconnect")} ${name}`}
+        onClick={() => closeTab(s.id)}
+      >
+        <IconClose size={14} />
+      </button>
+    </article>
   );
 }

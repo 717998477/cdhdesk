@@ -59,6 +59,7 @@ struct SessionMenu: View {
 
     private var statsLine: String {
         var parts: [String] = []
+        if session.viewOnly { parts.append(L.t("view_only")) }
         if let e = session.encoder { parts.append(e.codec.short) }
         if let s = session.stats {
             parts.append("\(Int(s.fps.rounded())) fps")
@@ -85,7 +86,7 @@ struct SessionMenu: View {
                     session.setMic(!session.micOn)
                 }
             }
-            if computer {
+            if computer && !session.viewOnly {
                 tile(ui.effectiveMode == "touch" ? "hand.point.up.left" : "rectangle.and.hand.point.up.left",
                      ui.effectiveMode == "touch" ? L.t("mode_touch") : L.t("mode_trackpad")) {
                     actions.mode(ui.effectiveMode == "touch" ? "trackpad" : "touch")
@@ -99,7 +100,7 @@ struct SessionMenu: View {
             if !session.viewOnly {
                 tile("doc.badge.arrow.up", L.t("menu_files")) { actions.files() }
             }
-            tile("hand.raised", L.t("menu_help")) { actions.tips() }
+            if !session.viewOnly { tile("hand.raised", L.t("menu_help")) { actions.tips() } }
             tile("rectangle.portrait.and.arrow.forward", L.t("menu_minimize")) { actions.minimize() }
             tile("xmark.circle.fill", L.t("disconnect"), tint: Theme.bad) { actions.disconnect() }
         }
@@ -142,9 +143,11 @@ struct SessionMenu: View {
                 Divider().overlay(Theme.stroke).padding(.leading, 50)
                 NavigationLink { ClipboardPage(app: app, session: session) } label: { row("doc.on.clipboard", L.t("menu_clipboard")) }
             }
-            if session.displays.count > 1 {
+            if session.displays.count > 1 || session.extensionState != nil {
                 Divider().overlay(Theme.stroke).padding(.leading, 50)
-                NavigationLink { DisplaysPage(session: session) } label: { row("display.2", L.t("menu_displays")) }
+                NavigationLink { DisplaysPage(session: session) } label: {
+                    row("display.2", L.t("menu_displays"), value: session.extensionState?.active == true ? L.t("extension_toggle") : nil)
+                }
             }
             // 防窥模式：对方（Windows、Mac）说了它的状态才有；点开是开关和说明（开不了时写着为什么）
             if let p = session.privacyState, !session.viewOnly {
@@ -154,7 +157,7 @@ struct SessionMenu: View {
                 }
             }
             // 手柄：对方说了它能不能接才有；点开是开关、现在怎么样、这里用过的手柄
-            if let g = session.gamepadState {
+            if let g = session.gamepadState, !session.viewOnly {
                 Divider().overlay(Theme.stroke).padding(.leading, 50)
                 NavigationLink { GamepadPage(session: session) } label: {
                     row("gamecontroller.fill", L.t("gamepads"), value: L.t(session.gamepadEnabled && g == .ready ? "on" : "off"))
@@ -381,6 +384,16 @@ struct DisplaysPage: View {
 
     var body: some View {
         List {
+            if let s = session.extensionState, !session.viewOnly {
+                Section {
+                    Toggle(L.t("extension_toggle"), isOn: Binding(
+                        get: { session.extensionState?.active ?? false }, set: { session.setExtension($0) }
+                    ))
+                    .disabled(!s.usable)
+                } footer: {
+                    Text(hint(s)).foregroundStyle(s == .failed ? Theme.bad : Theme.sub)
+                }
+            }
             ForEach(session.displays) { d in
                 Button { session.selectDisplay(d.index) } label: {
                     HStack {
@@ -393,6 +406,7 @@ struct DisplaysPage: View {
                         if d.index == session.currentDisplay { Image(systemName: "checkmark").foregroundStyle(Theme.c3) }
                     }
                 }
+                .disabled(session.extensionState?.active == true)
             }
         }
         .scrollContentBackground(.hidden)
@@ -400,6 +414,17 @@ struct DisplaysPage: View {
         .navigationTitle(L.t("menu_displays"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
+    }
+
+    private func hint(_ s: ExtensionState) -> String {
+        switch s {
+        case .unavailable: return L.t(session.os == .mac ? "extension_unavailable_mac" : "privacy_unavailable")
+        case .off: return L.t("extension_off")
+        case .starting: return L.t("extension_starting")
+        case .on: return L.t("extension_on")
+        case .privacy: return L.t("extension_privacy")
+        case .failed: return L.t("extension_failed")
+        }
     }
 }
 

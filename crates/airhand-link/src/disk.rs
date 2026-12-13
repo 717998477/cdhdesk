@@ -11,9 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::UNIX_EPOCH;
 
-use airhand_proto::disk::{
-    DiskEntry, DiskError, DiskMsg, DiskRoot, MAX_LIST, READ_MAX, WRITE_MAX,
-};
+use airhand_proto::disk::{DiskEntry, DiskError, DiskMsg, DiskRoot, MAX_LIST, READ_MAX, WRITE_MAX};
 use airhand_proto::session::HostMsg;
 use tokio::sync::Semaphore;
 use tracing::debug;
@@ -167,7 +165,9 @@ impl Inner {
                 })
             }
             DiskMsg::Stat { req, path } => {
-                let r = self.resolve(&path).and_then(|p| stat(&p).map_err(Into::into));
+                let r = self
+                    .resolve(&path)
+                    .and_then(|p| stat(&p).map_err(Into::into));
                 Some(match r {
                     Ok(e) => DiskMsg::StatReply {
                         req,
@@ -237,7 +237,12 @@ impl Inner {
                     }),
                 }
             }
-            DiskMsg::Read { req, id, offset, len } => {
+            DiskMsg::Read {
+                req,
+                id,
+                offset,
+                len,
+            } => {
                 let len = len.min(READ_MAX) as usize;
                 let mut buf = vec![0u8; len];
                 let r = self.with_handle(id, |file| {
@@ -274,15 +279,13 @@ impl Inner {
             } => {
                 data.truncate(WRITE_MAX as usize);
                 let len = data.len() as u32;
-                let r = self
-                    .check_write(id)
-                    .and_then(|()| {
-                        self.with_handle(id, |file| {
-                            file.seek(SeekFrom::Start(offset))?;
-                            file.write_all(&data)?;
-                            Ok(())
-                        })
-                    });
+                let r = self.check_write(id).and_then(|()| {
+                    self.with_handle(id, |file| {
+                        file.seek(SeekFrom::Start(offset))?;
+                        file.write_all(&data)?;
+                        Ok(())
+                    })
+                });
                 match r {
                     Ok(()) => {
                         let entry = stat_handle(self, id).ok();
@@ -302,12 +305,12 @@ impl Inner {
                 }
             }
             DiskMsg::Truncate { req, id, size } => {
-                let r = self
-                    .check_write(id)
-                    .and_then(|()| self.with_handle(id, |file| {
+                let r = self.check_write(id).and_then(|()| {
+                    self.with_handle(id, |file| {
                         file.set_len(size)?;
                         Ok(())
-                    }));
+                    })
+                });
                 Some(match r {
                     Ok(()) => DiskMsg::Reply {
                         req,
@@ -411,9 +414,7 @@ impl Inner {
     /// 这个本机路径在哪个共享根里、那个根让不让写
     fn writable(&self, p: &Path) -> bool {
         let roots = self.state.lock().unwrap().roots.clone();
-        roots
-            .iter()
-            .any(|r| r.write && p.starts_with(&r.base))
+        roots.iter().any(|r| r.write && p.starts_with(&r.base))
     }
 
     fn open(
@@ -538,7 +539,9 @@ fn root_of(path: &str) -> String {
 }
 
 fn is_drive(seg: &str) -> bool {
-    seg.len() == 2 && seg.ends_with(':') && seg.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+    seg.len() == 2
+        && seg.ends_with(':')
+        && seg.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
 }
 
 fn io_error(e: &std::io::Error) -> DiskError {
@@ -633,14 +636,8 @@ fn capacity(base: &Path) -> (u64, u64) {
         .collect();
     let mut free = 0u64;
     let mut total = 0u64;
-    let ok = unsafe {
-        GetDiskFreeSpaceExW(
-            wide.as_ptr(),
-            &mut free,
-            &mut total,
-            std::ptr::null_mut(),
-        )
-    };
+    let ok =
+        unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, &mut total, std::ptr::null_mut()) };
     if ok != 0 { (total, free) } else { (0, 0) }
 }
 

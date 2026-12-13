@@ -60,7 +60,7 @@ pub struct Config {
     /// 第几路画面（写进画面包头和编码器信息）
     pub stream: u8,
     /// 看哪个显示器
-    pub display: u8,
+    pub display: capture::Source,
     /// 这一路的画质（短边上限已经和这一路按显示的大小要的取了较严的）
     pub settings: QualitySettings,
     /// 这一路画面的发送队列
@@ -185,13 +185,19 @@ fn drop_encoder(enc: &mut Option<Encoder>) {
     }
 }
 
-fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out: Outbox) {
+fn run(
+    ctrl: Arc<Ctrl>,
+    stream: u8,
+    screen: capture::Source,
+    video: mpsc::Sender<Bytes>,
+    out: Outbox,
+) {
     capture::raise_priority();
     let mut settings = *ctrl.settings.lock().unwrap();
     let mut ver = ctrl.settings_ver.load(Ordering::Acquire);
     // 控制端的游戏模式要光标画进画面：读带光标的那一路（见 capture 的"带光标的画面"）
     let mut draw = settings.draw_cursor;
-    let mut sub = capture::subscribe(screen, settings.fps, settings.max_short, draw);
+    let mut sub = screen.subscribe(settings.fps, settings.max_short, draw);
     let mut enc: Option<Encoder> = None;
     // 硬件编码器连续失败时改用软件编码；GPU 零拷贝连续失败时硬件编码器改用内存里的画面
     let mut hw_failures = 0u32;
@@ -208,7 +214,12 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
     // 补画质：还要补几次、最早什么时候补
     let mut refine_left = 0u8;
     let mut refine_due = Instant::now();
-    info!(stream, screen, ?settings, "encoding pipeline started");
+    info!(
+        stream,
+        screen = sub.index(),
+        ?settings,
+        "encoding pipeline started"
+    );
 
     // 控制通道的队列满了（网络跟不上）就等着，直到管线被停下
     let send = |msg: &HostMsg| send_msg_cancellable(&out, &ctrl.stop, msg);
@@ -234,7 +245,7 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
                     ctrl.force_key.store(true, Ordering::Release);
                 }
                 draw = settings.draw_cursor;
-                sub = capture::subscribe(screen, settings.fps, settings.max_short, draw);
+                sub = screen.subscribe(settings.fps, settings.max_short, draw);
                 (frame_seq, cursor_seq, shape_seq) = (0, 0, 0);
                 last_frame = None;
                 refine_left = 0;
@@ -482,7 +493,7 @@ fn run(ctrl: Arc<Ctrl>, stream: u8, screen: u8, video: mpsc::Sender<Bytes>, out:
         }
         last_frame = Some(frame);
     }
-    info!(stream, screen, "encoding pipeline stopped");
+    info!(stream, screen = sub.index(), "encoding pipeline stopped");
 }
 
 #[cfg(test)]

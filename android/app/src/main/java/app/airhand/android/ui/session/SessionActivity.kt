@@ -112,7 +112,7 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
             return
         }
         session = s
-        val tv = s.viewOnly || AirhandApp.isTv(this)
+        val tv = s.mode == RemoteSession.Mode.TV || AirhandApp.isTv(this)
         volumeControlStream = AudioManager.STREAM_MUSIC
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -124,8 +124,8 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         }
         view = RemoteView(this, this).apply {
-            interactive = !tv
-            if (tv) {
+            interactive = !tv && !s.viewOnly
+            if (!interactive) {
                 isFocusable = false
                 isFocusableInTouchMode = false
                 showCursor = false

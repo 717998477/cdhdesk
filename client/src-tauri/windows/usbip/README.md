@@ -1,8 +1,8 @@
-# 手柄和麦克风的驱动（usbip-win2）
+# 虚拟 USB 设备的驱动（usbip-win2）
 
-控制端的手柄、麦克风插到 Windows 被控端上要用到 usbip-win2 的驱动（见 `src/host/gamepad.rs`、`src/host/mic/usb.rs` 和
+Windows 被控端用 usbip-win2 插上虚拟 USB 键鼠、手柄和麦克风（见 `src/host/input/windows.rs`、`src/host/gamepad.rs`、`src/host/mic/usb.rs` 和
 [airhand-dock](https://github.com/sqlpxc/airhand-dock)）。Windows 安装包带着它的安装程序，安装时问用户要不要装
-（见 `windows/hooks.nsh`），用户不用自己去下载。
+（见 `windows/hooks.nsh`），用户不用自己去下载。没装驱动时键鼠仍能用，自动走 `SendInput`。
 
 | 文件 | 说明 |
 |---|---|

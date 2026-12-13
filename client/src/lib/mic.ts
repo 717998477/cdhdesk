@@ -5,27 +5,10 @@
 // （协议见 crates/airhand-proto/src/session.rs 的"麦克风"）。打开浏览器的回声消除：远程的声音从这台电脑的扬声器放出来，
 // 不会再被麦克风录回去。
 import workletUrl from "./mic-worklet?worker&url";
-import { MIC_CONFIG } from "./mic-encoder";
 import type { MicControl } from "./mic-worklet";
 
 /** 本机为什么采集不了：浏览器不支持、没允许、没有麦克风、别的原因 */
 export type MicError = "unsupported" | "denied" | "noDevice" | "failed";
-
-let support: Promise<boolean> | null = null;
-
-/** 这个浏览器 / WebView 能不能采集并编码麦克风（getUserMedia、AudioWorklet、WebCodecs 的 Opus 编码） */
-export function micSupported(): Promise<boolean> {
-  support ??= (async () => {
-    if (!navigator.mediaDevices?.getUserMedia || typeof AudioWorkletNode === "undefined") return false;
-    if (typeof AudioEncoder === "undefined") return false;
-    try {
-      return (await AudioEncoder.isConfigSupported(MIC_CONFIG)).supported === true;
-    } catch {
-      return false;
-    }
-  })();
-  return support;
-}
 
 function errorOf(e: unknown): MicError {
   const name = e instanceof DOMException ? e.name : "";
@@ -35,8 +18,8 @@ function errorOf(e: unknown): MicError {
 }
 
 export class MicCapture {
-  /** 麦克风没了（拔掉了、被系统收回了）：采集已经停了 */
-  onEnded: (() => void) | null = null;
+  /** 麦克风没了（拔掉了、被系统收回了）或编码器不可用：采集已经停了 */
+  onEnded: ((error: MicError) => void) | null = null;
 
   private gen = 0;
   private stream: MediaStream | null = null;
@@ -57,13 +40,16 @@ export class MicCapture {
   async start(): Promise<void> {
     if (this.running) return;
     const gen = ++this.gen;
-    if (!(await micSupported())) throw "unsupported" satisfies MicError;
+    if (!navigator.mediaDevices?.getUserMedia || typeof AudioWorkletNode === "undefined" || typeof AudioContext === "undefined") {
+      throw "unsupported" satisfies MicError;
+    }
     let stream: MediaStream;
     try {
       stream = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
       });
     } catch (e) {
+      if (gen !== this.gen) return;
       throw errorOf(e);
     }
     if (gen !== this.gen) {
@@ -71,8 +57,9 @@ export class MicCapture {
       return;
     }
     // 不指定采样率：有的浏览器不允许把麦克风接到采样率不一样的 AudioContext 上，换成 48 kHz 由音频线程做
-    const ctx = new AudioContext({ latencyHint: "interactive" });
+    let ctx: AudioContext | undefined;
     try {
+      ctx = new AudioContext({ latencyHint: "interactive" });
       await ctx.audioWorklet.addModule(workletUrl);
       if (gen !== this.gen) throw new Error("stopped");
       const node = new AudioWorkletNode(ctx, "airhand-mic", {
@@ -84,15 +71,20 @@ export class MicCapture {
       // 输出的是静音：接上扬声器只是为了让音频线程一直处理它
       node.connect(ctx.destination);
       const pipe = new MessageChannel();
+      node.port.onmessage = (e) => {
+        if (gen !== this.gen || e.data.type !== "unsupported") return;
+        this.stop();
+        this.onEnded?.("unsupported");
+      };
       node.port.postMessage({ port: pipe.port2 } satisfies MicControl, [pipe.port2]);
       this.attach(pipe.port1);
-      await ctx.resume().catch(() => {});
       this.stream = stream;
       this.ctx = ctx;
       this.node = node;
+      void ctx.resume().catch(() => {});
     } catch (e) {
       for (const t of stream.getTracks()) t.stop();
-      void ctx.close().catch(() => {});
+      void ctx?.close().catch(() => {});
       if (gen !== this.gen) return;
       console.warn("can't start the microphone", e);
       throw "failed" satisfies MicError;
@@ -100,7 +92,7 @@ export class MicCapture {
     stream.getAudioTracks()[0]?.addEventListener("ended", () => {
       if (gen !== this.gen) return;
       this.stop();
-      this.onEnded?.();
+      this.onEnded?.("noDevice");
     });
   }
 

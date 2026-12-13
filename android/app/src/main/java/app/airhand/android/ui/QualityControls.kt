@@ -1,0 +1,221 @@
+package app.airhand.android.ui
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.unit.dp
+import app.airhand.android.R
+import app.airhand.android.core.Codec
+import app.airhand.android.core.Preset
+import app.airhand.android.core.Quality
+
+@Composable
+internal fun presetName(p: Preset): String = stringResource(
+    when (p) {
+        Preset.SAVER -> R.string.preset_saver
+        Preset.BALANCED -> R.string.preset_balanced
+        Preset.SMOOTH -> R.string.preset_smooth
+        Preset.HD -> R.string.preset_hd
+        Preset.NATIVE -> R.string.preset_native
+    },
+)
+
+private enum class Parameter(val title: Int, val hint: Int, val choices: List<Int>) {
+    SHORT(R.string.hud_resolution, R.string.quality_short_hint, listOf(540, 720, 1080, 1440, 2160, 0)),
+    FPS(R.string.hud_fps, R.string.quality_fps_hint, listOf(24, 30, 45, 60, 90, 120)),
+    BITRATE(R.string.hud_bitrate, R.string.quality_bitrate_hint, listOf(500, 2000, 4000, 8000, 16000, 30000, 50000)),
+    ;
+
+    fun value(q: Quality) = when (this) {
+        SHORT -> q.maxShort
+        FPS -> q.fps
+        BITRATE -> q.kbps
+    }
+
+    fun input(n: Int) = if (this == BITRATE) Quality.mbps(n) else n.toString()
+
+    fun parse(text: String): Int? = when (this) {
+        SHORT -> text.trim().toIntOrNull()?.takeIf { Quality.validShort(it) }
+        FPS -> text.trim().toIntOrNull()?.takeIf { it in Quality.FPS }
+        BITRATE -> Quality.parseMbps(text)
+    }
+
+    fun apply(q: Quality, n: Int) = when (this) {
+        SHORT -> q.copy(maxShort = n)
+        FPS -> q.copy(fps = n)
+        BITRATE -> q.copy(kbps = n)
+    }
+
+    @Composable
+    fun label(n: Int): String = when (this) {
+        SHORT -> if (n == 0) stringResource(R.string.quality_native) else "${n}p"
+        FPS -> "$n fps"
+        BITRATE -> "${Quality.mbps(n)} Mbps"
+    }
+}
+
+/** 默认画质与正在播放的会话共用。所有数字都可以直接编辑，预设只是一次填好四个参数。 */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun QualityControls(
+    q: Quality,
+    preferred: Codec?,
+    available: List<Codec>,
+    onQuality: (Quality) -> Unit,
+    onCodec: (Codec?) -> Unit,
+    inSession: Boolean = false,
+) {
+    val colors = MaterialTheme.colorScheme
+    val preset = Preset.match(q)
+    var editing by rememberSaveable { mutableStateOf<Parameter?>(null) }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(stringResource(if (inSession) R.string.menu_quality else R.string.default_quality),
+                style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+            if (preset == null) Text(stringResource(R.string.quality_custom), style = MaterialTheme.typography.labelLarge, color = colors.primary)
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Preset.entries.forEach { p ->
+                FilterChip(selected = p == preset, onClick = { onQuality(p.quality(q.codec)) }, label = { Text(presetName(p)) })
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Parameter.entries.forEach { param ->
+                Surface(
+                    onClick = { editing = param },
+                    shape = RoundedCornerShape(14.dp),
+                    color = colors.surfaceContainerHigh,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Column(Modifier.padding(horizontal = 9.dp, vertical = 12.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(stringResource(param.title), Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                            Icon(Icons.Outlined.Edit, null, Modifier.size(14.dp), tint = colors.onSurfaceVariant)
+                        }
+                        Text(param.label(param.value(q)), Modifier.padding(top = 4.dp), style = MaterialTheme.typography.titleSmall)
+                    }
+                }
+            }
+        }
+        Row(
+            Modifier.fillMaxWidth().toggleable(q.adaptive, role = Role.Switch) { onQuality(q.copy(adaptive = it)) }
+                .padding(vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                Text(stringResource(R.string.quality_adaptive))
+                Text(stringResource(R.string.quality_adaptive_hint), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+            }
+            Switch(q.adaptive, onCheckedChange = null)
+        }
+        Text(stringResource(R.string.codec), style = MaterialTheme.typography.titleSmall)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            (listOf<Codec?>(null) + Codec.entries).forEach { c ->
+                FilterChip(
+                    selected = preferred == c,
+                    enabled = c == null || c in available,
+                    onClick = { onCodec(c) },
+                    label = { Text(when (c) {
+                        null -> stringResource(R.string.quality_auto)
+                        Codec.H265 -> "HEVC"
+                        else -> c.label
+                    }) },
+                )
+            }
+        }
+        Text(
+            if (inSession) stringResource(R.string.quality_live_hint, q.codec.label) else stringResource(R.string.quality_codec_hint),
+            color = colors.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.padding(bottom = 8.dp),
+        )
+    }
+    editing?.let { param ->
+        ParameterDialog(param, param.value(q), onDismiss = { editing = null }) {
+            editing = null
+            onQuality(param.apply(q, it))
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ParameterDialog(param: Parameter, initial: Int, onDismiss: () -> Unit, onApply: (Int) -> Unit) {
+    fun selected(n: Int) = param.input(n).let { TextFieldValue(it, TextRange(0, it.length)) }
+    var field by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(selected(initial)) }
+    val value = param.parse(field.text)
+    val focus = remember { FocusRequester() }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(param.title)) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                OutlinedTextField(
+                    value = field,
+                    onValueChange = { field = it },
+                    modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                    singleLine = true,
+                    isError = value == null,
+                    label = { Text(when (param) {
+                        Parameter.SHORT -> stringResource(R.string.quality_short)
+                        Parameter.FPS -> "fps"
+                        Parameter.BITRATE -> "Mbps"
+                    }) },
+                    supportingText = { Text(stringResource(param.hint)) },
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = if (param == Parameter.BITRATE) KeyboardType.Decimal else KeyboardType.Number,
+                        imeAction = ImeAction.Done,
+                    ),
+                    keyboardActions = KeyboardActions(onDone = { value?.let(onApply) }),
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    param.choices.forEach { n ->
+                        FilterChip(selected = value == n, onClick = { field = selected(n) }, label = { Text(param.label(n)) })
+                    }
+                }
+            }
+            LaunchedEffect(Unit) { focus.requestFocus() }
+        },
+        confirmButton = { TextButton(enabled = value != null, onClick = { value?.let(onApply) }) { Text(stringResource(R.string.save)) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
+    )
+}

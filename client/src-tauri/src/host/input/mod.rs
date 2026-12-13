@@ -12,6 +12,8 @@ mod mackeys;
 #[cfg(target_os = "macos")]
 mod macos;
 mod thread;
+#[cfg(target_os = "linux")]
+mod wayland;
 #[cfg(windows)]
 mod windows;
 #[cfg(target_os = "linux")]

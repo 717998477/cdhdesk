@@ -22,6 +22,8 @@ enum L {
         "server_online": "已连接到服务器", "server_connecting": "正在连接服务器…", "server_offline": "未连接服务器",
         "server_not_set": "还没有设置服务器",
         "connect_title": "连接到设备", "connect_hint": "输入对方 Airhand 上显示的 6 位控制码",
+        "control": "远程控制", "view_only": "仅观看",
+        "view_only_hint": "只看画面、听声音，不操作对方设备，也不同步剪贴板。",
         "connect_paste": "粘贴", "connect_no_code_in_clipboard": "剪贴板里没有控制码",
         "my_devices": "我的设备", "my_devices_empty": "连接成功的设备会保存在这里，下次点一下就能连",
         "device_waiting": "对方不在线 · 上线后自动连接", "copy_code": "复制控制码",
@@ -111,6 +113,13 @@ enum L {
         "mic_unavailable": "对方现在不能接收麦克风", "mic_busy": "另一台设备正在使用对方的麦克风", "mic_denied": "没有麦克风权限，请在系统设置里允许",
         "mic_on_toast": "麦克风已打开，对方能听到你",
         // 防窥模式（Windows、Mac 被控端）
+        "extension_toggle": "无线扩展屏",
+        "extension_off": "把这台设备用作电脑的第二块屏幕，电脑原来的屏幕照常使用",
+        "extension_starting": "正在添加独立显示器，画面会自动切换",
+        "extension_on": "可以从电脑把窗口拖到这里。在电脑的显示设置中调整屏幕位置。关闭后返回原画面",
+        "extension_privacy": "请先关闭防窥模式",
+        "extension_failed": "无线扩展屏未能启动。请确认电脑有亮着的主屏，并在显示设置中检查是否为扩展模式，然后重试",
+        "extension_unavailable_mac": "这台 Mac 无法创建虚拟显示器",
         "privacy_toggle": "防窥模式",
         "privacy_off": "打开后，对方电脑的显示器全部黑屏、键盘鼠标不起作用，只有你看得到、操作得了（画面换成一块虚拟显示器）。断开连接后自动恢复",
         "privacy_off_mac": "打开后，对方 Mac 的显示器全部黑屏、键盘鼠标和触控板不起作用，只有你看得到、操作得了。断开连接后自动恢复",
@@ -189,7 +198,9 @@ enum L {
         "action_volumeUp": "音量 +", "action_volumeDown": "音量 −",
         // 提示
         "notice_no_displays": "对方没有可采集的显示器",
-        "notice_wayland": "对方电脑是 Wayland 桌面：目前只能采集和操作 X11（XWayland）程序。请在对方电脑的登录界面改用 X11（Xorg）会话",
+        "notice_wayland": "Wayland 屏幕共享失败。请在对方电脑上检查桌面门户、PipeWire 和 gstreamer1.0-pipewire，然后重新连接",
+        "notice_wayland_waiting": "正在等待对方在系统对话框中选择屏幕并允许共享",
+        "notice_wayland_input": "对方的 Wayland 桌面没有授予完整的键鼠权限。如需操作，请重新连接，并在系统允许时勾选键盘和鼠标",
         "notice_capture_failed": "对方的屏幕采集失败，正在重试：%@", "notice_audio_failed": "对方无法采集声音：%@",
         "notice_android_no_input": "对方手机没有开启 Airhand 的“远程操作”（无障碍服务），只能看不能操作",
         "notice_mac_no_screen_input": "对方 Mac 没有允许 Airhand 使用“屏幕与系统录音”和“辅助功能”：看不到画面、听不到声音，也不能操作",
@@ -212,6 +223,7 @@ enum L {
         "problem_pairing_unavailable": "对方暂停了配对（有人多次输错配对码）：请对方换一个配对码",
         "problem_peer_incompatible_update_app": "与对方设备的版本不兼容：对方较新，请更新这台设备上的 Airhand",
         "problem_peer_incompatible_update_peer": "与对方设备的版本不兼容：对方较旧，请对方更新 Airhand",
+        "problem_application_unavailable": "对方设备不支持远程应用。",
         "problem_terminal_unavailable": "对方没有开启远程终端（请对方在 Airhand 的设置 → 本机里打开“允许远程终端”），或者那台设备（手机）不支持",
         // 远程终端（不传画面，见 Terminal/）
         "terminal": "终端", "terminal_open": "打开终端（不传画面）",
@@ -248,6 +260,8 @@ enum L {
         "server_online": "Connected to the server", "server_connecting": "Connecting to the server…", "server_offline": "Not connected",
         "server_not_set": "No server configured",
         "connect_title": "Connect to a device", "connect_hint": "Enter the 6-digit control code shown in Airhand on the other device",
+        "control": "Control", "view_only": "View only",
+        "view_only_hint": "Watch and listen without controlling the remote device or syncing the clipboard.",
         "connect_paste": "Paste", "connect_no_code_in_clipboard": "No control code in the clipboard",
         "my_devices": "My devices", "my_devices_empty": "Devices you connect to are saved here — one tap to connect next time",
         "device_waiting": "Offline · connects when it's back", "copy_code": "Copy control code",
@@ -330,6 +344,13 @@ enum L {
         "clipboard_empty": "No text in the clipboard",
         "mic_unavailable": "The remote can't take a microphone right now", "mic_busy": "Another device is using the remote microphone", "mic_denied": "Microphone access denied. Allow it in Settings",
         "mic_on_toast": "Microphone on — they can hear you",
+        "extension_toggle": "Wireless second display",
+        "extension_off": "Use this device as an extra monitor without changing what you see on the computer",
+        "extension_starting": "Adding a display. The picture will switch automatically",
+        "extension_on": "Drag windows here from the computer. Arrange the screens in its display settings. Turn off to return to your previous view",
+        "extension_privacy": "Turn off privacy mode first",
+        "extension_failed": "Could not extend the desktop. Check that the main display is on and the displays are set to extend, then try again",
+        "extension_unavailable_mac": "This Mac cannot create a virtual display",
         "privacy_toggle": "Privacy mode",
         "privacy_off": "Blanks all of the remote computer's monitors and disables its keyboard and mouse, so only you can see and control it (the picture moves to a virtual display). Turns off by itself after you disconnect",
         "privacy_off_mac": "Blanks all of the remote Mac's displays and disables its keyboard, mouse and trackpad, so only you can see and control it. Turns off by itself after you disconnect",
@@ -404,7 +425,9 @@ enum L {
         "action_quickSettings": "Quick settings", "action_screenshot": "Screenshot", "action_lockScreen": "Lock screen", "action_powerMenu": "Power menu",
         "action_volumeUp": "Volume +", "action_volumeDown": "Volume −",
         "notice_no_displays": "The remote has no display to capture",
-        "notice_wayland": "The remote computer runs a Wayland desktop: only X11 (XWayland) apps can be captured and controlled. Switch to an X11 (Xorg) session at its login screen",
+        "notice_wayland": "Wayland screen sharing failed. Check the desktop portal, PipeWire and gstreamer1.0-pipewire on the remote computer, then reconnect",
+        "notice_wayland_waiting": "Waiting for someone at the remote computer to select a screen and allow sharing in the system dialog",
+        "notice_wayland_input": "The Wayland desktop did not grant full keyboard and mouse access. To control it, reconnect and allow both devices if offered",
         "notice_capture_failed": "Screen capture failed on the remote, retrying: %@", "notice_audio_failed": "The remote can't capture sound: %@",
         "notice_android_no_input": "Remote control (the accessibility service) isn't enabled on the remote phone: view only",
         "notice_mac_no_screen_input": "The remote Mac hasn't allowed Airhand “Screen & System Audio Recording” and “Accessibility”: no picture, no sound, no control",
@@ -426,6 +449,7 @@ enum L {
         "problem_pairing_unavailable": "Pairing is paused on the remote (too many wrong codes): ask them to get a new pairing code",
         "problem_peer_incompatible_update_app": "Incompatible with the remote: it's newer, please update Airhand here",
         "problem_peer_incompatible_update_peer": "Incompatible with the remote: it's older, ask them to update Airhand",
+        "problem_application_unavailable": "The remote device does not support remote applications.",
         "problem_terminal_unavailable": "The remote doesn't offer a remote terminal (its user can turn on “Allow remote terminal” in Airhand's Settings → This device), or it can't (phones)",
         // Remote terminal (no screen, see Terminal/)
         "terminal": "Terminal", "terminal_open": "Open a terminal (no screen)",
@@ -488,6 +512,7 @@ enum Messages {
         case "peerIncompatible":
             return (p.peer ?? 0) > (p.ours ?? 0) ? L.t("problem_peer_incompatible_update_app") : L.t("problem_peer_incompatible_update_peer")
         case "terminalUnavailable": return L.t("problem_terminal_unavailable")
+        case "applicationUnavailable": return L.t("problem_application_unavailable")
         case "hostEnded": return L.t("problem_host_ended")
         case "hostUnresponsive": return L.t("problem_host_unresponsive")
         case "kicked": return L.t("problem_kicked")
@@ -506,6 +531,10 @@ enum Messages {
         case "audioFailed": return L.t("notice_audio_failed", n.detail ?? "")
         case "missingPermissions":
             if host == .android { return n.input ? L.t("notice_android_no_input") : nil }
+            if host == .linux {
+                if n.screen { return L.t("notice_wayland_waiting") }
+                return n.input ? L.t("notice_wayland_input") : nil
+            }
             if n.screen && n.input { return L.t("notice_mac_no_screen_input") }
             if n.input { return L.t("notice_mac_no_input") }
             if n.screen { return L.t("notice_mac_no_screen") }

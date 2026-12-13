@@ -109,13 +109,9 @@ pub enum Op {
     /// 换一个配对码（暂停了的配对随之恢复）
     NewPairingCode,
     /// 指定一个控制码（6 位数字；`null`：让服务器随机分配）
-    SetCustomCode {
-        code: Option<u32>,
-    },
+    SetCustomCode { code: Option<u32> },
     /// 指定一个配对码（6 位数字）
-    SetPairingCode {
-        code: String,
-    },
+    SetPairingCode { code: String },
     /// 忘掉所有配对过的控制端
     ForgetPaired,
 }
@@ -186,6 +182,8 @@ pub(crate) struct ControllerView {
     /// 这次刚用配对码配对（不是之前配对过的）
     #[serde(rename = "justPaired")]
     pub just_paired: bool,
+    #[serde(rename = "viewOnly")]
+    pub view_only: bool,
 }
 
 impl Shared {
@@ -221,6 +219,7 @@ impl Shared {
             ip: ip.to_string(),
             safety: admitted.safety.clone(),
             just_paired: admitted.admission == Admission::Paired,
+            view_only: admitted.mode == airhand_proto::handshake::SessionMode::ViewOnly,
         });
         self.report_controllers();
     }
@@ -451,10 +450,11 @@ mod tests {
             ip: "1.2.3.4".into(),
             safety: "482-913".into(),
             just_paired: true,
+            view_only: true,
         };
         assert_eq!(
             serde_json::to_value(&v).unwrap(),
-            json!({ "id": "18446744073709551615", "key": "ab".repeat(32), "name": "PC", "ip": "1.2.3.4", "safety": "482-913", "justPaired": true })
+            json!({ "id": "18446744073709551615", "key": "ab".repeat(32), "name": "PC", "ip": "1.2.3.4", "safety": "482-913", "justPaired": true, "viewOnly": true })
         );
     }
 

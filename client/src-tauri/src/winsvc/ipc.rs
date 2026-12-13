@@ -651,13 +651,13 @@ mod tests {
         hub.send_modify(|s| s.host.code = Some(123_456));
         assert_eq!(next().await.host.code, Some(123_456));
 
-        // 托盘菜单里关掉"结束远程后锁屏"：被控端记下，托盘里跟着变
-        send_line(&mut w, &ToAgent::SetLockOnEnd { on: false })
+        // 设置里打开"结束远程后锁屏"：被控端记下，托盘里跟着变
+        send_line(&mut w, &ToAgent::SetLockOnEnd { on: true })
             .await
             .unwrap();
-        assert_eq!(next().await.host.lock_on_end, Some(false));
-        assert!(!crate::host::ending::lock_on_end());
-        crate::host::ending::set_lock_on_end(true);
+        assert_eq!(next().await.host.lock_on_end, Some(true));
+        assert!(crate::host::ending::lock_on_end());
+        crate::host::ending::set_lock_on_end(false);
 
         send_line(&mut w, &ToAgent::NewCode).await.unwrap();
         let cmd = tokio::time::timeout(Duration::from_secs(5), cmd_rx.recv())

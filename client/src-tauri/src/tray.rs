@@ -6,7 +6,7 @@
 //! * 有人在控制本机时：谁在控制、一键全部断开；
 //! * 有要处理的事（macOS 没给权限、被控端服务没运行、配对暂停了）：一项"打开 Airhand 处理"；
 //! * 找到了新版本：一项"更新"；
-//! * 退出 Airhand。
+//! * 卸载 Airhand（macOS 的 App）、退出 Airhand。
 //!
 //! 被控端一直运行，打开主窗口也不停：菜单和图标显示的总是被控端的状态（主窗口的控制端自己显示它和服务器的连接）。
 
@@ -228,6 +228,14 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
     update_item(app, &menu, &st.update)?;
 
     menu.append(&PredefinedMenuItem::separator(app)?)?;
+    #[cfg(target_os = "macos")]
+    if crate::status::can_uninstall() {
+        menu.append(&item(
+            app,
+            "uninstall",
+            tr!("卸载 Airhand…", "Uninstall Airhand…"),
+        )?)?;
+    }
     menu.append(&item(app, "quit", tr!("退出 Airhand", "Quit Airhand"))?)?;
     Ok(menu)
 }

@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 640" preserveAspectRatio="none" fill="none">
+  <defs>
+    <linearGradient id="mist" x2="1" y2="0.25">
+      <stop stop-color="#67afff" stop-opacity=".34"/>
+      <stop offset=".4" stop-color="#9eabff" stop-opacity=".09"/>
+      <stop offset=".78" stop-color="#7b9dff" stop-opacity=".3"/>
+      <stop offset="1" stop-color="#b590ff" stop-opacity=".16"/>
+    </linearGradient>
+    <linearGradient id="tide" x1="0" y1="1" x2="1" y2=".3">
+      <stop stop-color="#89acff" stop-opacity=".33"/>
+      <stop offset=".5" stop-color="#7198ff" stop-opacity=".2"/>
+      <stop offset="1" stop-color="#6ee3f8" stop-opacity=".42"/>
+    </linearGradient>
+    <linearGradient id="rim">
+      <stop stop-color="#fff" stop-opacity=".65"/>
+      <stop offset=".56" stop-color="#fff" stop-opacity="0"/>
+      <stop offset="1" stop-color="#fff" stop-opacity=".58"/>
+    </linearGradient>
+  </defs>
+  <path d="M-4 48C378 507 826 619 1444 184V644H-4Z" fill="url(#mist)" stroke="url(#rim)"/>
+  <path d="M-4 208C457 735 957 246 1444 74V644H-4Z" fill="url(#mist)" stroke="url(#rim)"/>
+  <path d="M-4 470C464 185 826 841 1444 265V644H-4Z" fill="url(#tide)" stroke="url(#rim)"/>
+  <path d="M-4 492C482 143 839 877 1444 318" stroke="url(#rim)" stroke-width="1.5"/>
+  <path d="M-4 579C407 261 960 766 1444 399V644H-4Z" fill="url(#tide)" stroke="url(#rim)"/>
+</svg>

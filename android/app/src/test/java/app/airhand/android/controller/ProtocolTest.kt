@@ -2,6 +2,7 @@ package app.airhand.android.controller
 
 import app.airhand.android.core.Codec
 import app.airhand.android.core.GamepadSupport
+import app.airhand.android.core.ExtensionState
 import app.airhand.android.core.PrivacyState
 import app.airhand.android.core.Quality
 import app.airhand.android.core.SystemAction
@@ -119,6 +120,7 @@ class ProtocolTest {
         assertSame(want["audio"], Commands.audio(3, true))
         assertSame(want["clipboard"], Commands.clipboard(3, "hi"))
         assertSame(want["privacy"], Commands.privacy(3, true))
+        assertSame(want["extend"], Commands.extend(3, true))
         assertSame(want["disconnect"], Commands.disconnect(3))
         // 远程终端（TerminalSession）
         assertSame(want["terminalOpen"], Commands.terminalOpen(3, 1, 120, 40, "0f".repeat(16) to 4096L))
@@ -131,9 +133,9 @@ class ProtocolTest {
         // Android 不用的：画面确认走 Native.ctlAck，剪贴板由自己同步，还不能把手机的麦克风交给对方，
         // 只看对方的一个显示器（同时看几个是 view），手机的剪贴板换成文字时不用撤回分享的文件（分享不是复制）
         assertEquals(
-            setOf("ack", "clipboardSync", "clipboardCleared", "mic", "view"),
+            setOf("ack", "application", "clipboardSync", "clipboardCleared", "mic", "view"),
             want.keys - setOf(
-                "input", "settings", "keyframe", "display", "audio", "clipboard", "privacy", "disconnect",
+                "input", "settings", "keyframe", "display", "audio", "clipboard", "privacy", "extend", "disconnect",
                 "terminalOpen", "terminalInput", "terminalResize", "terminalAck", "terminalClose",
             ),
         )
@@ -145,6 +147,10 @@ class ProtocolTest {
         val q = Quality(30, 4000, 1080, true, Codec.H264)
         assertTrue(Commands.connect("123456", null, q, terminal = true).getBoolean("terminal"))
         assertFalse(Commands.connect("123456", null, q).has("terminal"))
+        val viewer = Commands.connect("123456", null, q, viewOnly = true)
+        assertTrue(viewer.getBoolean("viewOnly"))
+        assertFalse(viewer.has("terminal"))
+        assertFalse(Commands.connect("123456", null, q).has("viewOnly"))
     }
 
     /** 终端的输入切成几条发时不拆开代理对（和桌面的 term-text.ts 一样） */
@@ -166,6 +172,15 @@ class ProtocolTest {
             }
         }
         assertEquals(emptyList<String>(), TerminalSession.chunks("", 10))
+    }
+
+    @Test
+    fun extensionStatesMatchRust() {
+        assertEquals(listOf("unavailable", "off", "starting", "on", "privacy", "failed"), ExtensionState.entries.map { it.wire })
+        assertEquals(ExtensionState.UNAVAILABLE, ExtensionState.fromWire("somethingNew"))
+        assertEquals(listOf(ExtensionState.STARTING, ExtensionState.ON), ExtensionState.entries.filter { it.active })
+        assertFalse(ExtensionState.PRIVACY.usable)
+        assertTrue(ExtensionState.FAILED.usable)
     }
 
     /** 会话事件 `privacy` 的状态（Rust 的 `PrivacyState`，camelCase）；不认识的当作开不了 */

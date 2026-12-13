@@ -47,7 +47,7 @@ pub fn warp(window: &WebviewWindow, x: f64, y: f64) -> Result<()> {
         static X: RefCell<Option<X11>> = const { RefCell::new(None) };
     }
 
-    if wayland() {
+    if crate::host::wayland::active() {
         bail!("programs can't move the pointer in a Wayland session");
     }
     // 窗口内容区（网页铺满它）的左上角：tao 记的是 GTK 的逻辑坐标乘以缩放，在 X11 上就是根窗口上的物理像素
@@ -73,11 +73,4 @@ pub fn warp(window: &WebviewWindow, x: f64, y: f64) -> Result<()> {
         }
         moved
     })
-}
-
-/// Wayland 桌面。经 XWayland 运行时也算：XWayland 一般也移不了合成器的指针
-#[cfg(target_os = "linux")]
-fn wayland() -> bool {
-    std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
-        || std::env::var("XDG_SESSION_TYPE").is_ok_and(|v| v.eq_ignore_ascii_case("wayland"))
 }

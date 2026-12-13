@@ -84,6 +84,8 @@ class TerminalSession(
     val exitCode = MutableStateFlow<Int?>(null)
     val termError = MutableStateFlow<TermError?>(null)
     val fontSize = MutableStateFlow(app.settings.value.terminalFont)
+    val scrolledBack = MutableStateFlow(false)
+    internal val commands = TerminalCommands()
 
     private val _gestures = MutableSharedFlow<Gesture>(extraBufferCapacity = 8)
     val gestures: SharedFlow<Gesture> = _gestures.asSharedFlow()
@@ -447,8 +449,11 @@ class TerminalSession(
         if (measured) onSize(cols, rows)
     }
 
-    override fun onData(data: String) {
-        if (sid < 0 || termState.value != TermState.OPEN) return
+    val acceptsInput: Boolean
+        get() = !closed && sid >= 0 && phase.value == RemoteSession.Phase.Live && termState.value == TermState.OPEN
+
+    override fun onData(term: Int, data: String) {
+        if (!acceptsInput || term != termId) return
         val id = termId
         for (part in chunks(data, INPUT_CHUNK)) command { Commands.terminalInput(it, id, part) }
     }
@@ -479,6 +484,10 @@ class TerminalSession(
         _gestures.tryEmit(Gesture.LONG_PRESS)
     }
 
+    override fun onScroll(scrolled: Boolean) {
+        scrolledBack.value = scrolled
+    }
+
     override fun onFont(size: Int) {
         val s = size.coerceIn(Settings.TERMINAL_FONT_MIN, Settings.TERMINAL_FONT_MAX)
         fontSize.value = s
@@ -495,6 +504,7 @@ class TerminalSession(
         // 交给旧页面、还没确认的输出也没了：都确认掉（不然对方的窗口满了就不再发），再让终端里的程序重画一遍
         Log.w(TAG, "the terminal page is gone, starting a new one")
         val old = web
+        scrolledBack.value = false
         _web.value = TerminalWebView(app, fontSize.value, this)
         old.release()
         web.call("windows", platform.value == OsKind.WINDOWS)
@@ -514,18 +524,20 @@ class TerminalSession(
     // ───────────────────────────── 输入（界面调用，主线程）─────────────────────────────
 
     /** 快捷键栏 / 外接键盘的特殊键（W3C 的 KeyboardEvent.key，见 client/mobile-terminal/keys.js） */
-    fun key(name: String, ctrl: Boolean = false, alt: Boolean = false, shift: Boolean = false) =
-        web.call("key", name, mods(ctrl, alt, shift))
+    fun key(name: String, ctrl: Boolean = false, alt: Boolean = false, shift: Boolean = false) {
+        if (acceptsInput) web.call("key", name, mods(ctrl, alt, shift))
+    }
 
     /** 软键盘 / 外接键盘打的字 */
     fun text(s: String, ctrl: Boolean = false, alt: Boolean = false) {
-        if (s.isNotEmpty()) web.call("text", s, mods(ctrl, alt, false))
+        if (acceptsInput && s.isNotEmpty()) web.call("text", s, mods(ctrl, alt, false))
     }
 
-    /** 粘贴（太长的截掉：本机和对方之间的队列放不下） */
-    fun paste(s: String) {
-        if (s.isEmpty()) return
-        web.call("paste", if (s.length <= MAX_PASTE) s else s.substring(0, cut(s, MAX_PASTE)))
+    /** 走 xterm 的括号粘贴。不能截断命令后执行，也不能把重连之前的草稿发给新终端。 */
+    fun paste(s: String, enter: Boolean = false): Boolean {
+        if (!acceptsInput || s.isEmpty() || s.length > MAX_PASTE) return false
+        web.call("paste", s, enter, termId)
+        return true
     }
 
     fun setFont(size: Int) {
@@ -572,6 +584,8 @@ class TerminalSession(
         if (closed) return
         val (h, s, id) = Triple(handle, sid, termId)
         closed = true
+        commands.clearHistory()
+        commands.draft = ""
         signal()
         openTimeout?.let(main::removeCallbacks)
         if (h != 0L && s >= 0) {
@@ -615,13 +629,14 @@ class TerminalSession(
 
         /** 长的输入切成几条，每条都是完整的字符 */
         fun chunks(s: String, max: Int): List<String> {
+            require(max > 0)
             val out = ArrayList<String>()
             var i = 0
             while (i < s.length) {
-                var n = cut(s.substring(i), max)
-                if (n == 0) n = minOf(2, s.length - i)
-                out += s.substring(i, i + n)
-                i += n
+                var end = cut(s, i + minOf(max, s.length - i))
+                if (end == i) end += 2 // max=1 且第一个字符是代理对
+                out += s.substring(i, end)
+                i = end
             }
             return out
         }

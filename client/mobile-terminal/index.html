@@ -46,6 +46,11 @@
       .xterm .xterm-scrollable-element > .scrollbar {
         display: none !important;
       }
+      @media (prefers-reduced-motion: reduce) {
+        #term .xterm-cursor-blink {
+          animation: none;
+        }
+      }
     </style>
   </head>
   <body>

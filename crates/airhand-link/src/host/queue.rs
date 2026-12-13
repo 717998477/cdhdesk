@@ -2,7 +2,7 @@
 //!
 //! * **走哪条通道由消息决定**（[`HostMsg::lane`]）：发的一方只管 [`Outbox::send`]，不用自己挑控制通道还是大块通道。
 //!   大的消息（剪贴板、光标形状）在大块通道上排队，挡不住控制消息；
-//! * **只关心最新值的状态不排队**：显示器列表、光标状态、每个手柄的震动（控制通道）各占一个槽位、只留最新的一个，
+//! * **只关心最新值的状态不排队**：媒体选路、显示器列表、光标状态、每个手柄的震动（控制通道）各占一个槽位、只留最新的一个，
 //!   写任务先发它们，再按顺序发排着队的；
 //! * 其它消息按顺序排队，有上限。满了怎么办由发的一方决定（[`SendError::Full`]）：控制消息排满了说明对方早就不收了，
 //!   会话结束；剪贴板丢掉这一次；光标图像下一轮再发那时最新的。
@@ -41,10 +41,11 @@ const LIMITS: [Limit; 2] = [
         bytes: BULK_BYTES,
     },
 ];
-/// 控制通道上只留最新值的槽位（写任务按这个先后发）：显示器列表、光标状态、第 `i` 个手柄的震动是 `RUMBLE + i`
-const DISPLAYS: usize = 0;
-const CURSOR: usize = 1;
-const RUMBLE: usize = 2;
+/// 控制通道上只留最新值的槽位（写任务按这个先后发），第 `i` 个手柄的震动是 `RUMBLE + i`
+const MEDIA_PATH: usize = 0;
+const DISPLAYS: usize = 1;
+const CURSOR: usize = 2;
+const RUMBLE: usize = 3;
 const SLOTS: usize = RUMBLE + MAX_GAMEPADS as usize;
 
 /// 一条消息在队列里怎么放
@@ -65,6 +66,7 @@ impl Place {
         };
         let queued = |before| Place::Queued { lane, before };
         match msg {
+            HostMsg::MediaPath { .. } => Place::Latest(MEDIA_PATH),
             HostMsg::Displays { .. } => Place::Latest(DISPLAYS),
             HostMsg::Hello(_) => queued(Some(DISPLAYS)),
             HostMsg::Cursor { .. } => Place::Latest(CURSOR),
@@ -80,6 +82,8 @@ impl Place {
             // 麦克风、防窥模式、手柄的状态很少变，跟在 Hello 后面按顺序发
             | HostMsg::Mic { .. }
             | HostMsg::Privacy { .. }
+            | HostMsg::Extension { .. }
+            | HostMsg::Applications { .. }
             | HostMsg::Gamepad { .. }
             | HostMsg::Files(_)
             | HostMsg::Disk(_)
@@ -359,6 +363,7 @@ mod tests {
             (displays("a"), SessionLane::Control),
             (hello("a"), SessionLane::Control),
             (notice(), SessionLane::Control),
+            (HostMsg::MediaPath { direct: true }, SessionLane::Control),
             (HostMsg::Bye(ByeReason::Kicked), SessionLane::Control),
             (
                 HostMsg::Mic {
@@ -414,7 +419,12 @@ mod tests {
         for t in 0..1000 {
             tx.send(&cursor(t % 2 == 0, 1)).unwrap();
             tx.send(&displays("x")).unwrap();
+            tx.send(&HostMsg::MediaPath { direct: t % 2 == 0 }).unwrap();
         }
+        assert!(matches!(
+            decode(&control.try_recv().unwrap()),
+            HostMsg::MediaPath { direct: false }
+        ));
         assert_eq!(drain(&mut control).len(), CONTROL_MESSAGES + 2);
     }
 

@@ -120,8 +120,12 @@ object Commands {
         audio: Boolean = false,
         privacy: Boolean = false,
         terminal: Boolean = false,
+        viewOnly: Boolean = false,
     ): JSONObject = options(resume, settings, hostKey, pairing, audio, privacy).put("cmd", "connect").put("code", code)
-        .apply { if (terminal) put("terminal", true) }
+        .apply {
+            if (terminal) put("terminal", true)
+            if (viewOnly) put("viewOnly", true)
+        }
 
     /** 连接选项（`ConnectOptions`） */
     fun options(resume: String?, settings: Quality, hostKey: String?, pairing: String?, audio: Boolean, privacy: Boolean): JSONObject =
@@ -137,6 +141,7 @@ object Commands {
     fun settings(sid: Int, q: Quality): JSONObject = cmd("settings", sid).put("settings", q.toJson())
     fun keyframe(sid: Int): JSONObject = cmd("keyframe", sid)
     fun display(sid: Int, index: Int): JSONObject = cmd("display", sid).put("index", index)
+    fun extend(sid: Int, on: Boolean): JSONObject = cmd("extend", sid).put("on", on)
     fun audio(sid: Int, enabled: Boolean): JSONObject = cmd("audio", sid).put("enabled", enabled)
 
     /** 打开 / 关闭对方的防窥模式（对方说过它的状态之后才有用，见 [RemoteSession.setPrivacy]） */

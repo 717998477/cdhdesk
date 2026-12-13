@@ -3,7 +3,7 @@
 //!
 //! # 终端会话
 //!
-//! 控制端在握手的介绍里说这是一个终端会话（[`crate::handshake::ControllerIntro::terminal`]）：被控端不采集画面和声音，
+//! 控制端在握手的介绍里说这是一个终端会话（[`crate::handshake::SessionMode::Terminal`]）：被控端不采集画面和声音，
 //! 不发显示器、光标这些，只发 [`crate::session::HostMsg::Hello`] 和终端的消息。被控端不提供终端（平台不支持、本机用户
 //! 关掉了"允许远程终端"）时在握手的决定里拒绝（[`crate::handshake::Refusal::TerminalUnavailable`]），控制端显示原因，
 //! 不自动重连。认证和桌面会话一样：配对过的、输对了配对码的控制端才进得来。

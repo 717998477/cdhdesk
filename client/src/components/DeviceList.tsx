@@ -1,0 +1,176 @@
+import { useEffect, useRef, useState } from "react";
+import { forgetDevice, openSession, openTerminal, renameDevice, restoreDevice } from "../lib/actions";
+import { api, type SavedDevice } from "../lib/api";
+import { bestCodec } from "../lib/codec";
+import { deviceTitle, fmtCode, matchDevice, relativeTime } from "../lib/devices";
+import { getLang, useT } from "../lib/i18n";
+import { sessionStateText } from "../lib/messages";
+import { matchPreset, presetName, presetSettings } from "../lib/presets";
+import type { DesktopMode, RemoteSession } from "../lib/session";
+import { isDesktop, useSession, useStore } from "../lib/store";
+import devicesIllustration from "./devices.svg";
+import { IconAppWindow, IconEye, IconHistory, IconMonitor, IconPencil, IconSearch, IconTerminal, IconTrash } from "./Icons";
+
+/** 网页版的列表只在本次访问中有效；不为显示历史额外存储设备数据。 */
+export function DeviceList() {
+  const t = useT();
+  const devices = useStore((s) => s.devices);
+  const saved = useStore((s) => s.devicesSaved);
+  const sessions = useStore((s) => s.sessions);
+  const disabled = useStore((s) => s.draft.busy || s.server.state !== "connected");
+  const preset = useStore((s) => s.draft.preset);
+  const mode = useStore((s) => s.draft.mode === "terminal" ? "desktop" : s.draft.mode);
+  const codec = bestCodec(useStore((s) => s.decoders));
+  const [query, setQuery] = useState("");
+  const [removed, setRemoved] = useState<SavedDevice | null>(null);
+  const search = useRef<HTMLInputElement>(null);
+  const web = api.kind === "web";
+  const open = new Map(sessions.filter(isDesktop).filter((s) => s.mode === mode).map((s) => [s.code, s]));
+  const shown = devices.filter((d) => matchDevice(d, query));
+
+  useEffect(() => {
+    if (!removed) return;
+    const timer = window.setTimeout(() => setRemoved(null), 6000);
+    return () => clearTimeout(timer);
+  }, [removed]);
+
+  return (
+    <section className="card devices" aria-labelledby="devices-title">
+      <header className="card-head">
+        <h2 id="devices-title" className="card-title">
+          <IconHistory size={21} />{t(web ? "devices.recent" : "devices.title")}
+          {devices.length > 0 && <span className="count">{devices.length}</span>}
+        </h2>
+        {(devices.length > 0 || query) && (
+          <search className="device-search">
+            <IconSearch size={16} />
+            <input type="search" name="devices" ref={search} value={query} autoComplete="off" spellCheck={false}
+              placeholder={t("devices.search")} aria-label={t("devices.search")}
+              onChange={(e) => setQuery(e.currentTarget.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape" && !e.nativeEvent.isComposing) setQuery("");
+              }} />
+          </search>
+        )}
+      </header>
+      {removed && (
+        <div className="undo-bar" role="status">
+          <span className="ellipsis">{t("devices.removed", { name: deviceTitle(removed) })}</span>
+          <button className="text-btn" onClick={() => {
+            restoreDevice(removed);
+            setRemoved(null);
+          }}>{t("devices.undo")}</button>
+        </div>
+      )}
+      {shown.length > 0 ? (
+        <ul className="device-grid" role="list">
+          {shown.map((d) => (
+            <DeviceItem key={d.code} device={d} session={mode === "application" ? undefined : open.get(d.code)} disabled={disabled}
+              mode={mode}
+              onOpen={() => void openSession(d.code, d.quality ?? presetSettings(preset, codec), { mode })}
+              onApp={() => void openSession(d.code, d.quality ?? presetSettings(preset, codec), { mode: "application" })}
+              onForget={() => {
+                forgetDevice(d.code);
+                setRemoved(d);
+              }} />
+          ))}
+        </ul>
+      ) : query ? (
+        <div className="devices-empty">
+          <p>{t("devices.noMatch")}</p>
+          <button className="text-btn" onClick={() => {
+            setQuery("");
+            search.current?.focus();
+          }}>{t("devices.clearSearch")}</button>
+        </div>
+      ) : (
+        <div className="devices-empty">
+          <img src={devicesIllustration} width="252" height="158" alt="" />
+          <div>
+            <h3>{t("devices.none")}</h3>
+            {saved && <p>{t("devices.empty")}</p>}
+          </div>
+        </div>
+      )}
+      {!saved && <p className="card-foot"><IconHistory size={16} />{t("devices.hintWeb")}</p>}
+    </section>
+  );
+}
+
+function DeviceItem({ device, session, disabled, mode, onOpen, onApp, onForget }: {
+  device: SavedDevice;
+  session?: RemoteSession;
+  disabled: boolean;
+  mode: DesktopMode;
+  onOpen: () => void;
+  onApp: () => void;
+  onForget: () => void;
+}) {
+  const t = useT();
+  useSession(session);
+  const [editing, setEditing] = useState(false);
+  const title = deviceTitle(device);
+  const action = mode === "application" ? t("apps.choose") : mode === "viewOnly" ? t("connect.viewOnly") : "";
+  const Icon = mode === "application" ? IconAppWindow : mode === "viewOnly" ? IconEye : IconMonitor;
+  const preset = device.quality && matchPreset(device.quality);
+  const status = session
+    ? session.state === "live" ? t("devices.open") : sessionStateText(session)
+    : relativeTime(device.lastUsed, Date.now(), getLang() === "zh" ? "zh-CN" : "en");
+  const quality = !session && device.quality && (preset ? presetName(preset) : t("connect.customQuality"));
+  const detail = [device.name !== title && device.name, device.os, fmtCode(device.code), status, quality].filter(Boolean).join(" · ");
+  const meta = (
+    <span className="device-sub">
+      {session && <span className={`dot ${session.state}`} />}
+      <span>{fmtCode(device.code)}</span>
+      {status && <span className="ellipsis">· {status}</span>}
+      {quality && <span className="ellipsis">· {quality}</span>}
+    </span>
+  );
+  return (
+    <li className={`device-item ${session ? "open" : ""}`}>
+      {editing ? (
+        <div className="device-meta">
+          <input className="device-rename" autoFocus defaultValue={title} maxLength={60} aria-label={t("devices.rename")}
+            onFocus={(e) => e.currentTarget.select()}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+              if (e.key === "Escape") e.currentTarget.value = title;
+              if (e.key === "Escape" || e.key === "Enter") {
+                e.preventDefault();
+                e.currentTarget.blur();
+              }
+            }}
+            onBlur={(e) => {
+              if (e.currentTarget.value !== title) renameDevice(device.code, e.currentTarget.value);
+              setEditing(false);
+            }} />
+          {meta}
+        </div>
+      ) : (
+        <>
+          <button className="device-open" title={action ? `${action} · ${detail}` : detail}
+            disabled={disabled && !session} onClick={onOpen}>
+            <span className="avatar"><Icon size={19} /></span>
+            <span className="device-meta">
+              {action && <span className="visually-hidden">{action} </span>}
+              <span className="device-name ellipsis">{title}</span>
+              {meta}
+            </span>
+          </button>
+          <div className="device-actions">
+            {mode === "desktop" && /windows/i.test(device.os) && (
+              <button className="icon-btn" title={t("apps.choose")} aria-label={`${t("apps.choose")} ${title}`}
+                disabled={disabled} onClick={onApp}><IconAppWindow size={17} /></button>
+            )}
+            {mode !== "viewOnly" && <button className="icon-btn" title={t("devices.terminal")} aria-label={`${t("devices.terminal")} ${title}`}
+              disabled={disabled} onClick={() => void openTerminal(device.code)}><IconTerminal size={16} /></button>}
+            <button className="icon-btn" title={t("devices.rename")} aria-label={`${t("devices.rename")} ${title}`}
+              onClick={() => setEditing(true)}><IconPencil size={15} /></button>
+            <button className="icon-btn" title={t("devices.forget")} aria-label={`${t("devices.forget")} ${title}`}
+              onClick={onForget}><IconTrash size={16} /></button>
+          </div>
+        </>
+      )}
+    </li>
+  );
+}

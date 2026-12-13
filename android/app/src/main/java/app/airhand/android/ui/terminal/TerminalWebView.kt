@@ -36,7 +36,8 @@ class TerminalWebView(app: Context, fontSize: Int, private val listener: Listene
         fun onReady(cols: Int, rows: Int, measured: Boolean)
 
         /** 要发给终端的输入 */
-        fun onData(data: String)
+        fun onData(term: Int, data: String)
+        fun onScroll(scrolled: Boolean)
 
         /** 终端的大小（字符数）变了 */
         fun onSize(cols: Int, rows: Int)
@@ -120,7 +121,8 @@ class TerminalWebView(app: Context, fontSize: Int, private val listener: Listene
                 pending.clear()
                 listener.onReady(m.optInt("cols"), m.optInt("rows"), m.optBoolean("measured"))
             }
-            "data" -> m.optString("d").takeIf { it.isNotEmpty() }?.let(listener::onData)
+            "data" -> m.optString("d").takeIf { it.isNotEmpty() }?.let { listener.onData(m.optInt("term"), it) }
+            "scroll" -> listener.onScroll(m.optBoolean("scrolled"))
             "size" -> listener.onSize(m.optInt("cols"), m.optInt("rows"))
             "ack" -> listener.onAck(m.optInt("term"), m.optLong("offset"))
             "tap" -> listener.onTap()

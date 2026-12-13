@@ -215,7 +215,10 @@ impl Broker {
 
     /// 现在的接入令牌（空字符串：不检查客户端带没带令牌）
     pub fn access_token(&self) -> String {
-        self.access.read().map(|t| t.trim().to_string()).unwrap_or_default()
+        self.access
+            .read()
+            .map(|t| t.trim().to_string())
+            .unwrap_or_default()
     }
 
     /// 客户端这次 Hello 带的令牌对不对。没开接入令牌时谁都放行

@@ -205,6 +205,7 @@ pub(crate) async fn run(mut s: Session) {
             round,
             addrs: ours,
             cert: hub.cert.fingerprint,
+            punch: None,
         };
         if s.out.send(&HostMsg::Direct(offer)).is_err() {
             return;
@@ -216,7 +217,7 @@ pub(crate) async fn run(mut s: Session) {
                 info!(
                     session_id = s.session_id,
                     peer = %conn.remote_address(),
-                    "direct path established"
+                    "direct connection established, media path not yet selected"
                 );
                 serve(&mut s, conn, first).await
             }
@@ -265,7 +266,7 @@ async fn establish(s: &mut Session, round: u32) -> Option<(Connection, RecvStrea
     let punch = async {
         for _ in 0..PUNCHES {
             for a in &addrs {
-                hub.punch.send(*a);
+                hub.punch.send(*a, answer.punch);
             }
             tokio::time::sleep(PUNCH_EVERY).await;
         }
@@ -332,6 +333,8 @@ async fn serve(s: &mut Session, conn: Connection, first: RecvStream) -> bool {
             return false;
         }
     }
+    // 直连已接上，但还没有量过往返时延，媒体仍走中转。
+    select_media(s, Via::Relay);
     let mut sel = Selector::default();
     // 往这条直连上写画面失败了（之前报告的都是别的直连的）
     let mut broken = s.paths.broken();
@@ -389,10 +392,16 @@ async fn serve(s: &mut Session, conn: Connection, first: RecvStream) -> bool {
     true
 }
 
+/// 控制通道可靠有序，且中转上始终有一份。即使直连刚断、画面不动，控制端也能跟上选路。
+fn select_media(s: &Session, via: Via) {
+    let direct = s.paths.set_media(via);
+    let _ = s.out.send(&HostMsg::MediaPath { direct });
+}
+
 /// 换路：画面、声音的写任务下一帧走新的路，告诉平台的码率控制（新的路时延不一样；断了的话在途的帧不会确认了），
 /// 断了的话要一个关键帧（接收端不再等断在直连上的帧）
 fn apply(s: &Session, sw: Switch) {
-    s.paths.set_media(sw.to);
+    select_media(s, sw.to);
     if let Some(acks) = s.acks.get() {
         acks.path_changed(sw.lost);
     }

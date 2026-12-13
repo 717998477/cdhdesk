@@ -169,6 +169,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     private var shortcutsInputView: UIInputView!
 
     private var zoom: CGFloat = 1
+    private var wasExtending = false
     private var offset: CGPoint = .zero
     private var keyboardHeight: CGFloat = 0
     /// 刚才系统键盘（连上面那排特殊键）有多高：快捷键面板和它一样高，换的时候画面不跳
@@ -221,7 +222,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
 
     /// 被控端的光标隐藏了（游戏里转视角）或者锁定了鼠标：发相对移动
     private var relative: Bool {
-        guard !session.os.isPhone else { return false }
+        guard !session.viewOnly, !session.os.isPhone else { return false }
         if session.mouseLock { return true }
         return !session.cursor.visible && !session.cursor.inFrame && !lockSuspended
     }
@@ -345,7 +346,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         // 开关、对方的说法变了：画面上的手柄再发不出去时重新说
         screenPadTold = false
         gamepads.refuse = state?.usable != true
-        gamepads.active = onScreen && session.phase == .live && state != nil && session.gamepadEnabled
+        gamepads.active = !session.viewOnly && onScreen && session.phase == .live && state != nil && session.gamepadEnabled
     }
 
     /// 在手柄上按了按钮，对方却接不了：说一声为什么（对方每说一次状态只说一次）
@@ -386,7 +387,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { if let l = self.app.games.active(self.session.code) { self.editGame(l) } }
         }
         #endif
-        if !app.settings.tipsShown {
+        if !session.viewOnly && !app.settings.tipsShown {
             app.settings.tipsShown = true
             showTips()
         }
@@ -452,6 +453,9 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         _ = session.videoSize
         _ = session.mouseLock
         _ = session.hello
+        let extending = session.extensionState == .on
+        if extending && !wasExtending { fitScreen() }
+        wasExtending = extending
         _ = app.settings.navKeys
         updateMode()
         updateOrientation()
@@ -465,7 +469,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     }
 
     private func gameChanged() {
-        let l = session.os.isPhone ? nil : app.games.active(session.code)
+        let l = session.viewOnly || session.os.isPhone ? nil : app.games.active(session.code)
         game.apply(l)
         gestures.lookGain = l.map { CGFloat($0.lookSpeed) }
         // 关掉了游戏按键、换成了没有手柄的方案：对方拔掉画面上的手柄（收起、松开时只是放回原位）
@@ -592,7 +596,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     }
 
     private func updateNavBar() {
-        let show = session.os.isPhone && session.os != .ios && app.settings.navKeys
+        let show = !session.viewOnly && session.os.isPhone && app.settings.navKeys
             && (session.hello?.actions.contains(.back) ?? false)
         if show, navHost == nil {
             let h = UIHostingController(rootView: NavKeysBar(action: { [weak self] a in
@@ -651,7 +655,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     private func updateCursorLayer() {
         let c = session.cursor
         let mouse = hoverPoint != nil
-        let show = session.phase == .live && !session.os.isPhone && !relative && c.visible
+        let show = !session.viewOnly && session.phase == .live && session.extensionState != .on && !session.os.isPhone && !relative && c.visible
             && (gestures.mode == .trackpad || mouse) && (!c.inFrame || app.settings.localCursor)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -686,7 +690,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     // ───────────────────────────── 触摸 ─────────────────────────────
 
     func touches(_ set: Set<UITouch>, _ event: UIEvent?, _ phase: UITouch.Phase) {
-        // 只能看的（对方是 iPhone / iPad）也照样处理手势：双指缩放本机的画面，发出去的输入在会话那里丢掉
+        // 仅观看也照样处理手势：双指缩放本机的画面，发出去的输入在会话那里丢掉
         guard session.phase == .live else { return }
         var fingers: [UITouch] = []
         for t in set {
@@ -865,6 +869,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
 
     func setKeyboard(_ on: Bool) {
         if on {
+            guard !session.viewOnly else { return }
             game.releaseAll()
             keyField.becomeFirstResponder()
         } else {
@@ -1060,7 +1065,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
 
     func pointerInteraction(_ interaction: UIPointerInteraction, styleFor region: UIPointerRegion) -> UIPointerStyle? {
-        session.phase == .live && !session.os.isPhone ? .hidden() : nil
+        session.phase == .live && !session.viewOnly && !session.os.isPhone ? .hidden() : nil
     }
 
     // ───────────────────────────── 菜单 ─────────────────────────────

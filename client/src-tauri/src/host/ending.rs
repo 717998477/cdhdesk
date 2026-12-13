@@ -9,17 +9,17 @@
 //! * **本机有人要用电脑**：防窥挡着本机的键盘鼠标时有人按了键、点了鼠标（[`local_input`]）。断线了在等的不再等，
 //!   马上算；还连着的不管，不过之后 [`PRESENT`] 里断线了也不等。控制端的应用被杀掉（手机上划掉后台）时
 //!   发不出断开，中转要过 10 秒左右才发现它不在了，再等重连的话本机的人要对着黑屏等快一分钟。
-//!   远程控制结束时照样先锁屏，本机的人看到的只是锁屏界面；控制端重连上来时防窥照样打开（握手里带着）。
+//!   远程控制结束时照样按设置决定是否锁屏；控制端重连上来时防窥照样打开（握手里带着）。
 //!
 //! 结束的时候：
 //!
 //! * 还有别的会话（还有人在控制）：不锁屏。断开的这个打开了防窥模式（别人都没开）的话退出防窥
 //!   （[`virtual_display::release_privacy`]；还有断线的在等重连时等它们）；
-//! * 一个会话都没有了：**先锁屏**（托盘菜单里的"结束远程后锁屏"，默认开，见 [`lock_on_end`]），等锁屏界面出来，
-//!   **再退出防窥模式**。
+//! * 一个会话都没有了：默认直接退出防窥模式。打开了"结束远程后锁屏"（见 [`lock_on_end`]）时，
+//!   **先锁屏**，等锁屏界面出来，**再退出防窥模式**。
 //!   反过来的话，本机的显示器恢复之后、锁屏之前，那一下本机的桌面就露出来了。
 //!
-//! 被控端停下来（退出、升级、卸载、关机）时还有远程控制（连着的、断线了在等的）也算结束：锁屏，
+//! 被控端停下来（退出、升级、卸载、关机）时还有远程控制（连着的、断线了在等的）也算结束：按设置决定是否锁屏，
 //! 之后 `virtual_display::shutdown` 恢复本机的显示器（[`shutdown`]）。
 //!
 //! 锁屏：Windows 是 `LockWorkStation`（系统服务里的被控端以 SYSTEM 身份运行在用户的会话里，也锁得了；
@@ -64,7 +64,7 @@ enum Action {
     Wait(u64),
     /// 还有别的会话：只退出防窥（打开它的都走了的话）
     Release,
-    /// 远程控制结束了：锁屏，再退出防窥
+    /// 远程控制结束了：按设置决定是否锁屏，再退出防窥
     End,
 }
 
@@ -153,7 +153,7 @@ impl State {
         }
     }
 
-    /// 被控端要停下来了：还有远程控制的话要锁屏
+    /// 被控端要停下来了：返回是否还有远程控制
     fn stop(&mut self) -> bool {
         if self.stopping {
             return false;
@@ -224,8 +224,8 @@ fn leave(session_id: u64, clean: bool) {
 }
 
 /// 防窥模式挡住了本机的人按键、点鼠标、滚滚轮（Windows 的低级钩子、macOS 的事件监听在自己的线程上调用，
-/// 见 `virtual_display`）：本机有人要用电脑。断线了在等重连的控制端不再等：一个会话都不剩了就锁屏、
-/// 退出防窥；还连着的控制端不管（见模块说明）
+/// 见 `virtual_display`）：本机有人要用电脑。断线了在等重连的控制端不再等：一个会话都不剩了就结束
+/// 远程控制；还连着的控制端不管（见模块说明）
 pub fn local_input() {
     let action = state().local_input(Instant::now());
     if action != Action::Nothing {
@@ -264,7 +264,7 @@ fn spawn(f: impl FnOnce() + Send + 'static) {
     }
 }
 
-/// 结束远程后锁屏：启动时按 config.toml 的 `lock_on_end`，托盘菜单里切换的马上生效（[`set_lock_on_end`]）
+/// 结束远程后锁屏：启动时按 config.toml 的 `lock_on_end`，设置里切换的马上生效（[`set_lock_on_end`]）
 static LOCK_ON_END: LazyLock<AtomicBool> =
     LazyLock::new(|| AtomicBool::new(crate::config::settings().lock_on_end));
 
@@ -291,7 +291,7 @@ fn lock() {
     imp::lock();
 }
 
-/// 被控端要停下来了（在 `virtual_display::shutdown` 之前调用）：还有远程控制的话锁屏（见模块说明）
+/// 被控端要停下来了（在 `virtual_display::shutdown` 之前调用）：还有远程控制的话按设置决定是否锁屏（见模块说明）
 pub fn shutdown() {
     if state().stop() {
         info!("stopping with a remote control going on");

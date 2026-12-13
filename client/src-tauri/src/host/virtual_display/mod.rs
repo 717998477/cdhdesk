@@ -8,6 +8,11 @@
 //! 虚拟显示器补上（"补屏"）；显示器回来了就停用它。会话开始时没有显示器的话，会话等它出来再开始
 //! （见 `host::session`）。
 //!
+//! # 无线扩展屏
+//!
+//! 保留本机显示器和键鼠。申请的会话共用一块独立的虚拟显示器，只有这些会话自动切过去。最后一个使用者
+//! 关闭或断开就回到正常的补屏策略（不为扩展屏等重连）。防窥优先，打开时取消所有扩展请求。
+//!
 //! # 防窥模式
 //!
 //! 控制端打开防窥模式时（见 `airhand_proto::session` 的"防窥模式"），启用虚拟显示器，只留它在桌面上、撤下本机所有的
@@ -38,6 +43,8 @@
 
 #[cfg(windows)]
 mod block;
+#[cfg(windows)]
+pub(crate) use block::blocking_input;
 #[cfg(target_os = "macos")]
 mod curtain;
 #[cfg(windows)]
@@ -51,11 +58,11 @@ mod plan;
 #[cfg(windows)]
 mod topology;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Condvar, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-use airhand_proto::session::PrivacyState;
+use airhand_proto::session::{ExtensionState, PrivacyState};
 use tokio::sync::watch;
 
 /// 这个平台有防窥模式（告诉控制端它的状态，控制端才显示这个开关）
@@ -108,6 +115,8 @@ struct Hub {
 struct Wanted {
     /// 有哪些会话
     sessions: HashSet<u64>,
+    /// 要用扩展屏的会话。失败的只记着状态，不再占着屏
+    extensions: HashMap<u64, Extension>,
     /// 打开了防窥的会话
     holders: HashSet<u64>,
     /// 打开防窥的会话都结束了：接着开着，直到 [`release_privacy`]（最多到这个时刻，见模块说明）
@@ -136,9 +145,75 @@ struct Wanted {
     stopping: bool,
 }
 
+#[derive(Debug, Clone, Copy)]
+enum Extension {
+    Starting(Instant),
+    On,
+    Failed,
+}
+
 impl Wanted {
     fn privacy(&self, now: Instant) -> bool {
         !self.holders.is_empty() || self.linger.is_some_and(|t| now < t)
+    }
+
+    #[cfg(any(windows, target_os = "macos", test))]
+    fn extending(&self) -> bool {
+        self.extensions
+            .values()
+            .any(|s| !matches!(s, Extension::Failed))
+    }
+
+    fn set_extension(&mut self, id: u64, on: bool, now: Instant) {
+        if !on {
+            self.extensions.remove(&id);
+            return;
+        }
+        if !self.sessions.contains(&id)
+            || !self.usable
+            || !self.running
+            || self.privacy(now)
+            || self.on
+        {
+            return;
+        }
+        // 重复的打开请求不能推迟超时
+        if matches!(self.extensions.get(&id), None | Some(Extension::Failed)) {
+            self.extensions.insert(id, Extension::Starting(now));
+        }
+    }
+
+    /// 设备启用并不等于有第二块屏：采集列表里确认有独立的虚拟显示器才算成功。插拔时可能短暂消失。
+    fn extension(&mut self, id: u64, ready: bool, now: Instant) -> ExtensionState {
+        if !self.usable || !self.running {
+            self.extensions.remove(&id);
+            return ExtensionState::Unavailable;
+        }
+        if self.privacy(now) || self.on {
+            return ExtensionState::Privacy;
+        }
+        let Some(state) = self.extensions.get_mut(&id) else {
+            return ExtensionState::Off;
+        };
+        match *state {
+            Extension::Failed => ExtensionState::Failed,
+            _ if ready => {
+                *state = Extension::On;
+                ExtensionState::On
+            }
+            Extension::Starting(start) if now.duration_since(start) >= APPEAR_WAIT => {
+                tracing::warn!(session_id = id, "no independent virtual display appeared");
+                *state = Extension::Failed;
+                self.poke();
+                ExtensionState::Failed
+            }
+            _ => {
+                if matches!(state, Extension::On) {
+                    *state = Extension::Starting(now);
+                }
+                ExtensionState::Starting
+            }
+        }
     }
 
     #[cfg(any(windows, target_os = "macos"))]
@@ -201,11 +276,29 @@ fn publish(w: &Wanted) {
         (PrivacyState::Off, None)
     };
     let p = Privacy { state, detail };
-    HUB.privacy.send_if_modified(|old| {
+    let changed = HUB.privacy.send_if_modified(|old| {
         let changed = *old != p;
         *old = p;
         changed
     });
+    if changed {
+        // 防窥也会改变扩展屏的可用性
+        displays_changed();
+    }
+}
+
+fn displays_changed() {
+    HUB.displays.send_modify(|g| *g = g.wrapping_add(1));
+}
+
+/// 驱动、显示设置出错：只放弃扩展屏，不影响补屏和防窥
+#[cfg(any(windows, target_os = "macos"))]
+fn fail_extension() {
+    let mut w = HUB.wants.lock().unwrap();
+    for state in w.extensions.values_mut() {
+        *state = Extension::Failed;
+    }
+    displays_changed();
 }
 
 /// 防窥没能打开（由管理线程调用）：不再要它，告诉控制端为什么
@@ -270,6 +363,7 @@ impl Lease {
         w.failed = None;
         w.linger = None;
         if on {
+            w.extensions.clear();
             w.holders.insert(self.session_id);
         } else {
             w.holders.clear();
@@ -281,6 +375,22 @@ impl Lease {
         );
         publish(&w);
         w.poke();
+    }
+
+    /// 为这个会话申请 / 释放无线扩展屏。管理线程改显示设置，会话独立地确认自己能采集到它
+    pub fn set_extension(&self, on: bool) {
+        let mut w = HUB.wants.lock().unwrap();
+        w.set_extension(self.session_id, on, Instant::now());
+        w.poke();
+    }
+
+    pub fn extension(&self, ready: bool) -> Option<ExtensionState> {
+        cfg!(any(windows, target_os = "macos")).then(|| {
+            HUB.wants
+                .lock()
+                .unwrap()
+                .extension(self.session_id, ready, Instant::now())
+        })
     }
 
     /// 防窥模式的状态；这个平台没有防窥模式时为 `None`（不告诉控制端，它就不显示这个开关）
@@ -309,6 +419,7 @@ impl Drop for Lease {
         let now = Instant::now();
         let mut w = HUB.wants.lock().unwrap();
         w.sessions.remove(&self.session_id);
+        w.extensions.remove(&self.session_id);
         if w.holders.remove(&self.session_id) && w.holders.is_empty() {
             // 打开防窥的都走了：接着开着，远程控制结束了才关（先锁屏，或者给断线的重连的时间，见 host::ending）
             w.linger = Some(now + PRIVACY_HOLD_MAX);
@@ -407,21 +518,46 @@ pub fn cover_generation() -> u64 {
     curtain::cover_generation()
 }
 
-/// 补屏的虚拟显示器在桌面上的名字（和 `DisplayInfo::name` 一样，例如 `DISPLAY19`）；没在补屏（没有它、开着防窥）时
-/// 为 `None`。本机的显示器回到桌面上之后它马上就要停用：会话不再跟着它（见 `host::session`）。要查显示设置，
-/// 放在不挡异步任务的线程上调用
-pub fn filling_in() -> Option<String> {
-    #[cfg(windows)]
-    {
-        if HUB.wants.lock().unwrap().privacy(Instant::now()) {
-            return None;
+/// 和 `DisplayInfo::name` 一样的名字。不根据序号猜哪一块是我们的：用户可能同时插拔、重排其它屏。
+#[derive(Default)]
+pub struct VirtualScreen {
+    pub fill_in: Option<String>,
+    pub extension: Option<String>,
+}
+
+/// 要查显示设置，放在不挡异步任务的线程上调用。防窥的屏既不是补屏，也不是扩展屏。
+pub fn virtual_screen() -> VirtualScreen {
+    #[cfg(any(windows, target_os = "macos"))]
+    let extending = {
+        let w = HUB.wants.lock().unwrap();
+        if w.privacy(Instant::now()) || w.on {
+            return VirtualScreen::default();
         }
-        topology::virtual_name()
+        w.extending()
+    };
+    #[cfg(windows)]
+    if extending {
+        VirtualScreen {
+            fill_in: None,
+            extension: topology::extended_name(),
+        }
+    } else {
+        VirtualScreen {
+            fill_in: topology::virtual_name(),
+            extension: None,
+        }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
     {
-        None
+        VirtualScreen {
+            fill_in: None,
+            extension: mac::current()
+                .filter(|_| extending)
+                .map(|id| format!("Display {id}")),
+        }
     }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    VirtualScreen::default()
 }
 
 /// 进程启动时（还没有会话）、卸载时：上次意外退出没恢复的恢复掉（见模块说明）
@@ -459,6 +595,65 @@ fn sessions() -> std::collections::HashMap<u64, bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extension_is_per_session_and_times_out_without_a_second_display() {
+        let mut w = Wanted {
+            running: true,
+            usable: true,
+            sessions: HashSet::from([1, 2]),
+            ..Wanted::default()
+        };
+        let now = Instant::now();
+        w.set_extension(3, true, now);
+        assert!(!w.extending(), "not a live session");
+        w.set_extension(1, true, now);
+        assert_eq!(w.extension(1, false, now), ExtensionState::Starting);
+        assert_eq!(w.extension(2, true, now), ExtensionState::Off);
+        assert_eq!(w.extension(1, true, now), ExtensionState::On);
+        w.set_extension(2, true, now);
+        assert_eq!(w.extension(2, true, now), ExtensionState::On);
+        w.set_extension(1, false, now);
+        assert!(w.extending(), "second session is still using it");
+        assert_eq!(w.extension(1, true, now), ExtensionState::Off);
+        assert_eq!(w.extension(2, false, now), ExtensionState::Starting);
+        w.set_extension(2, true, now + APPEAR_WAIT);
+        assert_eq!(
+            w.extension(2, false, now + APPEAR_WAIT),
+            ExtensionState::Failed
+        );
+        assert!(!w.extending());
+        assert_eq!(
+            w.extension(2, true, now + APPEAR_WAIT),
+            ExtensionState::Failed
+        );
+        w.set_extension(2, true, now + APPEAR_WAIT);
+        assert_eq!(w.extension(2, true, now + APPEAR_WAIT), ExtensionState::On);
+    }
+
+    #[test]
+    fn extension_cannot_override_privacy_or_use_a_missing_driver() {
+        let now = Instant::now();
+        let mut w = Wanted {
+            running: true,
+            sessions: HashSet::from([1]),
+            ..Wanted::default()
+        };
+        w.set_extension(1, true, now);
+        assert_eq!(w.extension(1, true, now), ExtensionState::Unavailable);
+        w.usable = true;
+        w.holders.insert(2);
+        w.set_extension(1, true, now);
+        assert_eq!(w.extension(1, true, now), ExtensionState::Privacy);
+        w.holders.clear();
+        w.linger = Some(now + PRIVACY_HOLD_MAX);
+        w.set_extension(1, true, now);
+        assert!(!w.extending());
+        assert_eq!(
+            w.extension(1, true, now + PRIVACY_HOLD_MAX),
+            ExtensionState::Off
+        );
+    }
 
     /// 开不了防窥（Windows 没装驱动、没有权限，macOS 没有"辅助功能"权限）：开关防窥什么也不做，会话进出照常记着
     #[test]

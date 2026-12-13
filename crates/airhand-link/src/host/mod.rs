@@ -45,7 +45,6 @@ pub(crate) fn call_remote_disk(session_id: u64, disk: crate::controller::disk::D
     }
 }
 
-
 mod streams;
 pub mod terminal;
 mod write;

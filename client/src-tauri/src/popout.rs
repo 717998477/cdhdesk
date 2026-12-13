@@ -38,12 +38,19 @@ pub fn on_new_window(
         warn!(label, "popout window already exists");
         return NewWindowResponse::Deny;
     }
+    let application = label.starts_with("popout-app-");
+    let size = features.size().filter(|_| application);
+    let (min_w, min_h) = if application {
+        (260., 160.)
+    } else {
+        (480., 300.)
+    };
     // 先不显示：摆好位置再显示，免得先在控制台上面闪一下
     let builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(blank()))
         // 和控制台共用 WebView 的环境（Windows）、配置（macOS）、关联的 webview（Linux），界面才能访问它
         .window_features(features)
         .title("Airhand")
-        .min_inner_size(480.0, 300.0)
+        .min_inner_size(min_w, min_h)
         .visible(false)
         .disable_drag_drop_handler()
         .background_color(Color(5, 6, 10, 255))
@@ -57,7 +64,7 @@ pub fn on_new_window(
     let builder = builder.incognito(true);
     match builder.build() {
         Ok(window) => {
-            place(app, &window);
+            place(app, &window, size);
             let _ = window.show();
             let _ = window.set_focus();
             NewWindowResponse::Create { window }
@@ -107,7 +114,7 @@ pub fn close_all(app: &AppHandle) {
 
 /// 新窗口放在哪：本机有好几个显示器时放到控制台不在、也还没有弹出窗口的那个显示器上（都有了就是控制台不在的那个），
 /// 只有一个显示器时放在控制台所在的显示器上。占那个显示器可用区域的 [`SHARE`]，居中
-fn place(app: &AppHandle, window: &WebviewWindow) {
+fn place(app: &AppHandle, window: &WebviewWindow, size: Option<tauri::LogicalSize<f64>>) {
     let monitors = window.available_monitors().unwrap_or_default();
     let console = app
         .get_webview_window(crate::CONSOLE)
@@ -130,8 +137,22 @@ fn place(app: &AppHandle, window: &WebviewWindow) {
         return;
     };
     let area = target.work_area();
-    let w = (f64::from(area.size.width) * SHARE).round() as u32;
-    let h = (f64::from(area.size.height) * SHARE).round() as u32;
+    let (w, h) = match size {
+        Some(s) if s.width > 0. && s.height > 0. => {
+            let scale = target
+                .scale_factor()
+                .min(f64::from(area.size.width) * 0.9 / s.width)
+                .min(f64::from(area.size.height) * 0.85 / s.height);
+            (
+                (s.width * scale).round() as u32,
+                (s.height * scale).round() as u32,
+            )
+        }
+        _ => (
+            (f64::from(area.size.width) * SHARE).round() as u32,
+            (f64::from(area.size.height) * SHARE).round() as u32,
+        ),
+    };
     let x = area.position.x + ((area.size.width - w) / 2) as i32;
     let y = area.position.y + ((area.size.height - h) / 2) as i32;
     // 先挪过去再改大小：两个显示器的缩放不一样时，挪过去之后系统会按新的缩放改一次大小

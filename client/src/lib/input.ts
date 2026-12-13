@@ -161,6 +161,7 @@ export class RemoteInput {
   onModeChange: (() => void) | null = null;
   /** 鼠标模式变了（工具栏、快捷键）：会话据此让对方画不画光标、记进我的设备 */
   onMouseMode: ((mode: MouseMode) => void) | null = null;
+  allowGame = true;
   /**
    * 粘贴键先让浏览器触发 paste 事件（网页版：里面可能有这里复制的文件，见 files.ts），这个键等它处理完再发。
    * 不设置时粘贴键和别的键一样直接发（桌面版的剪贴板由 Rust 端自己同步）
@@ -566,7 +567,7 @@ export class RemoteInput {
         setTimeout(() => this.enqueue([{ type: "key", code, down: true }], true), 0);
         return;
       }
-      if (isLockShortcut(e)) {
+      if (this.allowGame && isLockShortcut(e)) {
         if (!e.repeat) this.toggleGame();
         this.swallowed.add(code);
         return;

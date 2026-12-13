@@ -1,29 +1,90 @@
-//! 连中转用的 UDP socket：quinn 照常用它收发；打洞时从**同一个** socket 发几个字节（同一个本地端口，
-//! 也就是服务器看到的那个 NAT 映射），对方的 NAT 才认得出来、放行之后的直连。
+//! 连中转用的 UDP socket：quinn 照常用它收发；打洞也用**同一个** socket。即使本地端口不变，
+//! NAT 分给直连的公网端口也可能不同于中转看到的端口。控制端在这里认出本轮的打洞包，学习实际来源。
 //!
 //! socket 是双栈的（IPv6，同时收发 IPv4）：中转走哪种地址都行，直连也能两种地址都试（见 [`super::candidates`]）。
 //! 系统不让开双栈的（关掉了 IPv6）退回按中转的地址族开。收发缓冲区调大了（见 [`crate::udp`]）。
 
+use std::collections::HashMap;
 use std::io::{self, IoSliceMut};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
-use std::sync::Arc;
-use std::task::{Context, Poll};
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, ready};
 
 use quinn::udp::{RecvMeta, Transmit};
 use quinn::{AsyncUdpSocket, Runtime, UdpPoller};
+use tokio::sync::mpsc;
 
-/// 打洞包：几个字节，第一个字节是 0。不是 QUIC 包（QUIC 的短包头后面至少还有 8 字节的连接 ID），
-/// 对方的 quinn 收到了直接丢掉，也不会回一个无状态重置
+/// 不是 QUIC 包。带随机标记也只有 20 字节，短于 QUIC 无状态重置的最小长度。
 const PUNCH: [u8; 4] = [0, b'a', b'h', b'p'];
+type Token = [u8; 16];
+const TAGGED_LEN: usize = PUNCH.len() + size_of::<Token>();
+/// 每轮至多额外尝试两个实际收到打洞包的端口，不猜端口。
+const MAX_LEARNED: usize = 2;
+
+/// 标记经加密控制通道交给对方，但会明文出现在 UDP 包里。只接受对方已公告的 IP，
+/// 不让重放把 QUIC 握手引向任意地址；连接仍须通过证书指纹校验。
+#[derive(Debug)]
+struct Listener {
+    known: Vec<SocketAddr>,
+    remaining: usize,
+    tx: mpsc::Sender<SocketAddr>,
+}
+
+impl Listener {
+    fn observe(&mut self, from: SocketAddr) {
+        let from = super::canonical(from);
+        if self.remaining == 0
+            || from.port() == 0
+            || self.known.contains(&from)
+            || !self.known.iter().any(|a| a.ip() == from.ip())
+        {
+            return;
+        }
+        self.known.push(from);
+        self.remaining -= 1;
+        let _ = self.tx.try_send(from);
+    }
+}
+
+/// 每个会话每轮一个。选中连接、超时、新一轮或会话取消时立即注销。
+pub(super) struct Listening<'a> {
+    socket: &'a PunchSocket,
+    pub token: Token,
+    pub learned: mpsc::Receiver<SocketAddr>,
+}
+
+impl Drop for Listening<'_> {
+    fn drop(&mut self) {
+        self.socket.listeners.lock().unwrap().remove(&self.token);
+    }
+}
 
 /// 包了一层的 socket：除了打洞，什么都原样交给 quinn 自己的实现
 #[derive(Debug)]
 struct PunchSocket {
     inner: Arc<dyn AsyncUdpSocket>,
+    listeners: Mutex<HashMap<Token, Listener>>,
     /// 测试用：只往这个地址发，发给别处的悄悄丢掉（模拟直连断了）
     #[cfg(feature = "test-hooks")]
-    only_to: std::sync::Mutex<Option<SocketAddr>>,
+    only_to: Mutex<Option<SocketAddr>>,
+}
+
+impl PunchSocket {
+    fn inspect(&self, buf: &[u8], meta: &RecvMeta) {
+        // 通常只有一个数据报。GRO 可能把同一来源的多个包合在一起，最后一个还可能短一些。
+        if meta.len != TAGGED_LEN && meta.len <= meta.stride {
+            return;
+        }
+        for packet in buf[..meta.len].chunks(meta.stride.max(1)) {
+            if packet.len() == TAGGED_LEN && packet.starts_with(&PUNCH) {
+                let token = &packet[PUNCH.len()..];
+                if let Some(l) = self.listeners.lock().unwrap().get_mut(token) {
+                    l.observe(meta.addr);
+                }
+            }
+        }
+    }
 }
 
 impl AsyncUdpSocket for PunchSocket {
@@ -50,7 +111,12 @@ impl AsyncUdpSocket for PunchSocket {
         bufs: &mut [IoSliceMut<'_>],
         meta: &mut [RecvMeta],
     ) -> Poll<io::Result<usize>> {
-        self.inner.poll_recv(cx, bufs, meta)
+        let n = ready!(self.inner.poll_recv(cx, bufs, meta))?;
+        for (buf, m) in bufs.iter().zip(meta.iter()).take(n) {
+            self.inspect(buf, m);
+        }
+        // 不另开读任务，也不改 quinn 的批次、分段和其他包。quinn 会丢掉这些短包。
+        Poll::Ready(Ok(n))
     }
 
     fn local_addr(&self) -> io::Result<SocketAddr> {
@@ -75,8 +141,27 @@ impl AsyncUdpSocket for PunchSocket {
 pub struct Punch(Arc<PunchSocket>);
 
 impl Punch {
+    /// 先登记再回答候选，以免错过比握手更早到达的打洞包。
+    pub(super) fn listen(&self, addrs: &[SocketAddr]) -> Listening<'_> {
+        let token = rand::random();
+        let (tx, learned) = mpsc::channel(MAX_LEARNED);
+        self.0.listeners.lock().unwrap().insert(
+            token,
+            Listener {
+                known: addrs.to_vec(),
+                remaining: MAX_LEARNED,
+                tx,
+            },
+        );
+        Listening {
+            socket: &self.0,
+            token,
+            learned,
+        }
+    }
+
     /// 往 `to` 发一个打洞包（打开本端 NAT 上通往它的映射）。发不出去就算了：过一会儿还会再发
-    pub(crate) fn send(&self, to: SocketAddr) {
+    pub(super) fn send(&self, to: SocketAddr, token: Option<Token>) {
         // 双栈的 socket 只认 IPv6 的地址（IPv4 写成映射地址），quinn 自己发的包也是这样
         let to = match (to, self.0.local_addr()) {
             (SocketAddr::V4(v4), Ok(SocketAddr::V6(_))) => {
@@ -84,10 +169,18 @@ impl Punch {
             }
             _ => to,
         };
+        let mut tagged = [0; TAGGED_LEN];
+        let contents = if let Some(token) = token {
+            tagged[..PUNCH.len()].copy_from_slice(&PUNCH);
+            tagged[PUNCH.len()..].copy_from_slice(&token);
+            &tagged[..]
+        } else {
+            &PUNCH[..]
+        };
         let _ = self.0.try_send(&Transmit {
             destination: to,
             ecn: None,
-            contents: &PUNCH,
+            contents,
             segment_size: None,
             src_ip: None,
         });
@@ -118,8 +211,57 @@ pub(crate) fn bind(peer: SocketAddr) -> io::Result<Bound> {
     })?;
     let socket = Arc::new(PunchSocket {
         inner: runtime.wrap_udp_socket(socket)?,
+        listeners: Mutex::default(),
         #[cfg(feature = "test-hooks")]
         only_to: Default::default(),
     });
     Ok((socket.clone(), Punch(socket), runtime))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn only_this_rounds_tag_and_offered_ips_can_add_bounded_candidates() {
+        let addr = |port| SocketAddr::from(([192, 0, 2, 1], port));
+        let (_, punch, _) = bind(addr(5000)).unwrap();
+        let expired = punch.listen(&[addr(5000)]).token;
+        assert!(punch.0.listeners.lock().unwrap().is_empty());
+        let mut round = punch.listen(&[addr(5000)]);
+        let other = punch.listen(&[addr(5000)]);
+        let inspect = |from, buf: &[u8]| {
+            punch.0.inspect(
+                buf,
+                &RecvMeta {
+                    addr: from,
+                    len: buf.len(),
+                    stride: TAGGED_LEN,
+                    ..Default::default()
+                },
+            );
+        };
+        let packet = |token: Token| [&PUNCH[..], &token].concat();
+        let valid = packet(round.token);
+        inspect(addr(5001), &packet(expired));
+        inspect(addr(5001), &packet(other.token));
+        inspect(addr(5001), &PUNCH);
+        inspect(addr(5001), &[0; TAGGED_LEN]);
+        inspect(addr(5000), &valid);
+        inspect(addr(0), &valid);
+        inspect("192.0.2.2:5001".parse().unwrap(), &valid);
+        assert!(round.learned.is_empty());
+
+        // 合并的 UDP 数据报要逐包检查。映射地址和 IPv4 的同一端口只算一个。
+        inspect(
+            "[::ffff:192.0.2.1]:5001".parse().unwrap(),
+            &[packet(expired), valid.clone()].concat(),
+        );
+        assert_eq!(round.learned.try_recv().unwrap(), addr(5001));
+        for port in 5001..5010 {
+            inspect(addr(port), &valid);
+        }
+        assert_eq!(round.learned.try_recv().unwrap(), addr(5002));
+        assert!(round.learned.is_empty());
+    }
 }

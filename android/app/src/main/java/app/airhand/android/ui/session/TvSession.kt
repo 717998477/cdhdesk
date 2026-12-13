@@ -27,7 +27,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AspectRatio
 import androidx.compose.material.icons.outlined.SportsEsports
-import androidx.compose.material.icons.outlined.VideoSettings
 import androidx.compose.material.icons.outlined.HighQuality
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.Info
@@ -77,7 +76,8 @@ import app.airhand.android.core.OsKind
 import app.airhand.android.core.Preset
 import app.airhand.android.data.ScaleMode
 import app.airhand.android.ui.Messages
-import app.airhand.android.ui.phone.presetName
+import app.airhand.android.ui.QualityControls
+import app.airhand.android.ui.presetName
 import app.airhand.android.ui.theme.Brand
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
@@ -110,6 +110,14 @@ fun TvSession(session: RemoteSession, view: RemoteView, pads: Gamepads?, onExit:
     var hint by remember { mutableStateOf(true) }
     var confirmExit by remember { mutableStateOf(false) }
     var toast by remember { mutableStateOf<String?>(null) }
+    val failedDecoder by session.decoderFailure.collectAsState()
+    LaunchedEffect(failedDecoder) {
+        failedDecoder?.let {
+            val next = session.quality.value.codec
+            toast = if (it == next) ctx.getString(R.string.decoder_failed, it.label)
+            else ctx.getString(R.string.decoder_fallback, it.label, next.label)
+        }
+    }
     val root = remember { FocusRequester() }
 
     LaunchedEffect(video) { video?.let { view.setVideoSize(it.first, it.second) } }
@@ -275,8 +283,7 @@ private fun InfoBar(session: RemoteSession, name: String, modifier: Modifier) {
         stats?.let { "${it.fps.roundToInt()} fps" },
         stats?.rttMs?.let { stringResource(R.string.latency_ms, it.roundToInt()) },
         stats?.let { "%.1f Mbps".format(it.kbps / 1000) },
-        // 画面走的路：收到画面之后才知道
-        stats?.takeIf { it.width > 0 }?.let { stringResource(if (it.direct) R.string.path_direct else R.string.path_relayed) },
+        stats?.let { stringResource(if (it.direct) R.string.path_direct else R.string.path_relayed) },
         // 安全码：对方显示的是同一个，不一样就是中间有人
         safety?.let { stringResource(R.string.session_safety, it) },
     )
@@ -308,6 +315,7 @@ private fun TvMenu(
     val hello by session.hello.collectAsState()
     val app = AirhandApp.instance
     val settings by app.settings.flow.collectAsState()
+    var showQuality by remember { mutableStateOf(false) }
     val first = remember { FocusRequester() }
     LaunchedEffect(Unit) {
         delay(50)
@@ -336,21 +344,27 @@ private fun TvMenu(
         if (displays.size > 1) {
             TvMenuItem(Icons.Outlined.Monitor, stringResource(R.string.menu_displays), stringResource(R.string.display_n, current + 1)) { onDisplay() }
         }
-        val preset = Preset.match(q) ?: Preset.DEFAULT
-        TvMenuItem(Icons.Outlined.HighQuality, stringResource(R.string.menu_quality), presetName(preset)) {
-            val next = Preset.entries[(Preset.entries.indexOf(preset) + 1) % Preset.entries.size]
-            session.setQuality(next.quality(q.codec))
+        val label = Preset.match(q)?.let { presetName(it) } ?: stringResource(R.string.quality_custom)
+        TvMenuItem(Icons.Outlined.HighQuality, stringResource(R.string.menu_quality), "$label · ${q.codec.label}") {
+            showQuality = true
         }
-        // 编码格式：自动 → 双方都支持的各种格式，按一下换一个；选择会记下来
-        if (hello != null) {
-            val usable = session.usableCodecs().reversed()
-            val chosen = Codec.fromWire(settings.codec)?.takeIf { it in usable }
-            val choices = listOf<Codec?>(null) + usable
-            TvMenuItem(
-                Icons.Outlined.VideoSettings,
-                stringResource(R.string.codec),
-                chosen?.label ?: stringResource(R.string.codec_auto_value, q.codec.label),
-            ) { session.setCodec(choices[(choices.indexOf(chosen) + 1) % choices.size]) }
+        if (showQuality) {
+            AlertDialog(
+                onDismissRequest = { showQuality = false },
+                text = {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        QualityControls(
+                            q = q,
+                            preferred = Codec.fromWire(settings.codec),
+                            available = if (hello != null) session.usableCodecs() else emptyList(),
+                            onQuality = session::setQuality,
+                            onCodec = session::setCodec,
+                            inSession = true,
+                        )
+                    }
+                },
+                confirmButton = { TextButton(onClick = { showQuality = false }) { Text(stringResource(R.string.close)) } },
+            )
         }
         TvMenuItem(Icons.Outlined.AspectRatio, stringResource(R.string.tv_scale), scaleName(settings.tvScale)) {
             val next = ScaleMode.entries[(settings.tvScale.ordinal + 1) % ScaleMode.entries.size]

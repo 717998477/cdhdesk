@@ -16,11 +16,9 @@ use x11rb::protocol::xkb::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::{self, ConnectionExt as _, ModMask};
 use x11rb::protocol::xtest::{self, ConnectionExt as _};
 
-use super::evdev;
+use super::evdev::{self, WHEEL_STEP, accumulate, keysym};
 use crate::host::x11::X11;
 
-/// 滚轮：120 = 一格（与 Windows 相同的单位）
-const WHEEL_STEP: i32 = 120;
 const XK_SHIFT_L: u32 = 0xffe1;
 const XK_CAPS_LOCK: u32 = 0xffe5;
 
@@ -167,15 +165,6 @@ impl X11Injector {
     }
 }
 
-/// 换方向时丢弃反方向的余量
-fn accumulate(acc: i32, d: i32) -> i32 {
-    if acc.signum() * d.signum() < 0 {
-        d
-    } else {
-        acc.saturating_add(d)
-    }
-}
-
 fn button_number(b: MouseButton) -> u8 {
     match b {
         MouseButton::Left => 1,
@@ -196,18 +185,6 @@ fn to_root(d: &DisplayInfo, x: f32, y: f32) -> (i16, i16) {
         px.round().clamp(0.0, i16::MAX as f64) as i16,
         py.round().clamp(0.0, i16::MAX as f64) as i16,
     )
-}
-
-/// 字符 → X11 keysym（Latin-1 直接对应，其余用 Unicode keysym）。
-fn keysym(c: char) -> Option<u32> {
-    Some(match c {
-        '\r' | '\n' => 0xff0d, // Return
-        '\t' => 0xff09,        // Tab
-        '\u{8}' => 0xff08,     // BackSpace
-        c if c.is_control() => return None,
-        c if matches!(c as u32, 0x20..=0x7e | 0xa0..=0xff) => c as u32,
-        c => 0x0100_0000 | c as u32,
-    })
 }
 
 struct Conn {

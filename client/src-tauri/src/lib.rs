@@ -604,7 +604,7 @@ enum PermissionPane {
 
 #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
 fn do_action(app: &AppHandle, action: Action) {
-    info!(?action, "action from the main window");
+    info!(?action, "app action");
     let state = app.state::<AppState>();
     match action {
         Action::KickAll | Action::NewCode => {
@@ -726,11 +726,11 @@ fn do_action(app: &AppHandle, action: Action) {
             });
         }
         Action::Uninstall => {
-            // 对话框是模态的：等这次命令处理完，再在主线程上弹出来
+            // 对话框是模态的：等菜单事件或窗口命令处理完，再在主线程上弹出来
             #[cfg(target_os = "macos")]
-            if login_item::bundle().is_some() {
+            if status::can_uninstall() {
                 let handle = app.clone();
-                let _ = app.run_on_main_thread(move || uninstall_app(&handle));
+                dispatch2::DispatchQueue::main().exec_async(move || uninstall_app(&handle));
             }
         }
         Action::Quit => quit(app),
@@ -820,6 +820,8 @@ pub(crate) fn on_menu(app: &AppHandle, id: &str) {
         }
         #[cfg(target_os = "macos")]
         "cancel_receive" => clipfiles::macos::cancel(),
+        #[cfg(target_os = "macos")]
+        "uninstall" => do_action(app, Action::Uninstall),
         "quit" => quit(app),
         _ => {}
     }

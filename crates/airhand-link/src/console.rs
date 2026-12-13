@@ -722,12 +722,14 @@ impl Console {
                         .reply(req.id, Err(Problem::failed("too many pending connections")));
                     return;
                 }
-                // 终端会话不同步剪贴板（终端里的复制、粘贴由控制台自己处理）
+                // 只有普通远程桌面需要本机剪贴板。
                 let frontend = match self.clipboard {
-                    Some(new) if !opts.terminal => Frontend::Desktop {
-                        clipboard: new(),
-                        sync: clipboard,
-                    },
+                    Some(new) if !opts.terminal && !opts.application && !opts.view_only => {
+                        Frontend::Desktop {
+                            clipboard: new(),
+                            sync: clipboard,
+                        }
+                    }
                     _ => Frontend::Browser,
                 };
                 let (svc, out) = (self.svc.clone(), self.out.clone());
@@ -893,7 +895,9 @@ impl Console {
                                                 Err(e) => Err(Problem::failed(anyhow!(e))),
                                             }
                                         }
-                                        None => Err(Problem::failed(anyhow!("no such shared disk"))),
+                                        None => {
+                                            Err(Problem::failed(anyhow!("no such shared disk")))
+                                        }
                                     }
                                 }
                                 _ => Err(Problem::SessionEnded),
