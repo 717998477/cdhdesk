@@ -54,7 +54,7 @@ dependencies = [
 
 [[package]]
 name = "airhand"
-version = "0.4.14"
+version = "0.4.15"
 dependencies = [
  "airhand-dock",
  "airhand-link",
@@ -128,7 +128,7 @@ dependencies = [
 
 [[package]]
 name = "airhand-link"
-version = "0.4.14"
+version = "0.4.15"
 dependencies = [
  "airhand-proto",
  "anyhow",
@@ -155,7 +155,7 @@ dependencies = [
 
 [[package]]
 name = "airhand-proto"
-version = "0.4.14"
+version = "0.4.15"
 dependencies = [
  "minicbor",
  "serde",
@@ -2607,7 +2607,7 @@ checksum = "4744e383959f0db86ede514b809b1c53251889093803c05267acc7d4e7030d70"
 
 [[package]]
 name = "lock_api"
-version = "0.4.14"
+version = "0.4.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "224399e74b87b5f3557511d98dff8b14089b3dadafcab6bb93eab67d3aace965"
 dependencies = [

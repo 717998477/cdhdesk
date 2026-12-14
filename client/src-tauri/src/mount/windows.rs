@@ -51,8 +51,8 @@ const WRITE_BATCH: usize = 32;
 /// 一次读拆成多大的小块并发去要。一块 1MiB 单独发回来要 178ms（实测，折下来才 5.5MB/s），
 /// 拆成 4 块 256KiB 一起要，回来的是同样多字节但几个请求同时在跑
 const READ_CHUNK: usize = 256 * 1024;
-/// 读一次多取多大（4 块一起发，来回只等一次）
-const SPAN: usize = READ_CHUNK * 4;
+/// 一次多取最多几块（2MiB）：来回一次能搬多少由它和 RTT 决定
+const MAX_SPAN_CHUNKS: usize = 8;
 
 /// 前多少次读写还记进 disk.log（之后只记慢的和错的：每块记一行，日志本身就要写盘，大文件越拷越慢）
 const LOGGED_OPS: usize = 200;
@@ -167,6 +167,8 @@ pub struct Handle {
     /// 上一次多取的那一段（最多 1MiB）：调用方一次只要 256KiB，只发一条就永远是一个来回一条，
     /// 实测 45ms 一条、5.5MB/s；多取 4 块一起发，后面的读直接用这里的
     readahead: Mutex<Option<Readahead>>,
+    /// 下一段取几块：顺序读时一段一段翻倍（2 → 4 → 8），随机读（图标、小文件）就停在 2 块
+    span_hint: AtomicUsize,
 }
 
 /// 一个写句柄的背写状态
@@ -469,10 +471,11 @@ impl RemoteFs {
         offset: u64,
         out: &mut [u8],
     ) -> winfsp::Result<usize> {
-        let start = offset - offset % SPAN as u64;
+        let span = READ_CHUNK * context.span_hint.load(Ordering::Relaxed).clamp(1, MAX_SPAN_CHUNKS);
+        let start = offset - offset % span as u64;
         let mut batch: Vec<(usize, usize)> = Vec::with_capacity(DEPTH);
         let mut next = 0usize;
-        while batch.len() < DEPTH && next < SPAN {
+        while batch.len() < DEPTH && next < span {
             batch.push((next, READ_CHUNK));
             next += READ_CHUNK;
         }
@@ -591,6 +594,7 @@ impl FileSystemContext for RemoteFs {
             delete: AtomicBool::new(false),
             write: (write && !dir).then(|| Arc::new(HandleWrite::new(self.disk.clone(), id))),
             readahead: Mutex::new(None),
+            span_hint: AtomicUsize::new(2),
         })
     }
 
@@ -648,6 +652,7 @@ impl FileSystemContext for RemoteFs {
             delete: AtomicBool::new(false),
             write: (!dir).then(|| Arc::new(HandleWrite::new(self.disk.clone(), id))),
             readahead: Mutex::new(None),
+            span_hint: AtomicUsize::new(2),
         })
     }
 
@@ -844,11 +849,29 @@ impl FileSystemContext for RemoteFs {
             let at = offset + done as u64;
             // 上一次多取的那一段里要是有，直接拷（不占网络）
             if let Some(n) = serve_readahead(context, &mut buffer[done..], at) {
+                // 一直顺着往下读：下一段取大一点（2 → 4 → 8 块），一个来回搬得更多
+                let cur = context.span_hint.load(Ordering::Relaxed);
+                if cur < MAX_SPAN_CHUNKS {
+                    context.span_hint.store((cur * 2).min(MAX_SPAN_CHUNKS), Ordering::Relaxed);
+                }
                 done += n;
                 if n < total - (done - n) {
                     break; // 到底了
                 }
                 continue;
+            }
+            // 不是接着上一段的末尾（跳着读）就退回小块，别为看个图标把 2MiB 拖下来
+            let adjacent = context
+                .readahead
+                .lock()
+                .map(|c| {
+                    c.as_ref()
+                        .map(|r| r.start + r.data.len() as u64 == at)
+                        .unwrap_or(true)
+                })
+                .unwrap_or(true);
+            if !adjacent {
+                context.span_hint.store(2, Ordering::Relaxed);
             }
             let n = self.fetch_span(context, at, &mut buffer[done..])?;
             if n == 0 {

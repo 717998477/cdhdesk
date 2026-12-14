@@ -6,7 +6,6 @@
 
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::UNIX_EPOCH;
@@ -50,7 +49,7 @@ struct Handle {
     /// 目录没有文件句柄（Windows 上 `File::open` 打开目录会被拒，以前就是这个让所有目录打不开）。
     /// 每个句柄单独一把锁：读写时把 `Arc` 抄出来就放开全局的 `state`，不然所有块都排成一队——
     /// 一个来回才传一块，速度就被钉在"块大小 ÷ 来回时间"（一块 1MB、来回 15ms 就只有 60MB/s）
-    file: Option<Arc<Mutex<File>>>,
+    file: Option<Arc<File>>,
     path: PathBuf,
     dir: bool,
     write: bool,
@@ -245,18 +244,8 @@ impl Inner {
             } => {
                 let len = len.min(READ_MAX) as usize;
                 let mut buf = vec![0u8; len];
-                let r = self.with_handle(id, |file| {
-                    file.seek(SeekFrom::Start(offset))?;
-                    let mut done = 0;
-                    while done < len {
-                        let n = file.read(&mut buf[done..])?;
-                        if n == 0 {
-                            break;
-                        }
-                        done += n;
-                    }
+                let r = self.with_handle(id, |file| read_into(file, offset, &mut buf)).map(|done| {
                     buf.truncate(done);
-                    Ok(())
                 });
                 Some(match r {
                     Ok(()) => DiskMsg::ReadReply {
@@ -279,13 +268,9 @@ impl Inner {
             } => {
                 data.truncate(WRITE_MAX as usize);
                 let len = data.len() as u32;
-                let r = self.check_write(id).and_then(|()| {
-                    self.with_handle(id, |file| {
-                        file.seek(SeekFrom::Start(offset))?;
-                        file.write_all(&data)?;
-                        Ok(())
-                    })
-                });
+                let r = self
+                    .check_write(id)
+                    .and_then(|()| self.with_handle(id, |file| write_all_at(file, offset, &data)));
                 match r {
                     Ok(()) => {
                         let entry = stat_handle(self, id).ok();
@@ -306,10 +291,7 @@ impl Inner {
             }
             DiskMsg::Truncate { req, id, size } => {
                 let r = self.check_write(id).and_then(|()| {
-                    self.with_handle(id, |file| {
-                        file.set_len(size)?;
-                        Ok(())
-                    })
+                    self.with_handle(id, |file| file.set_len(size))
                 });
                 Some(match r {
                     Ok(()) => DiskMsg::Reply {
@@ -469,9 +451,7 @@ impl Inner {
                 opt.truncate(true);
             }
             Handle {
-                file: Some(Arc::new(Mutex::new(
-                    opt.open(&p).map_err(|e| io_error(&e))?,
-                ))),
+                file: Some(Arc::new(opt.open(&p).map_err(|e| io_error(&e))?)),
                 path: p.clone(),
                 dir: false,
                 write,
@@ -495,11 +475,11 @@ impl Inner {
         }
     }
 
-    /// 拿到句柄的文件做一次读写：只在找句柄那一小会儿占着全局锁，真正的读写只用这个句柄自己的锁
-    /// （同一块盘的几个块可以同时读写了）
-    fn with_handle<F>(&self, id: u32, f: F) -> Result<(), DiskError>
+    /// 拿到句柄的文件做一次读写：只在找句柄那一小会儿占着全局锁，读写本身用的是定位读写
+    /// （`seek_read`/`read_at`），不碰文件位置指针，所以同一个文件的几块可以真正同时读
+    fn with_handle<F, R>(&self, id: u32, f: F) -> Result<R, DiskError>
     where
-        F: FnOnce(&mut File) -> std::io::Result<()>,
+        F: FnOnce(&File) -> std::io::Result<R>,
     {
         let file = {
             let st = self.state.lock().unwrap();
@@ -511,9 +491,59 @@ impl Inner {
             }
             h.file.clone().ok_or(DiskError::Closed)?
         };
-        let mut file = file.lock().unwrap();
-        f(&mut file).map_err(|e| io_error(&e))
+        f(&file).map_err(|e| io_error(&e))
     }
+}
+
+/// 从 `offset` 读满 `buf`（定位读，不动文件指针，可以几块同时读）
+fn read_into(file: &File, offset: u64, buf: &mut [u8]) -> std::io::Result<usize> {
+    let mut done = 0;
+    while done < buf.len() {
+        let n = read_at(file, &mut buf[done..], offset + done as u64)?;
+        if n == 0 {
+            break;
+        }
+        done += n;
+    }
+    Ok(done)
+}
+
+/// 往 `offset` 写满 `data`（定位写）
+fn write_all_at(file: &File, mut offset: u64, data: &[u8]) -> std::io::Result<()> {
+    let mut done = 0;
+    while done < data.len() {
+        let n = write_at(file, &data[done..], offset)?;
+        if n == 0 {
+            return Err(std::io::Error::from(std::io::ErrorKind::WriteZero));
+        }
+        done += n;
+        offset += n as u64;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn read_at(file: &File, buf: &mut [u8], offset: u64) -> std::io::Result<usize> {
+    use std::os::windows::fs::FileExt;
+    file.seek_read(buf, offset)
+}
+
+#[cfg(windows)]
+fn write_at(file: &File, buf: &[u8], offset: u64) -> std::io::Result<usize> {
+    use std::os::windows::fs::FileExt;
+    file.seek_write(buf, offset)
+}
+
+#[cfg(not(windows))]
+fn read_at(file: &File, buf: &mut [u8], offset: u64) -> std::io::Result<usize> {
+    use std::os::unix::fs::FileExt;
+    file.read_at(buf, offset)
+}
+
+#[cfg(not(windows))]
+fn write_at(file: &File, buf: &[u8], offset: u64) -> std::io::Result<usize> {
+    use std::os::unix::fs::FileExt;
+    file.write_at(buf, offset)
 }
 
 fn stat_handle(inner: &Inner, id: u32) -> Result<DiskEntry, DiskError> {
