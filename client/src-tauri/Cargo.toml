@@ -1,7 +1,7 @@
 [package]
 name = "airhand"
 description = "Airhand remote desktop client (controller and host in one program)"
-version = "0.4.19"
+version = "0.4.20"
 edition = "2024"
 license = "MIT"
 default-run = "airhand"
@@ -216,7 +216,9 @@ tempfile = "3"
 opt-level = 3
 lto = "fat"
 codegen-units = 1
-panic = "abort"
+# 崩溃策略：unwind，让各处 catch_unwind 能兜住（被控端、共享磁盘的处理线程各兜一层），
+# 兜不住的由 panic 钩子写进 %ProgramData%\Airhand\panic.log，再退出
+panic = "unwind"
 strip = true
 
 # 开发模式下也优化编解码相关依赖，否则软件编码会很慢

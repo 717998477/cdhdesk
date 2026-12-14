@@ -1392,7 +1392,60 @@ pub fn share_local_disks() {
     share_local(roots);
 }
 
+/// 崩溃时把位置和原因写下来：发布版是 GUI，stderr 没人看得见，闪退之后什么都查不到。
+/// 写 `%ProgramData%\Airhand\panic.log`（没有 ProgramData 就写到临时目录）
+fn install_panic_log() {
+    let path = panic_log_path();
+    std::panic::set_hook(Box::new(move |info| {
+        let thread = std::thread::current();
+        let text = format!(
+            "[{}] 线程 {} 崩了：{info}\n{}",
+            chrono_like_now(),
+            thread.name().unwrap_or("?"),
+            std::backtrace::Backtrace::force_capture(),
+        );
+        // 钩子里不能再崩：写失败就算了
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        use std::io::Write as _;
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+        {
+            let _ = f.write_all(text.as_bytes());
+            let _ = f.write_all(b"\n");
+            let _ = f.flush();
+        }
+        eprintln!("{text}");
+    }));
+}
+
+fn panic_log_path() -> std::path::PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(pd) = std::env::var_os("ProgramData") {
+            return std::path::PathBuf::from(pd)
+                .join("Airhand")
+                .join("panic.log");
+        }
+    }
+    std::env::temp_dir().join("airhand-panic.log")
+}
+
+/// 日志里的时间：不用额外依赖，自己拼一个本地时间近似的字符串
+fn chrono_like_now() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    format!("{secs}")
+}
+
 pub fn run() {
+    install_panic_log();
     // Windows：安装程序给卸载程序的环境变量不往下传（见 winsvc::forget_installer_env）
     #[cfg(windows)]
     winsvc::forget_installer_env();

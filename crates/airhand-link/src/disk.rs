@@ -115,9 +115,16 @@ impl Disk {
                 return;
             };
             let work = inner.clone();
-            let reply = tokio::task::spawn_blocking(move || work.run(msg))
-                .await
-                .unwrap_or(None);
+            // 一条磁盘请求出意外不能把整程序带走：兜住、记下来、这条请求不回话
+            let reply = tokio::task::spawn_blocking(move || {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work.run(msg)))
+                    .unwrap_or_else(|_| {
+                        tracing::error!("a shared-disk request crashed, skipped it");
+                        None
+                    })
+            })
+            .await
+            .unwrap_or(None);
             if let Some(reply) = reply {
                 inner.send(reply);
             }
