@@ -329,9 +329,13 @@ async fn serve(s: &mut Session, conn: Connection, first: RecvStream) -> bool {
                         session_id = s.session_id,
                         "can't open the bulk lane on the direct path: {e:#}"
                     );
+                    crate::paths::set_bulk_note(format!("直连上开大块流失败：{e:#}"));
                     None
                 }
             };
+            if bulk.is_some() {
+                crate::paths::set_bulk_note("直连上大块流已开");
+            }
             tasks.spawn(s.paths.attach(conn.clone(), send, bulk));
         }
         Err(e) => {

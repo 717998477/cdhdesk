@@ -111,9 +111,13 @@ pub(crate) async fn run(s: Session) {
             Ok(s) => Some(s),
             Err(e) => {
                 debug!(session_id, "can't open the bulk lane on the direct path: {e:#}");
+                crate::paths::set_bulk_note(format!("直连上开大块流失败：{e:#}"));
                 None
             }
         };
+        if bulk.is_some() {
+            crate::paths::set_bulk_note("直连上大块流已开");
+        }
         info!(session_id, peer = %conn.remote_address(), direct_bulk = bulk.is_some(), "direct connection established, media path not yet selected");
         let mut tasks = JoinSet::new();
         tasks.spawn(accept_direct(conn.clone(), session_id, feed.clone(), None));

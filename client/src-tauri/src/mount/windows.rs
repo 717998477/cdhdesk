@@ -94,7 +94,7 @@ mod meter {
                 }
                 let (direct_frames, relay_frames) = airhand_link::paths::bulk_frames();
                 super::log_disk(&format!(
-                    "速率：读 {:.1} MB/s（{} 批，每个来回平均 {:.0} ms） 写 {:.1} MB/s（{} 批，每个来回平均 {:.0} ms） 大块：直连 {} 帧 / 中转 {} 帧",
+                    "速率：读 {:.1} MB/s（{} 批，每个来回平均 {:.0} ms） 写 {:.1} MB/s（{} 批，每个来回平均 {:.0} ms） 大块：直连 {} 帧 / 中转 {} 帧{}",
                     rb as f64 / 2.0 / 1048576.0,
                     ro,
                     if ro == 0 { 0.0 } else { rms as f64 / ro as f64 },
@@ -103,6 +103,14 @@ mod meter {
                     if wo == 0 { 0.0 } else { wms as f64 / wo as f64 },
                     direct_frames,
                     relay_frames,
+                    {
+                        let note = airhand_link::paths::bulk_note();
+                        if note.is_empty() {
+                            String::new()
+                        } else {
+                            format!("（{note}）")
+                        }
+                    },
                 ));
             });
         });

@@ -83,6 +83,17 @@ pub(crate) fn bulk_count_relay() {
     BULK_RELAY.fetch_add(1, Ordering::Relaxed);
 }
 
+/// 大块通道没走上直连的原因（给 `disk.log` 里看，一眼知道卡在哪一步）
+static BULK_NOTE: Mutex<Option<String>> = Mutex::new(None);
+
+pub fn set_bulk_note(note: impl Into<String>) {
+    *BULK_NOTE.lock().unwrap() = Some(note.into());
+}
+
+pub fn bulk_note() -> String {
+    BULK_NOTE.lock().unwrap().clone().unwrap_or_default()
+}
+
 /// 到现在为止大块通道的帧数（直连、中转）
 pub fn bulk_frames() -> (u64, u64) {
     (
