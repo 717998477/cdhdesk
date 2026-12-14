@@ -208,6 +208,7 @@ function Controllers({ host }: { host: HostState }) {
               <span className="controller-name">
                 <span className="ellipsis">{c.name || t("host.unknownDevice")}</span>
                 {c.terminal && <span className="badge">{t("host.viaTerminal")}</span>}
+                {c.files && <span className="badge">{t("host.viaFiles")}</span>}
                 {c.application && <span className="badge">{t("connect.application")}</span>}
                 {c.viewOnly && <span className="badge">{t("connect.viewOnly")}</span>}
               </span>

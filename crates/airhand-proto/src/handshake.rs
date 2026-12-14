@@ -241,6 +241,8 @@ pub enum SessionMode {
     Application,
     /// 只看桌面、听声音。会话中不能切换为控制模式。
     ViewOnly,
+    /// 只互传文件（双栏）：不采集画面、不要声音，只用共享磁盘看目录、读写文件
+    Files,
 }
 
 impl SessionMode {
@@ -260,6 +262,7 @@ impl<C> Encode<C> for SessionMode {
             Self::Terminal => e.bool(true)?,
             Self::Application => e.u8(2)?,
             Self::ViewOnly => e.u8(3)?,
+            Self::Files => e.u8(4)?,
         };
         Ok(())
     }
@@ -277,6 +280,7 @@ impl<'b, C> Decode<'b, C> for SessionMode {
         match d.u8()? {
             2 => Ok(Self::Application),
             3 => Ok(Self::ViewOnly),
+            4 => Ok(Self::Files),
             _ => Err(minicbor::decode::Error::message("unknown session mode")),
         }
     }

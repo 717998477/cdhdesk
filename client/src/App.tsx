@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { ClientLockOverlay, useClientLock } from "./components/ClientLock";
 import { useAccountHeartbeat } from "./components/AccountPanel";
 import { ConfirmDialog } from "./components/ConfirmDialog";
@@ -8,6 +8,7 @@ import { Popouts } from "./components/PopoutView";
 import { SessionView } from "./components/SessionView";
 import { SettingsView } from "./components/SettingsView";
 import { TitleBar } from "./components/TitleBar";
+import { TransferDialog, TRANSFER_EVENT } from "./components/TransferView";
 import { WebUnsupported, webUnsupported } from "./components/WebUnsupported";
 import { allowClose, applyFullscreen, closeTab, loadDevices, reopenLast, setTrayAvailable, syncKeyboardLock } from "./lib/actions";
 import { api } from "./lib/api";
@@ -58,6 +59,13 @@ function shortcut(e: KeyboardEvent): boolean {
 
 function Main() {
   const view = useStore((s) => s.view);
+  // 主页里点"文件互传"：不打开远程桌面，直接在这里弹出双栏（见 TransferView）
+  const [transfer, setTransfer] = useState<string | null>(null);
+  useEffect(() => {
+    const onOpen = (e: Event) => setTransfer((e as CustomEvent<{ code: string }>).detail.code);
+    window.addEventListener(TRANSFER_EVENT, onOpen);
+    return () => window.removeEventListener(TRANSFER_EVENT, onOpen);
+  }, []);
   // 客户端锁定：启动时、远程协助期间自动锁（桌面版）
   useClientLock();
   // 账号：登录着就每分钟报一次本机控制码（桌面版）
@@ -165,6 +173,9 @@ function Main() {
           <HomeView />
         )}
       </main>
+      {transfer && api.pane && (
+        <TransferDialog code={transfer} onClose={() => setTransfer(null)} />
+      )}
       <ConfirmDialog />
       {/* 放在单独窗口里的显示器：界面渲染到那些窗口里（portal） */}
       <Popouts />

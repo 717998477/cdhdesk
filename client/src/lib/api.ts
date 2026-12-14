@@ -192,6 +192,8 @@ export interface HostController {
   terminal: boolean;
   application: boolean;
   viewOnly: boolean;
+  /** 双栏文件互传（不看画面） */
+  files: boolean;
 }
 
 /**
@@ -429,6 +431,8 @@ export interface ConnectOptions {
   application?: boolean;
   /** 仅观看：从握手开始就不接受任何远程操作。 */
   viewOnly?: boolean;
+  /** 只互传文件（双栏）：不要画面和声音，只用共享磁盘看目录、读写文件 */
+  files?: boolean;
 }
 
 /** 终端的大小（字符数，airhand_proto::terminal::TermSize） */
@@ -685,6 +689,50 @@ export interface DiskMount {
 }
 
 /** 远程磁盘（驱动版：WinFsp 挂成盘符）。只有 Windows 桌面版有 */
+/** 双栏文件互传里的一层目录（见 src-tauri 的 airhand_link::pane） */
+export interface PaneListing {
+  /** 现在在哪（空的是盘符那一层） */
+  path: string;
+  /** 上一层（到顶了就是 null） */
+  parent: string | null;
+  entries: PaneEntry[];
+}
+
+export interface PaneEntry {
+  name: string;
+  /** 这一项自己的路径（本机是平台路径，对面是 / 分隔的） */
+  path: string;
+  dir: boolean;
+  size: number;
+  mtime: number;
+}
+
+/** 一次复制走到了哪儿 */
+export interface TransferProgress {
+  id: number;
+  name: string;
+  done: number;
+  total: number;
+  state: "running" | "paused" | "done" | "failed" | "cancelled";
+  error?: string;
+}
+
+/** 双栏文件互传（桌面版有） */
+export interface PaneApi {
+  /** 本机的一层目录（path 空的是盘符那一层） */
+  local(path: string): Promise<PaneListing>;
+  /** 对面的一层目录（path 空的是它共享了哪些盘） */
+  remote(sid: number, path: string): Promise<PaneListing>;
+  /** 本机 → 对面，返回答复里的编号 */
+  upload(sid: number, sources: string[], dest: string): Promise<number>;
+  download(sid: number, sources: string[], dest: string): Promise<number>;
+  pause(id: number): Promise<void>;
+  resume(id: number): Promise<void>;
+  cancel(id: number): Promise<void>;
+  /** 进度：返回取消订阅的函数 */
+  onProgress(cb: (p: TransferProgress) => void): () => void;
+}
+
 export interface DiskApi {
   /** 对方共享了哪些盘 */
   roots(sid: number): Promise<DiskRoot[]>;
@@ -782,6 +830,7 @@ export interface Backend {
   readonly account?: AccountApi;
   /** 远程磁盘（只有 Windows 桌面版：WinFsp 把对方的盘挂成本机的盘符） */
   readonly disk?: DiskApi;
+  readonly pane?: PaneApi;
 }
 
 /** 账号（见 src-tauri/src/account.rs，接口在网页控制台那边） */

@@ -15,6 +15,8 @@ import type {
   ConnectOptions,
   DiskMount,
   DiskRoot,
+  PaneListing,
+  TransferProgress,
   FileEntry,
   FileError,
   Problem,
@@ -76,7 +78,9 @@ type Incoming =
   /** 被控端要这里复制的文件（见 files.ts）：列出目录 */
   | { type: "fileList"; req: number; path: string[] }
   /** 读一块（二进制地答 `3 | req | 错误 | 数据`） */
-  | { type: "fileRead"; req: number; path: string[]; offset: number; len: number };
+  | { type: "fileRead"; req: number; path: string[]; offset: number; len: number }
+  /** 双栏文件互传：一次复制走到了哪儿 */
+  | { type: "transfer"; progress: TransferProgress };
 
 /** 二进制消息的类型：这里复制的文件的内容（console.rs 的 BINARY_FILE） */
 const BINARY_FILE = 3;
@@ -121,6 +125,8 @@ export class ConsoleLink {
   private status: ServerState = { state: "connecting" };
   private statusListeners = new Set<(s: ServerState) => void>();
   private onlineListeners = new Set<(code: number) => void>();
+  /** 双栏互传的进度（见 paneUpload / paneDownload） */
+  private transferListeners: ((p: TransferProgress) => void)[] = [];
   /** 到控制端服务的往返时间（毫秒，平滑后） */
   private rtt: number | null = null;
   /** 这里复制的文件（最新的在后面，见 files.ts） */
@@ -304,6 +310,9 @@ export class ConsoleLink {
         return;
       case "fileRead":
         void this.answerRead(msg.req, msg.path, msg.offset, msg.len);
+        return;
+      case "transfer":
+        for (const l of this.transferListeners) l(msg.progress);
         return;
     }
   }
@@ -502,6 +511,45 @@ export class ConsoleLink {
 
   diskMounts(sid: number): Promise<DiskMount[]> {
     return this.call<DiskMount[]>("diskMounts", { sid });
+  }
+
+  // ───────────────────────── 双栏文件互传（见 src-tauri 的 airhand_link::pane） ─────────────────────────
+
+  paneLocal(path: string): Promise<PaneListing> {
+    return this.call<PaneListing>("paneLocal", { path });
+  }
+
+  paneRemote(sid: number, path: string): Promise<PaneListing> {
+    return this.call<PaneListing>("paneRemote", { sid, path });
+  }
+
+  async paneUpload(sid: number, sources: string[], dest: string): Promise<number> {
+    const r = await this.call<{ id: number }>("paneUpload", { sid, sources, dest });
+    return r.id;
+  }
+
+  async paneDownload(sid: number, sources: string[], dest: string): Promise<number> {
+    const r = await this.call<{ id: number }>("paneDownload", { sid, sources, dest });
+    return r.id;
+  }
+
+  panePause(id: number): Promise<void> {
+    return this.call<void>("panePause", { id });
+  }
+
+  paneResume(id: number): Promise<void> {
+    return this.call<void>("paneResume", { id });
+  }
+
+  paneCancel(id: number): Promise<void> {
+    return this.call<void>("paneCancel", { id });
+  }
+
+  onTransfer(cb: (p: TransferProgress) => void): () => void {
+    this.transferListeners.push(cb);
+    return () => {
+      this.transferListeners = this.transferListeners.filter((l) => l !== cb);
+    };
   }
 
   /** 对会话的操作。输入这类高频消息不等回复 */

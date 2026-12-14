@@ -254,6 +254,7 @@ fn connect_options() -> (Value, ConnectOptions) {
             terminal: false,
             application: false,
             view_only: false,
+            files: false,
         },
     )
 }

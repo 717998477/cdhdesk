@@ -306,6 +306,39 @@ pub enum Call {
     DiskMounts {
         sid: u32,
     },
+    /// 双栏文件互传：本机的一层目录（`path` 空的是盘符那一层）
+    PaneLocal {
+        #[serde(default)]
+        path: String,
+    },
+    /// 双栏文件互传：对面的一层目录（`path` 空的是它共享了哪些盘）
+    PaneRemote {
+        sid: u32,
+        #[serde(default)]
+        path: String,
+    },
+    /// 本机 → 对面：`sources` 是本机的文件/目录，`dest` 是对面的目录。回答 `{ "id": 1 }`
+    PaneUpload {
+        sid: u32,
+        sources: Vec<String>,
+        dest: String,
+    },
+    /// 对面 → 本机（回答同上）
+    PaneDownload {
+        sid: u32,
+        sources: Vec<String>,
+        dest: String,
+    },
+    /// 暂停、继续、取消一次复制（`id` 是上面两个回答里的）
+    PanePause {
+        id: u32,
+    },
+    PaneResume {
+        id: u32,
+    },
+    PaneCancel {
+        id: u32,
+    },
     /// 对会话的操作（输入、画质……）
     #[serde(untagged)]
     Session(Command),
@@ -344,6 +377,10 @@ pub enum Out<'a> {
     FileList {
         req: u32,
         path: Vec<String>,
+    },
+    /// 双栏文件互传：一次复制走到了哪儿（见 [`pane::Progress`]）
+    Transfer {
+        progress: crate::pane::Progress,
     },
     /// 读一块（答二进制的 `3u8 | req | 错误 | 数据`）
     FileRead {
@@ -431,6 +468,8 @@ where
         clipboard: setup.clipboard,
         session: setup.session,
         mount: setup.mount,
+        transfers: Arc::default(),
+        next_transfer: Arc::new(std::sync::atomic::AtomicU32::new(1)),
         tasks: JoinSet::new(),
     };
 
@@ -561,6 +600,9 @@ struct Console {
     clipboard: Option<fn() -> Box<dyn ClipboardSync>>,
     session: Option<fn() -> SessionGuard>,
     mount: Option<Arc<dyn DiskMounter>>,
+    /// 进行中的双栏复制（暂停、继续、取消要找到它们）
+    transfers: Arc<Mutex<HashMap<u32, crate::pane::Handle>>>,
+    next_transfer: Arc<std::sync::atomic::AtomicU32>,
     /// 进行中的 `connect`；控制台关闭时一起中止
     tasks: JoinSet<()>,
 }
@@ -691,6 +733,18 @@ impl std::io::Read for ConsoleReader {
 }
 
 impl Console {
+    /// 复制进度的去处：发给控制台；传完（不管成没成）就从表里拿掉
+    fn transfer_sink(&self) -> crate::pane::Sink {
+        let out = self.out.clone();
+        let transfers = self.transfers.clone();
+        Arc::new(move |p: crate::pane::Progress| {
+            if matches!(p.state, "done" | "failed" | "cancelled") {
+                transfers.lock().unwrap().remove(&p.id);
+            }
+            let _ = out.json(&Out::Transfer { progress: p });
+        })
+    }
+
     fn handle(&mut self, text: &str) {
         let req: Request = match serde_json::from_str(text) {
             Ok(r) => r,
@@ -724,7 +778,9 @@ impl Console {
                 }
                 // 只有普通远程桌面需要本机剪贴板。
                 let frontend = match self.clipboard {
-                    Some(new) if !opts.terminal && !opts.application && !opts.view_only => {
+                    Some(new)
+                        if !opts.terminal && !opts.application && !opts.view_only && !opts.files =>
+                    {
                         Frontend::Desktop {
                             clipboard: new(),
                             sync: clipboard,
@@ -870,6 +926,68 @@ impl Console {
                     out.reply(id, r);
                 });
                 return;
+            }
+            Call::PaneLocal { path } => crate::pane::list_local(&path)
+                .map(|l| serde_json::to_value(l).unwrap_or(Value::Null))
+                .map_err(Problem::failed),
+            Call::PaneRemote { sid, path } => {
+                let out = self.out.clone();
+                let svc = self.svc.clone();
+                let id = req.id;
+                tokio::spawn(async move {
+                    let r = match svc.disk(sid) {
+                        Some(disk) => crate::pane::list_remote(&disk, &path).await,
+                        None => Err("会话没了".to_string()),
+                    };
+                    out.reply(
+                        id,
+                        r.map(|l| serde_json::to_value(l).unwrap_or(Value::Null))
+                            .map_err(Problem::failed),
+                    );
+                });
+                return;
+            }
+            Call::PaneUpload { sid, sources, dest } => match self.svc.disk(sid) {
+                Some(disk) => {
+                    let id = self
+                        .next_transfer
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let sink = self.transfer_sink();
+                    let handle = crate::pane::upload(disk, sources, dest, id, sink);
+                    self.transfers.lock().unwrap().insert(id, handle);
+                    Ok(serde_json::json!({ "id": id }))
+                }
+                None => Err(Problem::SessionEnded),
+            },
+            Call::PaneDownload { sid, sources, dest } => match self.svc.disk(sid) {
+                Some(disk) => {
+                    let id = self
+                        .next_transfer
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let sink = self.transfer_sink();
+                    let handle = crate::pane::download(disk, sources, dest, id, sink);
+                    self.transfers.lock().unwrap().insert(id, handle);
+                    Ok(serde_json::json!({ "id": id }))
+                }
+                None => Err(Problem::SessionEnded),
+            },
+            Call::PanePause { id } => {
+                if let Some(h) = self.transfers.lock().unwrap().get(&id) {
+                    h.pause();
+                }
+                Ok(Value::Null)
+            }
+            Call::PaneResume { id } => {
+                if let Some(h) = self.transfers.lock().unwrap().get(&id) {
+                    h.resume();
+                }
+                Ok(Value::Null)
+            }
+            Call::PaneCancel { id } => {
+                if let Some(h) = self.transfers.lock().unwrap().get(&id) {
+                    h.cancel();
+                }
+                Ok(Value::Null)
             }
             Call::DiskMount {
                 sid,

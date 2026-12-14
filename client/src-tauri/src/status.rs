@@ -116,6 +116,9 @@ pub struct Controller {
     pub application: bool,
     #[serde(default)]
     pub view_only: bool,
+    /// 双栏文件互传（不看画面，只用共享磁盘）
+    #[serde(default)]
+    pub files: bool,
 }
 
 pub type StatusHub = Arc<watch::Sender<AppStatus>>;
@@ -201,6 +204,7 @@ pub struct ControllerView {
     pub terminal: bool,
     pub application: bool,
     pub view_only: bool,
+    pub files: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -268,6 +272,7 @@ impl HostView {
                     terminal: c.terminal,
                     application: c.application,
                     view_only: c.view_only,
+                    files: c.files,
                 })
                 .collect(),
             autostart: autostart(st),

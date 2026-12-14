@@ -392,6 +392,9 @@ pub struct ConnectOptions {
     /// 仅观看桌面：握手时确定，不能在会话中开启控制。
     #[serde(default)]
     pub view_only: bool,
+    /// 只互传文件（双栏）：不要画面和声音，只用共享磁盘看目录、读写文件
+    #[serde(default)]
+    pub files: bool,
 }
 
 #[derive(Clone)]
@@ -524,11 +527,12 @@ impl ControllerService {
             opts.privacy && !opts.view_only,
         );
         use airhand_proto::handshake::SessionMode;
-        intro.mode = match (opts.terminal, opts.application, opts.view_only) {
-            (false, false, false) => SessionMode::Desktop,
-            (true, false, false) => SessionMode::Terminal,
-            (false, true, false) => SessionMode::Application,
-            (false, false, true) => SessionMode::ViewOnly,
+        intro.mode = match (opts.terminal, opts.application, opts.view_only, opts.files) {
+            (false, false, false, false) => SessionMode::Desktop,
+            (true, false, false, false) => SessionMode::Terminal,
+            (false, true, false, false) => SessionMode::Application,
+            (false, false, true, false) => SessionMode::ViewOnly,
+            (false, false, false, true) => SessionMode::Files,
             _ => return Err(Problem::failed("conflicting session modes")),
         };
         let (initiator, init) = secure::initiate(InitiatorParams {

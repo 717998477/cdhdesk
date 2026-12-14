@@ -114,6 +114,8 @@ impl Acks for NoVideo {
 /// 终端会话的平台部分（见模块说明）
 pub struct TerminalSession {
     session_id: u64,
+    /// 双栏文件互传的会话（[`airhand_proto::handshake::SessionMode::Files`]）：不开终端、只看共享磁盘
+    files: bool,
     out: Outbox,
     /// 控制端确认了握手才在托盘里显示它（同 `Desktop::identity`）
     identity: Option<(Arc<DesktopGate>, IpAddr, Admitted)>,
@@ -127,9 +129,11 @@ impl TerminalSession {
         session_id: u64,
         out: Outbox,
         identity: (Arc<DesktopGate>, IpAddr, Admitted),
+        files: bool,
     ) -> Self {
         Self {
             session_id,
+            files,
             out,
             identity: Some(identity),
             allowed: ALLOWED.subscribe(),
@@ -154,7 +158,11 @@ impl Platform for TerminalSession {
     async fn start(&mut self, _start: Start) -> Result<()> {
         self._up = Some(power::stay_up());
         let (hostname, os) = crate::sysinfo::host_identity();
-        info!(session_id = self.session_id, "terminal session starting");
+        info!(
+            session_id = self.session_id,
+            files = self.files,
+            "a session without the screen is starting"
+        );
         self.out.send(&HostMsg::Hello(HostHello {
             hostname,
             os,
@@ -176,8 +184,12 @@ impl Platform for TerminalSession {
         Ok(())
     }
 
-    /// 等本机用户关掉"允许远程终端"
+    /// 等本机用户关掉"允许远程终端"（文件互传不看这个开关：它跟着共享磁盘走）
     async fn next_event(&mut self) {
+        if self.files {
+            std::future::pending::<()>().await;
+            return;
+        }
         loop {
             if self.allowed.changed().await.is_err() {
                 std::future::pending::<()>().await;
@@ -193,7 +205,7 @@ impl Platform for TerminalSession {
     }
 
     fn terminals(&self) -> Option<Arc<TermHost>> {
-        Some(host())
+        (!self.files).then(host)
     }
 
     async fn stop(self) {}

@@ -50,6 +50,7 @@ import {
   IconWarn,
 } from "./Icons";
 import { Popover } from "./Popover";
+import { TransferDialog } from "./TransferView";
 import { SessionOverlay } from "./SessionOverlay";
 import { QualityPanel, fmtKbps } from "./QualityPanel";
 import { ApplicationPicker, ApplicationStatus, DetachedApplication } from "./ApplicationPanel";
@@ -200,6 +201,8 @@ export function SessionView({ s }: { s: RemoteSession }) {
   const multi = useStore((st) => st.sessions.length > 1);
   const title = useSessionTitle(s);
   const [menu, setMenu] = useState<Menu>(null);
+  // 双栏文件互传（本机 ↔ 对方），见 TransferView
+  const [transfer, setTransfer] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   // 这里接着的手柄（接上、拔掉时刷新）
   useSyncExternalStore(gamepads.subscribe, gamepads.getVersion);
@@ -729,16 +732,15 @@ export function SessionView({ s }: { s: RemoteSession }) {
             </div>
           )}
           {s.hostPlatform !== "android" && s.hostPlatform !== "ios" && (
-            // 文件互传：选文件发给对方，对方发来的在这里下载（见 files.ts；剪贴板里的文件是同一套通道）
+            // 文件互传：双栏（本机 ↔ 对方），见 TransferView
             <div className="menu-anchor">
               <button
-                className={`tb-btn icon ${menu === "files" || s.remoteFiles ? "on" : ""}`}
+                className={`tb-btn icon ${transfer ? "on" : ""}`}
                 title={t("files.title")}
-                onClick={() => toggleMenu("files")}
+                onClick={() => setTransfer(true)}
               >
                 <IconFolder size={17} />
               </button>
-              {menu === "files" && <FileMenu s={s} onClose={closeMenu} />}
             </div>
           )}
           {api.disk && (
@@ -873,123 +875,12 @@ export function SessionView({ s }: { s: RemoteSession }) {
             </button>
           </div>
         )}
+        {transfer && api.pane && (
+          <TransferDialog code={s.code} sid={s.sid} onClose={() => setTransfer(false)} />
+        )}
         {toast && <div className="toast" role="status">{toast}</div>}
       </div>
     </div>
-  );
-}
-
-/** 文件互传：选文件发给对方；对方发来的在这里下载（改配置、等对方接收都不用） */
-function FileMenu({ s, onClose }: { s: RemoteSession; onClose: () => void }) {
-  const t = useT();
-  const [sent, setSent] = useState<number | null>(null);
-  const [needSync, setNeedSync] = useState(false);
-  const offer = (files: FileList | null) => {
-    if (!files || files.length === 0) return;
-    const local = LocalFiles.fromFiles(Array.from(files));
-    if (!local) {
-      setNeedSync(false);
-      return;
-    }
-    if (s.offerFiles(local, true)) {
-      setSent(files.length);
-      setNeedSync(false);
-    } else {
-      // 剪贴板同步关着或者还没连上（见 RemoteSession.offerFiles）
-      setSent(null);
-      setNeedSync(true);
-    }
-  };
-  const incoming = s.remoteFiles;
-  return (
-    <Popover className="dropdown file-menu" onClose={onClose}>
-      <div className="dd-title pop-title">{t("files.title")}</div>
-
-      <label className="dd-item mode">
-        <IconFolder size={18} />
-        <span>
-          {t("files.pick")}
-          <span className="muted small block">{t("files.pickHint")}</span>
-        </span>
-        <input
-          type="file"
-          multiple
-          hidden
-          onChange={(e) => {
-            offer(e.target.files);
-            e.target.value = "";
-          }}
-        />
-      </label>
-      {sent !== null && <div className="dd-foot small">{t("files.sent", { n: sent })}</div>}
-      {needSync && <div className="dd-foot small warn">{t("files.needSync")}</div>}
-
-      <div className="dd-sep" />
-      {s.receive ? (
-        <>
-          <div className="dd-foot small">
-            {s.receive.paused
-              ? t("files.paused", { name: s.receive.name })
-              : t("files.receiving", {
-                  name: s.receive.name,
-                  pct: s.receive.total > 0 ? Math.floor((s.receive.done * 100) / s.receive.total) : 0,
-                })}
-          </div>
-          <div className="dd-row">
-            <button className="primary-btn small" onClick={() => s.toggleReceivePause()}>
-              {s.receive.paused ? t("files.resume") : t("files.pause")}
-            </button>
-            <button className="ghost-btn small" onClick={() => s.cancelReceive()}>
-              {t("files.cancel")}
-            </button>
-          </div>
-        </>
-      ) : api.recv && s.remoteFiles ? (
-        <>
-          <div className="dd-foot small">
-            {t("files.incoming", {
-              n: s.remoteFiles.items.length,
-              names: s.remoteFiles.items.slice(0, 3).map((i) => i.path[0]).join("、"),
-            })}
-          </div>
-          <div className="dd-row">
-            <button className="primary-btn small" onClick={() => void s.receiveFiles()}>
-              {t("files.startReceive")}
-            </button>
-            <button className="ghost-btn small" onClick={() => s.dismissRemoteFiles()}>
-              {t("files.discard")}
-            </button>
-          </div>
-        </>
-      ) : incoming ? (
-        <>
-          <div className="dd-foot small">
-            {t("files.incoming", { n: incoming.items.length, names: incoming.items.slice(0, 3).map((i) => i.path[0]).join("、") })}
-          </div>
-          {s.download && (
-            <div className="dd-foot small">
-              {t("session.downloading", {
-                pct: s.download.total > 0 ? Math.floor((s.download.done * 100) / s.download.total) : 0,
-              })}
-            </div>
-          )}
-          <div className="dd-row">
-            <button className="primary-btn small" disabled={s.download !== null} onClick={() => void s.downloadRemoteFiles()}>
-              {t("session.download")}
-            </button>
-            <button className="ghost-btn small" disabled={s.download !== null} onClick={() => s.dismissRemoteFiles()}>
-              {t("files.discard")}
-            </button>
-          </div>
-        </>
-      ) : s.receivedTo ? (
-        <div className="dd-foot small">{t("files.savedTo", { path: s.receivedTo })}</div>
-      ) : (
-        <div className="dd-foot small muted">{t("files.none")}</div>
-      )}
-      <div className="dd-sep" />
-      <div className="dd-foot muted small">{t("files.hint")}</div>
-    </Popover>
   );
 }
 

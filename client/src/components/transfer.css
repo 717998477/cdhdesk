@@ -1,0 +1,216 @@
+/* 双栏文件互传（见 TransferView.tsx） */
+.transfer-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgb(0 0 0 / 55%);
+  backdrop-filter: blur(2px);
+}
+
+.transfer {
+  display: flex;
+  flex-direction: column;
+  width: min(1100px, 92vw);
+  height: min(760px, 88vh);
+  border: 1px solid var(--line, #2a2f3a);
+  border-radius: 14px;
+  background: var(--panel, #171a21);
+  box-shadow: 0 24px 60px rgb(0 0 0 / 45%);
+  overflow: hidden;
+}
+
+.transfer-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--line, #2a2f3a);
+}
+
+.transfer-title {
+  font-weight: 600;
+}
+
+.transfer-head .icon-btn {
+  margin-left: auto;
+}
+
+.transfer-error {
+  padding: 8px 16px;
+  color: #ff7a86;
+  font-size: 13px;
+}
+
+.transfer-wait {
+  padding: 8px 16px;
+  color: var(--muted, #8b93a3);
+  font-size: 13px;
+}
+
+.transfer-panes {
+  display: grid;
+  grid-template-columns: 1fr 64px 1fr;
+  flex: 1;
+  min-height: 0;
+}
+
+.pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.pane-head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line, #2a2f3a);
+}
+
+.pane-title {
+  font-size: 12px;
+  color: var(--muted, #8b93a3);
+}
+
+.pane-crumbs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.pane-path {
+  font-size: 12px;
+  color: var(--text, #e6e9f0);
+  min-width: 0;
+}
+
+.pane-list {
+  flex: 1;
+  margin: 0;
+  padding: 4px;
+  overflow: auto;
+  list-style: none;
+}
+
+.pane-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px;
+  border-radius: 6px;
+}
+
+.pane-row:hover {
+  background: rgb(255 255 255 / 4%);
+}
+
+.pane-row.on {
+  background: rgb(88 130 255 / 18%);
+}
+
+.pane-name {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  padding: 4px 2px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: default;
+}
+
+.pane-name.dir {
+  cursor: pointer;
+}
+
+.pane-empty {
+  padding: 16px;
+  color: var(--muted, #8b93a3);
+  font-size: 13px;
+}
+
+.pane-empty.err {
+  color: #ff7a86;
+}
+
+.transfer-mid {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border-left: 1px solid var(--line, #2a2f3a);
+  border-right: 1px solid var(--line, #2a2f3a);
+}
+
+.transfer-mid .primary-btn {
+  width: 40px;
+  height: 34px;
+}
+
+.transfer-jobs {
+  max-height: 34%;
+  overflow: auto;
+  border-top: 1px solid var(--line, #2a2f3a);
+  padding: 8px 12px;
+}
+
+.transfer-jobs-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 4px;
+}
+
+.job {
+  padding: 6px 0;
+  border-top: 1px dashed rgb(255 255 255 / 8%);
+}
+
+.job.done .job-bar span {
+  background: #35d49a;
+}
+
+.job.failed .job-bar span,
+.job.cancelled .job-bar span {
+  background: #ff7a86;
+}
+
+.job-name {
+  font-size: 13px;
+}
+
+.job-bar {
+  height: 6px;
+  margin: 4px 0;
+  border-radius: 4px;
+  background: rgb(255 255 255 / 8%);
+  overflow: hidden;
+}
+
+.job-bar span {
+  display: block;
+  height: 100%;
+  background: #5882ff;
+  transition: width 0.15s linear;
+}
+
+.job-meta {
+  font-size: 12px;
+}
+
+.job-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 4px;
+}

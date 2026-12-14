@@ -1,7 +1,7 @@
 [package]
 name = "airhand-link"
 description = "Airhand client side of the relay link: QUIC with certificate pinning and reconnects, session streams, UI-independent controller sessions and the host's server connection"
-version = "0.4.21"
+version = "0.5.0"
 edition = "2024"
 license = "MIT"
 
@@ -33,6 +33,7 @@ client = [
     "tokio/sync",
     "tokio/time",
     "tokio/net",
+    "tokio/fs",
 ]
 # 控制台（界面）和控制端服务之间的 WebSocket 协议：桌面客户端和网页控制台共用（见 src/console.rs）
 console = ["client", "dep:futures-util", "dep:serde_json"]

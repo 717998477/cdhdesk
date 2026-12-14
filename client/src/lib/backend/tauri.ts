@@ -19,6 +19,7 @@ import type {
   SavedDevice,
   ServerConfig,
   ServerSettings,
+  TransferProgress,
   DeviceApi,
   UpdateStatus,
   Updates,
@@ -135,6 +136,17 @@ class DesktopConsole extends ConsoleLink implements Backend {
       this.diskMount(sid, root, letter, readOnly),
     unmount: (sid: number, root?: string) => this.diskUnmount(sid, root),
     mounts: (sid: number) => this.diskMounts(sid),
+  };
+  // 双栏文件互传（见 src-tauri 的 airhand_link::pane）
+  readonly pane = {
+    local: (path: string) => this.paneLocal(path),
+    remote: (sid: number, path: string) => this.paneRemote(sid, path),
+    upload: (sid: number, sources: string[], dest: string) => this.paneUpload(sid, sources, dest),
+    download: (sid: number, sources: string[], dest: string) => this.paneDownload(sid, sources, dest),
+    pause: (id: number) => this.panePause(id),
+    resume: (id: number) => this.paneResume(id),
+    cancel: (id: number) => this.paneCancel(id),
+    onProgress: (cb: (p: TransferProgress) => void) => this.onTransfer(cb),
   };
   readonly recv = {
     dir: () => invoke<string>("recv_dir"),

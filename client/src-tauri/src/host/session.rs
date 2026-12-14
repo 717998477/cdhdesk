@@ -232,11 +232,13 @@ pub async fn run(inc: Incoming, gate: Arc<DesktopGate>) -> Result<()> {
         |admitted, senders| {
             let identity = (gate.clone(), ip, admitted.clone());
             use airhand_proto::handshake::SessionMode;
-            if admitted.mode == SessionMode::Terminal {
+            // 终端、文件互传都不采集画面：同一个平台部分（文件互传只用共享磁盘）
+            if matches!(admitted.mode, SessionMode::Terminal | SessionMode::Files) {
                 return Either::Right(super::terminal::TerminalSession::new(
                     session_id,
                     senders.out,
                     identity,
+                    admitted.mode == SessionMode::Files,
                 ));
             }
             #[cfg(windows)]

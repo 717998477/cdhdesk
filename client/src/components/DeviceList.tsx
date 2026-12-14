@@ -9,7 +9,8 @@ import { matchPreset, presetName, presetSettings } from "../lib/presets";
 import type { DesktopMode, RemoteSession } from "../lib/session";
 import { isDesktop, useSession, useStore } from "../lib/store";
 import devicesIllustration from "./devices.svg";
-import { IconAppWindow, IconEye, IconHistory, IconMonitor, IconPencil, IconSearch, IconTerminal, IconTrash } from "./Icons";
+import { IconAppWindow, IconEye, IconFolder, IconHistory, IconMonitor, IconPencil, IconSearch, IconTerminal, IconTrash } from "./Icons";
+import { openTransfer } from "./TransferView";
 
 /** 网页版的列表只在本次访问中有效；不为显示历史额外存储设备数据。 */
 export function DeviceList() {
@@ -164,6 +165,10 @@ function DeviceItem({ device, session, disabled, mode, onOpen, onApp, onForget }
             )}
             {mode !== "viewOnly" && <button className="icon-btn" title={t("devices.terminal")} aria-label={`${t("devices.terminal")} ${title}`}
               disabled={disabled} onClick={() => void openTerminal(device.code)}><IconTerminal size={16} /></button>}
+            {api.pane && mode !== "viewOnly" && (
+              <button className="icon-btn" title={t("files.title")} aria-label={`${t("files.title")} ${title}`}
+                disabled={disabled} onClick={() => openTransfer(device.code)}><IconFolder size={16} /></button>
+            )}
             <button className="icon-btn" title={t("devices.rename")} aria-label={`${t("devices.rename")} ${title}`}
               onClick={() => setEditing(true)}><IconPencil size={15} /></button>
             <button className="icon-btn" title={t("devices.forget")} aria-label={`${t("devices.forget")} ${title}`}
