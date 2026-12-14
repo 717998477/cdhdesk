@@ -78,6 +78,57 @@ pub(crate) fn bulk_count_relay() {
     BULK_RELAY.fetch_add(1, Ordering::Relaxed);
 }
 
+/// 磁盘数据的管道统计（`disk.log` 里印出来，看写卡在入队、丢帧还是流量控制上）
+static PIPE_BULK: AtomicU64 = AtomicU64::new(0);
+static PIPE_CONTROL: AtomicU64 = AtomicU64::new(0);
+static PIPE_DROP: AtomicU64 = AtomicU64::new(0);
+static BULK_WRITES: AtomicU64 = AtomicU64::new(0);
+static BULK_WRITE_MS: AtomicU64 = AtomicU64::new(0);
+static BULK_WRITE_MS_MAX: AtomicU64 = AtomicU64::new(0);
+
+/// 一条消息排进大块/控制通道（`bulk`：走的哪条）
+pub fn note_pipe(bulk: bool) {
+    if bulk {
+        PIPE_BULK.fetch_add(1, Ordering::Relaxed);
+    } else {
+        PIPE_CONTROL.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// 排不进、等了一等（不是丢）
+static PIPE_RETRY: AtomicU64 = AtomicU64::new(0);
+
+/// 排不进，退一步重排
+pub fn note_retry() {
+    PIPE_RETRY.fetch_add(1, Ordering::Relaxed);
+}
+
+/// 一次排不进（被丢掉了）
+pub fn note_drop() {
+    PIPE_DROP.fetch_add(1, Ordering::Relaxed);
+}
+
+/// 大块通道的一帧写出去了，花了多久
+pub fn note_bulk_write(ms: u128) {
+    let ms = ms as u64;
+    BULK_WRITES.fetch_add(1, Ordering::Relaxed);
+    BULK_WRITE_MS.fetch_add(ms, Ordering::Relaxed);
+    BULK_WRITE_MS_MAX.fetch_max(ms, Ordering::Relaxed);
+}
+
+/// (大块入队, 控制入队, 丢掉, 等待, 大块写出帧数, 写出总 ms, 单帧最长 ms)
+pub fn pipe_stats() -> (u64, u64, u64, u64, u64, u64, u64) {
+    (
+        PIPE_BULK.load(Ordering::Relaxed),
+        PIPE_CONTROL.load(Ordering::Relaxed),
+        PIPE_DROP.load(Ordering::Relaxed),
+        PIPE_RETRY.load(Ordering::Relaxed),
+        BULK_WRITES.load(Ordering::Relaxed),
+        BULK_WRITE_MS.load(Ordering::Relaxed),
+        BULK_WRITE_MS_MAX.load(Ordering::Relaxed),
+    )
+}
+
 /// 大块通道没走上直连的原因（给 `disk.log` 里看，一眼知道卡在哪一步）
 static BULK_NOTE: Mutex<Option<String>> = Mutex::new(None);
 

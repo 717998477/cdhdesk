@@ -147,8 +147,11 @@ mod tests {
                 shape: Some(_)
             }
         ));
-        for _ in 0..32 {
-            out.send(&HostMsg::Clipboard { text: "x".into() }).unwrap();
+        // 把大块通道排满（队列的上限见 queue.rs 的 BULK_MESSAGES）
+        let mut filled = 0;
+        while out.send(&HostMsg::Clipboard { text: "x".into() }).is_ok() {
+            filled += 1;
+            assert!(filled < 4096);
         }
         assert_eq!(
             cache.send(&out, CursorVisibility::Hidden, Some(&shape(2))),

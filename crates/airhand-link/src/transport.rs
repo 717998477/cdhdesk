@@ -112,7 +112,10 @@ pub(crate) async fn write_bulk_lane(
             }
         }
         if let Some(mut stream) = direct.take() {
-            match stream.write_chunk(sealed.clone()).await {
+            let t0 = tokio::time::Instant::now();
+            let r = stream.write_chunk(sealed.clone()).await;
+            crate::paths::note_bulk_write(t0.elapsed().as_millis());
+            match r {
                 Ok(()) => {
                     direct = Some(stream);
                     crate::paths::bulk_count_direct();

@@ -23,10 +23,12 @@ use crate::transport::Frames;
 
 /// 控制通道最多排这么多条。控制消息都很小，排满了说明对方早就不收了
 const CONTROL_MESSAGES: usize = 32;
-/// 大块通道最多排这么多条、这么多字节（一个剪贴板最多 1 MiB，一个光标形状几十 KB）。
+/// 大块通道最多排这么多条、这么多字节。剪贴板最多 1 MiB、光标形状几十 KB，磁盘读写的每帧是 1 MiB
+/// （见 [`airhand_proto::disk::WRITE_MAX`]）：排队的额度必须够 "在途的几帧 + 攒着的几帧"，
+/// 不然写盘的时候队列一直满、每帧都被丢掉（丢一帧就在大块通道的计数上留个洞，对方一直等那一帧）。
 /// 单条帧仍需满足所属通道的协议上限。
-const BULK_MESSAGES: usize = 32;
-const BULK_BYTES: usize = 4 * 1024 * 1024;
+const BULK_MESSAGES: usize = 256;
+const BULK_BYTES: usize = 64 * 1024 * 1024;
 
 /// 队列里的两条通道和它们的上限
 const CONTROL: usize = 0;
@@ -212,6 +214,7 @@ impl Outbox {
                 Place::Latest(slot) => m.set(slot, msg.bytes),
                 Place::Queued { before, .. } => {
                     if m.full(LIMITS[index], msg.bytes.len()) {
+                        crate::paths::note_drop();
                         return Err(SendError::Full);
                     }
                     m.push_back(Item {
@@ -527,7 +530,7 @@ mod tests {
             queued += 1;
             assert!(queued < BULK_MESSAGES, "the byte limit must kick in first");
         }
-        assert!((2..=4).contains(&queued), "{queued}");
+        assert!((32..=64).contains(&queued), "{queued}");
         assert_eq!(tx.send(&clipboard(1 << 20)), Err(SendError::Full));
         // 小的（光标图像）字节数还没到上限，照样放得进；控制消息在另一条通道
         tx.send(&image(1)).unwrap();

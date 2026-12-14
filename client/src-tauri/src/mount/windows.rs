@@ -51,8 +51,9 @@ const WRITE_BATCH: usize = 32;
 /// 一次读拆成多大的小块并发去要。一块 1MiB 单独发回来要 178ms（实测，折下来才 5.5MB/s），
 /// 拆成 4 块 256KiB 一起要，回来的是同样多字节但几个请求同时在跑
 const READ_CHUNK: usize = 256 * 1024;
-/// 一次多取最多几块（2MiB）：来回一次能搬多少由它和 RTT 决定
-const MAX_SPAN_CHUNKS: usize = 8;
+/// 一次多取最多几块（8MiB）：来回一次能搬多少由它和 RTT 决定。大文件顺序读时 span 会一路涨到这里，
+/// 路上同时在跑的请求就多了（被控端 `MAX_OPS` 是 32，DEPTH 也是 32，对得上）
+const MAX_SPAN_CHUNKS: usize = 32;
 
 /// 前多少次读写还记进 disk.log（之后只记慢的和错的：每块记一行，日志本身就要写盘，大文件越拷越慢）
 const LOGGED_OPS: usize = 200;
@@ -93,6 +94,7 @@ mod meter {
                     continue;
                 }
                 let (direct_frames, relay_frames) = airhand_link::paths::bulk_frames();
+                let pipe = airhand_link::paths::pipe_stats();
                 super::log_disk(&format!(
                     "速率：读 {:.1} MB/s（{} 批，每个来回平均 {:.0} ms） 写 {:.1} MB/s（{} 批，每个来回平均 {:.0} ms） 大块：直连 {} 帧 / 中转 {} 帧{}",
                     rb as f64 / 2.0 / 1048576.0,
@@ -112,6 +114,27 @@ mod meter {
                         }
                     },
                 ));
+                // 管道：入队/丢/写出耗时，跟上面那行一起看
+                static LAST: std::sync::Mutex<(u64, u64, u64, u64, u64, u64)> =
+                    std::sync::Mutex::new((0, 0, 0, 0, 0, 0));
+                let (pb, pc, pd, pr) = (pipe.0, pipe.1, pipe.2, pipe.3);
+                let (bw, bms, bmax) = (pipe.4, pipe.5, pipe.6);
+                let (lb, lc, ld, lr, lw, lms) = *LAST.lock().unwrap();
+                *LAST.lock().unwrap() = (pb, pc, pd, pr, bw, bms);
+                let (db, dc, dd, dr, dw, dms) =
+                    (pb - lb, pc - lc, pd - ld, pr - lr, bw - lw, bms - lms);
+                if dw > 0 || dd > 0 || dr > 0 {
+                    super::log_disk(&format!(
+                        "管道：入队 大块 {} / 控制 {}，排满等待 {}，丢掉 {}；大块写出 {} 帧，平均 {:.0} ms，单帧最长 {} ms",
+                        db,
+                        dc,
+                        dr,
+                        dd,
+                        dw,
+                        if dw == 0 { 0.0 } else { dms as f64 / dw as f64 },
+                        bmax,
+                    ));
+                }
             });
         });
     }

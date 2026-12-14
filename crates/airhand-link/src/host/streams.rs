@@ -33,6 +33,7 @@ use tracing::{debug, info, warn};
 use super::Incoming;
 use super::clock::InputClock;
 use super::queue::{self, Outbox};
+use super::queue::SendError;
 use super::session::{Acks, MicSink, Request};
 use super::write::{FrameStreams, Writers, write_all};
 use crate::audio::Unbundler;
@@ -459,7 +460,19 @@ impl HostStreams {
             OwnedTask(tokio::spawn(async move {
                 while let Some(m) = rx.recv().await {
                     // 通道由消息自己挑（读写的字节走大块通道，见 queue 的 Place::of）
-                    let _ = rdisk_out.send(&HostMsg::Disk(Some(m)));
+                    let msg = HostMsg::Disk(Some(m));
+                    let enc = Outbox::encode(&msg);
+                    loop {
+                        match rdisk_out.send_encoded(enc.clone()) {
+                            Ok(()) => break,
+                            // 排满了就等一等：大块通道丢掉一帧，对方就在计数上一直等那一帧
+                            Err(SendError::Full) => {
+                                crate::paths::note_retry();
+                                tokio::time::sleep(Duration::from_millis(2)).await;
+                            }
+                            Err(_) => return,
+                        }
+                    }
                 }
             }))
         });
