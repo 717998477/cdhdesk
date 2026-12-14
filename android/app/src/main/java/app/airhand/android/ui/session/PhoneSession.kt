@@ -929,6 +929,9 @@ private fun FilesPage(session: RemoteSession, onClose: () -> Unit) {
     // 发送：系统的文件选择器，选中的文件进对方的剪贴板（对方粘贴时才传）
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         Trace.log("files", "选择器回来：${uris?.size ?: 0} 个")
+        // 选择器回来了，这个菜单的活儿才算完：以前是点"发送"就立刻关掉菜单，菜单一关，
+        // 这个 launcher 跟着被注销，选择器的结果就再也回不来了（日志里只有"点了发送文件"，没有"选择器回来"）
+        onClose()
         if (!uris.isNullOrEmpty()) {
             val send: (JSONArray) -> Boolean = { files -> session.offerFiles(files) }
             if (!ClipFiles.offer(ctx, uris, send)) {
@@ -943,8 +946,8 @@ private fun FilesPage(session: RemoteSession, onClose: () -> Unit) {
         runCatching { pick.launch(arrayOf("*/*")) }.onFailure {
             Trace.log("files", "打不开文件选择器", it)
             Toast.makeText(ctx, R.string.files_send_failed, Toast.LENGTH_SHORT).show()
+            onClose()
         }
-        onClose()
     }
     MenuRow(stringResource(R.string.files_browse), stringResource(R.string.files_browse_desc)) {
         Trace.log("files", "点了浏览电脑文件（连着=${session.canOfferFiles()}）")
