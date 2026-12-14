@@ -670,11 +670,19 @@ pub(super) async fn run(
                 match msg.lane() {
                     airhand_proto::SessionLane::Bulk => {
                         let b = framing::encode_with_spare(&msg, SEAL_OVERHEAD);
-                        // 这里在阻塞线程上（disk 的处理线程），排满了就等，不能丢
-                        let _ = bulk.blocking_send(Bytes::from(b));
+                        // 排满了让调用方过一会儿再交（这里在 tokio 任务里，不能阻塞）
+                        match bulk.try_send(Bytes::from(b)) {
+                            Ok(()) => Ok(()),
+                            Err(mpsc::error::TrySendError::Full(_)) => match msg {
+                                ControllerMsg::Disk(Some(m)) => Err(m),
+                                _ => Ok(()),
+                            },
+                            Err(mpsc::error::TrySendError::Closed(_)) => Ok(()),
+                        }
                     }
                     _ => {
                         let _ = tx.send(msg);
+                        Ok(())
                     }
                 }
             });

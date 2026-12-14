@@ -8,14 +8,14 @@ use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, UNIX_EPOCH};
 
 use airhand_proto::disk::{DiskEntry, DiskError, DiskMsg, DiskRoot, MAX_LIST, READ_MAX, WRITE_MAX};
 use airhand_proto::session::HostMsg;
 use tokio::sync::Semaphore;
 use tracing::debug;
 
-use crate::host::queue::Outbox;
+use crate::host::queue::{Outbox, SendError};
 
 /// 一个可以共享给控制端的根
 #[derive(Debug, Clone)]
@@ -67,8 +67,9 @@ pub struct Disk {
     inner: Arc<Inner>,
 }
 
-/// 回答怎么发出去（被控端：会话的 `Outbox`；控制端：控制通道 / 大块通道）
-pub type Sender = Arc<dyn Fn(DiskMsg) + Send + Sync>;
+/// 回答怎么发出去（被控端：会话的 `Outbox`；控制端：控制通道 / 大块通道）。
+/// `Err(msg)`：下游排满了，过一会儿拿这条再试（回答不能丢，也不能在这里阻塞——调用点在 tokio 任务里）
+pub type Sender = Arc<dyn Fn(DiskMsg) -> Result<(), DiskMsg> + Send + Sync>;
 
 struct Inner {
     out: Mutex<Option<Sender>>,
@@ -80,7 +81,15 @@ impl Disk {
     /// 会话开始时建一个：`out` 是这个会话的发送端（被控端，共享的根由 [`share`] 设）
     pub fn start(out: Outbox) -> Self {
         let send: Sender = Arc::new(move |m: DiskMsg| {
-            let _ = out.send(&HostMsg::Disk(Some(m)));
+            let msg = HostMsg::Disk(Some(m));
+            match out.send(&msg) {
+                Ok(()) => Ok(()),
+                Err(SendError::Full) => match msg {
+                    HostMsg::Disk(Some(m)) => Err(m),
+                    _ => Ok(()),
+                },
+                Err(_) => Ok(()),
+            }
         });
         Self::start_with(shared(), send)
     }
@@ -125,8 +134,12 @@ impl Disk {
             })
             .await
             .unwrap_or(None);
-            if let Some(reply) = reply {
-                inner.send(reply);
+            if let Some(mut reply) = reply {
+                // 下游排满了就等一下再交：丢一个回答，对面就卡在那儿等它
+                while let Some(back) = inner.try_send(reply) {
+                    reply = back;
+                    tokio::time::sleep(Duration::from_millis(2)).await;
+                }
             }
         });
     }
@@ -138,11 +151,10 @@ impl Disk {
 }
 
 impl Inner {
-    fn send(&self, msg: DiskMsg) {
+    /// 交出去。`Some(msg)`：没交出去，等会儿用这个再试
+    fn try_send(&self, msg: DiskMsg) -> Option<DiskMsg> {
         let out = self.out.lock().unwrap().clone();
-        if let Some(out) = out {
-            out(msg);
-        }
+        out.and_then(|out| out(msg).err())
     }
 
     fn run(&self, msg: DiskMsg) -> Option<DiskMsg> {
