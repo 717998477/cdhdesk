@@ -92,14 +92,17 @@ mod meter {
                 if rb == 0 && wb == 0 {
                     continue;
                 }
+                let (direct_frames, relay_frames) = airhand_link::paths::bulk_frames();
                 super::log_disk(&format!(
-                    "速率：读 {:.1} MB/s（{} 批，每个来回平均 {:.0} ms） 写 {:.1} MB/s（{} 批，每个来回平均 {:.0} ms）",
+                    "速率：读 {:.1} MB/s（{} 批，每个来回平均 {:.0} ms） 写 {:.1} MB/s（{} 批，每个来回平均 {:.0} ms） 大块：直连 {} 帧 / 中转 {} 帧",
                     rb as f64 / 2.0 / 1048576.0,
                     ro,
                     if ro == 0 { 0.0 } else { rms as f64 / ro as f64 },
                     wb as f64 / 2.0 / 1048576.0,
                     wo,
                     if wo == 0 { 0.0 } else { wms as f64 / wo as f64 },
+                    direct_frames,
+                    relay_frames,
                 ));
             });
         });

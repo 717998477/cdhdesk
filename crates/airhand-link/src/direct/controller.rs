@@ -106,10 +106,18 @@ pub(crate) async fn run(s: Session) {
                 continue;
             }
         };
-        info!(session_id, peer = %conn.remote_address(), "direct connection established, media path not yet selected");
+        // 大块通道（剪贴板、共享磁盘）也在这条直连上开一条：开不成只是继续走中转
+        let bulk = match open_lane(&conn, session_id, SessionLane::Bulk).await {
+            Ok(s) => Some(s),
+            Err(e) => {
+                debug!(session_id, "can't open the bulk lane on the direct path: {e:#}");
+                None
+            }
+        };
+        info!(session_id, peer = %conn.remote_address(), direct_bulk = bulk.is_some(), "direct connection established, media path not yet selected");
         let mut tasks = JoinSet::new();
         tasks.spawn(accept_direct(conn.clone(), session_id, feed.clone(), None));
-        tasks.spawn(paths.attach(conn.clone(), send));
+        tasks.spawn(paths.attach(conn.clone(), send, bulk));
         tokio::select! {
             e = conn.closed() => info!(session_id, "direct path closed: {e}"),
             o = offers.recv() => next = o,

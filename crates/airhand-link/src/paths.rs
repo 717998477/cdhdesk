@@ -11,6 +11,7 @@
 //! 声音发送时可短暂等发送缓冲。只关心最新值的控制数据报直接入队，满时由 QUIC 优先丢掉旧数据报。
 
 use std::future::Future;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -63,6 +64,31 @@ struct Direct {
     conn: Connection,
     /// 本端在直连上开的控制通道（的写任务）；写任务不在了就是 `None`，直连上不再发控制帧
     control: Option<mpsc::Sender<Bytes>>,
+    /// 本端在直连上开的大块通道（剪贴板、共享磁盘的数据）；`None`：没开成，大块数据仍走中转
+    bulk: Option<mpsc::Sender<Bytes>>,
+}
+
+/// 直连上大块通道最多排着这么多帧没写出去，再多写任务就等着（发送端跟着慢下来，不会丢）
+const BULK_QUEUE: usize = 8;
+
+/// 大块通道的帧走了哪条路（`disk.log` 的速率行里印出来，一眼能看出挂载盘到底走没走直连）
+static BULK_DIRECT: AtomicU64 = AtomicU64::new(0);
+static BULK_RELAY: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn bulk_count_direct() {
+    BULK_DIRECT.fetch_add(1, Ordering::Relaxed);
+}
+
+pub(crate) fn bulk_count_relay() {
+    BULK_RELAY.fetch_add(1, Ordering::Relaxed);
+}
+
+/// 到现在为止大块通道的帧数（直连、中转）
+pub fn bulk_frames() -> (u64, u64) {
+    (
+        BULK_DIRECT.load(Ordering::Relaxed),
+        BULK_RELAY.load(Ordering::Relaxed),
+    )
 }
 
 impl Paths {
@@ -105,20 +131,52 @@ impl Paths {
         &self,
         conn: Connection,
         mut control: SendStream,
+        mut bulk: Option<SendStream>,
     ) -> impl Future<Output = ()> + Send + 'static {
         let (tx, mut rx) = mpsc::channel::<Bytes>(MIRROR_QUEUE);
+        // 大块通道在直连上单开一条流：挂载盘、剪贴板的每一块数据都从这走（没有它就只有中转）
+        let (btx, brx) = mpsc::channel::<Bytes>(BULK_QUEUE);
         self.replace_direct(Some(Direct {
             conn,
             control: Some(tx),
+            bulk: bulk.as_ref().map(|_| btx),
         }));
         async move {
-            while let Some(b) = rx.recv().await {
-                if control.write_chunk(b).await.is_err() {
-                    return;
+            let bulk_writer = async move {
+                let (mut stream, mut rx) = match bulk.take() {
+                    Some(s) => (s, brx),
+                    // 没开成大块通道：把发送端留着的那个端点放掉，写任务据此回中转
+                    None => {
+                        drop(brx);
+                        return;
+                    }
+                };
+                while let Some(b) = rx.recv().await {
+                    if stream.write_chunk(b).await.is_err() {
+                        return;
+                    }
                 }
-            }
-            let _ = control.finish();
+                let _ = stream.finish();
+            };
+            tokio::join!(bulk_writer, async move {
+                while let Some(b) = rx.recv().await {
+                    if control.write_chunk(b).await.is_err() {
+                        return;
+                    }
+                }
+                let _ = control.finish();
+            });
         }
+    }
+
+    /// 直连上的大块通道（写任务）。`None`：直连没通、或者大块通道没开成，数据走中转
+    pub(crate) fn bulk_sender(&self) -> Option<mpsc::Sender<Bytes>> {
+        self.0
+            .direct
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|d| d.bulk.clone())
     }
 
     /// 直连断了：只剩中转，画面、声音也回到中转
@@ -245,7 +303,7 @@ mod tests {
         let paths = Paths::new(relay);
         let mut media = paths.media_changes();
         let (first, _peer1) = quic_pair().await;
-        let _mirror = paths.attach(first.clone(), first.open_uni().await.unwrap());
+        let _mirror = paths.attach(first.clone(), first.open_uni().await.unwrap(), None);
         assert!(paths.direct().is_some());
         assert!(paths.media().is_none());
         assert!(!media.has_changed().unwrap());
@@ -263,7 +321,7 @@ mod tests {
         assert!(media.borrow_and_update().is_none());
         assert!(!paths.set_media(Via::Direct));
         let (second, _peer2) = quic_pair().await;
-        let _mirror = paths.attach(second.clone(), second.open_uni().await.unwrap());
+        let _mirror = paths.attach(second.clone(), second.open_uni().await.unwrap(), None);
         assert!(paths.media().is_none());
         assert!(paths.set_media(Via::Direct));
         paths.report_broken(&first);

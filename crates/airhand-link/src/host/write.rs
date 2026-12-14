@@ -332,7 +332,7 @@ mod tests {
         let (relay, relay_peer) = crate::tests::quic_pair().await;
         let (direct, direct_peer) = crate::tests::quic_pair().await;
         let paths = Paths::new(relay.clone());
-        let mirror = paths.attach(direct.clone(), direct.open_uni().await.unwrap());
+        let mirror = paths.attach(direct.clone(), direct.open_uni().await.unwrap(), None);
         drop(mirror);
         paths.set_media(Via::Direct);
         let broken = paths.broken();

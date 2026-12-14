@@ -78,53 +78,36 @@ pub async fn write_lane(
 
 /// 大块通道（剪贴板、共享磁盘）：有直连就走直连，没有（或者直连上写不进去）才走中转。
 ///
-/// 数据都在这条通道上：挂载盘读一个 256KiB 块要一个来回，走中转就是公网往返（实测 44ms，5.5MB/s 封顶，
-/// 而且占的是被控端那条上行）；走直连就是局域网，几毫秒一个来回。切到直连时新开一条 Bulk 流，
-/// 接收端两条流按计数合并（见 [`crate::merge`]），切过去之前发出去的帧还在中转那条流上，顺序不乱
+/// 挂载盘读一个 256KiB 块要一个来回：走中转是公网往返（实测 44~600ms、5.5MB/s 封顶，占的是被控端上行），
+/// 走直连是局域网（2~4ms）。直连那条流在连上直连的时候就开好了（[`crate::paths::Paths::attach`]），
+/// 这里只是把帧交给它；它不在了（直连断了、没开成）就回中转，下一帧再看。
 pub(crate) async fn write_bulk_lane(
     mut relay: SendStream,
     mut rx: impl Frames,
     mut sealer: Sealer,
     paths: Option<Paths>,
-    session_id: u64,
+    _session_id: u64,
 ) -> Result<()> {
-    let mut direct: Option<SendStream> = None;
-    // 这条直连上开流/写帧失败过：别再每帧都试，等直连换了（`stable_id` 变了）再说
-    let mut failed: Option<usize> = None;
+    // 直连上大块通道的发送端；断了、没开成都变成 None，回中转
+    let mut direct = paths.as_ref().and_then(|p| p.bulk_sender());
     while let Some(bytes) = rx.next().await {
         let sealed = seal(bytes, &mut sealer)?;
-        if let Some(p) = &paths {
-            if direct.is_none() {
-                if let Some(conn) = p.direct() {
-                    let id = conn.stable_id();
-                    if failed != Some(id) {
-                        match crate::lanes::open_lane(&conn, session_id, SessionLane::Bulk).await {
-                            Ok(s) => direct = Some(s),
-                            Err(e) => {
-                                debug!("can't open the bulk lane on the direct path: {e:#}");
-                                failed = Some(id);
-                            }
-                        }
-                    }
+        if let Some(tx) = direct.take() {
+            match tx.send(sealed.clone()).await {
+                Ok(()) => {
+                    direct = Some(tx);
+                    crate::paths::bulk_count_direct();
+                    continue;
+                }
+                // 直连断了：这条流不写了，剩下的回中转
+                Err(_) => {
+                    crate::paths::bulk_count_relay();
                 }
             }
-            if let Some(s) = &mut direct {
-                match s.write_chunk(sealed.clone()).await {
-                    Ok(()) => continue,
-                    Err(e) => {
-                        debug!("writing to the bulk lane on the direct path failed: {e:#}");
-                        if let Some(conn) = p.direct() {
-                            failed = Some(conn.stable_id());
-                        }
-                        direct = None;
-                    }
-                }
-            }
+        } else {
+            crate::paths::bulk_count_relay();
         }
         write_sealed(&mut relay, sealed).await?;
-    }
-    if let Some(mut s) = direct {
-        let _ = s.finish();
     }
     relay.finish()?;
     Ok(())

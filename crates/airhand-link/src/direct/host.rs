@@ -322,7 +322,17 @@ async fn serve(s: &mut Session, conn: Connection, first: RecvStream) -> bool {
     ));
     match open_lane(&conn, s.session_id, SessionLane::Control).await {
         Ok(send) => {
-            tasks.spawn(s.paths.attach(conn.clone(), send));
+            let bulk = match open_lane(&conn, s.session_id, SessionLane::Bulk).await {
+                Ok(b) => Some(b),
+                Err(e) => {
+                    debug!(
+                        session_id = s.session_id,
+                        "can't open the bulk lane on the direct path: {e:#}"
+                    );
+                    None
+                }
+            };
+            tasks.spawn(s.paths.attach(conn.clone(), send, bulk));
         }
         Err(e) => {
             warn!(
