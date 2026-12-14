@@ -49,6 +49,7 @@ pub mod lanes;
 pub mod merge;
 #[cfg(feature = "client")]
 pub mod net;
+#[cfg(feature = "client")]
 pub mod pane;
 #[cfg(feature = "client")]
 pub mod paths;
