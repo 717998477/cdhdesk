@@ -51,6 +51,8 @@ const WRITE_BATCH: usize = 32;
 /// 一次读拆成多大的小块并发去要。一块 1MiB 单独发回来要 178ms（实测，折下来才 5.5MB/s），
 /// 拆成 4 块 256KiB 一起要，回来的是同样多字节但几个请求同时在跑
 const READ_CHUNK: usize = 256 * 1024;
+/// 读一次多取多大（4 块一起发，来回只等一次）
+const SPAN: usize = READ_CHUNK * 4;
 
 /// 前多少次读写还记进 disk.log（之后只记慢的和错的：每块记一行，日志本身就要写盘，大文件越拷越慢）
 const LOGGED_OPS: usize = 200;
@@ -117,6 +119,28 @@ mod meter {
         WRITE_MS.fetch_add(ms as u64, Ordering::Relaxed);
     }
 }
+/// 上一次多取的那一段里有没有这次要的；有就拷进去，返回拷了多少
+fn serve_readahead(context: &Handle, out: &mut [u8], offset: u64) -> Option<usize> {
+    let slot = context.readahead.lock().ok()?;
+    let cache = slot.as_ref()?;
+    if offset < cache.start {
+        return None;
+    }
+    let at = (offset - cache.start) as usize;
+    if at + out.len() > cache.data.len() {
+        return None;
+    }
+    let n = out.len();
+    out.copy_from_slice(&cache.data[at..at + n]);
+    Some(n)
+}
+
+/// 一次多取的那一段（见 [`Handle::readahead`]）
+struct Readahead {
+    start: u64,
+    data: Vec<u8>,
+}
+
 const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
 const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
 const FILE_ATTRIBUTE_ARCHIVE: u32 = 0x20;
@@ -140,6 +164,9 @@ pub struct Handle {
     delete: AtomicBool,
     /// 写背写（只有可写的文件才有）：顺序写进来的块先攒着，不一条一条等来回
     write: Option<Arc<HandleWrite>>,
+    /// 上一次多取的那一段（最多 1MiB）：调用方一次只要 256KiB，只发一条就永远是一个来回一条，
+    /// 实测 45ms 一条、5.5MB/s；多取 4 块一起发，后面的读直接用这里的
+    readahead: Mutex<Option<Readahead>>,
 }
 
 /// 一个写句柄的背写状态
@@ -433,6 +460,73 @@ impl RemoteFs {
         fill(e, info.file_info_mut());
         lock.write(&mut info).is_ok()
     }
+
+    /// 取一段：从 `offset` 所在的 1MiB 对齐处开始，一次发 4 块 256KiB（一起等，来回只等一次），
+    /// 整段留在 `context.readahead`，这次要的那部分先拷进 `out`。返回拷了多少（少于 `out.len()` 就是到底了）
+    fn fetch_span(
+        &self,
+        context: &Handle,
+        offset: u64,
+        out: &mut [u8],
+    ) -> winfsp::Result<usize> {
+        let start = offset - offset % SPAN as u64;
+        let mut batch: Vec<(usize, usize)> = Vec::with_capacity(DEPTH);
+        let mut next = 0usize;
+        while batch.len() < DEPTH && next < SPAN {
+            batch.push((next, READ_CHUNK));
+            next += READ_CHUNK;
+        }
+        let msgs: Vec<DiskMsg> = batch
+            .iter()
+            .map(|(at, len)| DiskMsg::Read {
+                req: 0,
+                id: context.id,
+                offset: start + *at as u64,
+                len: *len as u32,
+            })
+            .collect();
+        let batch_bytes: usize = batch.iter().map(|(_, len)| *len).sum();
+        let t0 = std::time::Instant::now();
+        let answers = self.disk.call_batch_blocking(msgs);
+        meter::read(batch.len(), batch_bytes, t0.elapsed().as_millis());
+        let mut data = vec![0u8; next];
+        let mut filled = 0usize;
+        for ((at, len), answer) in batch.iter().zip(answers) {
+            let got = match answer {
+                Ok(DiskMsg::ReadReply { data, error, .. }) => match error {
+                    Some(e) => return Err(map_err(e)),
+                    None => data,
+                },
+                Ok(_) => return Err(nt(STATUS_UNEXPECTED_IO_ERROR)),
+                Err(_) => {
+                    log_disk("Read → 没有回答（超时 / 会话断了）");
+                    return Err(nt(STATUS_IO_TIMEOUT));
+                }
+            };
+            if got.is_empty() {
+                break;
+            }
+            let n = got.len().min(*len);
+            data[*at..*at + n].copy_from_slice(&got[..n]);
+            filled = *at + n;
+            if n < *len {
+                break; // 到底了
+            }
+        }
+        data.truncate(filled);
+        let mut slot = context.readahead.lock().unwrap();
+        *slot = Some(Readahead {
+            start,
+            data: data.clone(),
+        });
+        let at = (offset - start) as usize;
+        if at >= data.len() {
+            return Ok(0);
+        }
+        let n = (data.len() - at).min(out.len());
+        out[..n].copy_from_slice(&data[at..at + n]);
+        Ok(n)
+    }
 }
 
 impl FileSystemContext for RemoteFs {
@@ -496,6 +590,7 @@ impl FileSystemContext for RemoteFs {
             listing: dir.then(DirBuffer::new),
             delete: AtomicBool::new(false),
             write: (write && !dir).then(|| Arc::new(HandleWrite::new(self.disk.clone(), id))),
+            readahead: Mutex::new(None),
         })
     }
 
@@ -552,10 +647,11 @@ impl FileSystemContext for RemoteFs {
             listing: dir.then(DirBuffer::new),
             delete: AtomicBool::new(false),
             write: (!dir).then(|| Arc::new(HandleWrite::new(self.disk.clone(), id))),
+            readahead: Mutex::new(None),
         })
     }
 
-    fn cleanup(&self, context: &Self::FileContext, _file_name: Option<&U16CStr>, _flags: u32) {
+    fn cleanup(&self, context: &Handle, _file_name: Option<&U16CStr>, _flags: u32) {
         if let Some(w) = context.write.as_ref() {
             let _ = w.drain();
         }
@@ -570,7 +666,7 @@ impl FileSystemContext for RemoteFs {
 
     fn set_delete(
         &self,
-        context: &Self::FileContext,
+        context: &Handle,
         _file_name: &U16CStr,
         delete_file: bool,
     ) -> winfsp::Result<()> {
@@ -591,7 +687,7 @@ impl FileSystemContext for RemoteFs {
         Ok(())
     }
 
-    fn get_file_info(&self, context: &Self::FileContext, file_info: &mut FileInfo) -> winfsp::Result<()> {
+    fn get_file_info(&self, context: &Handle, file_info: &mut FileInfo) -> winfsp::Result<()> {
         let entry = self.stat_wire(&context.path)?;
         fill(&entry, file_info);
         Ok(())
@@ -599,7 +695,7 @@ impl FileSystemContext for RemoteFs {
 
     fn overwrite(
         &self,
-        context: &Self::FileContext,
+        context: &Handle,
         _file_attributes: u32,
         _replace_file_attributes: bool,
         allocation_size: u64,
@@ -622,7 +718,7 @@ impl FileSystemContext for RemoteFs {
 
     fn read_directory(
         &self,
-        context: &Self::FileContext,
+        context: &Handle,
         pattern: Option<&U16CStr>,
         marker: DirMarker,
         buffer: &mut [u8],
@@ -670,7 +766,7 @@ impl FileSystemContext for RemoteFs {
 
     fn rename(
         &self,
-        context: &Self::FileContext,
+        context: &Handle,
         _file_name: &U16CStr,
         new_file_name: &U16CStr,
         replace_if_exists: bool,
@@ -689,7 +785,7 @@ impl FileSystemContext for RemoteFs {
 
     fn set_basic_info(
         &self,
-        _context: &Self::FileContext,
+        _context: &Handle,
         _file_attributes: u32,
         _creation_time: u64,
         _last_access_time: u64,
@@ -703,7 +799,7 @@ impl FileSystemContext for RemoteFs {
 
     fn set_file_size(
         &self,
-        context: &Self::FileContext,
+        context: &Handle,
         new_size: u64,
         _set_allocation_size: bool,
         _file_info: &mut FileInfo,
@@ -713,6 +809,9 @@ impl FileSystemContext for RemoteFs {
         }
         if let Some(w) = context.write.as_ref() {
             w.drain()?;
+        }
+        if let Ok(mut slot) = context.readahead.lock() {
+            *slot = None;
         }
         match self.call(DiskMsg::Truncate {
             req: 0,
@@ -742,55 +841,23 @@ impl FileSystemContext for RemoteFs {
         let total = buffer.len();
         let mut done = 0usize;
         while done < total {
-            // 先把这一批（最多 DEPTH 块）一起发出去，再一块一块拷进 buffer：来回的等待就叠在一起了
-            let mut batch: Vec<(usize, usize)> = Vec::with_capacity(DEPTH);
-            let mut next = done;
-            while batch.len() < DEPTH && next < total {
-                let len = (total - next).min(READ_CHUNK);
-                batch.push((next, len));
-                next += len;
-            }
-            let msgs: Vec<DiskMsg> = batch
-                .iter()
-                .map(|(at, len)| DiskMsg::Read {
-                    req: 0,
-                    id: context.id,
-                    offset: offset + *at as u64,
-                    len: *len as u32,
-                })
-                .collect();
-            let batch_bytes: usize = batch.iter().map(|(_, len)| *len).sum();
-            let t0 = std::time::Instant::now();
-            let answers = self.disk.call_batch_blocking(msgs);
-            meter::read(batch.len(), batch_bytes, t0.elapsed().as_millis());
-            let mut short = false;
-            for ((at, len), answer) in batch.iter().zip(answers) {
-                let data = match answer {
-                    Ok(DiskMsg::ReadReply { data, error, .. }) => match error {
-                        Some(e) => return Err(map_err(e)),
-                        None => data,
-                    },
-                    Ok(_) => return Err(nt(STATUS_UNEXPECTED_IO_ERROR)),
-                    Err(_) => {
-                        log_disk("Read → 没有回答（超时 / 会话断了）");
-                        return Err(nt(STATUS_IO_TIMEOUT));
-                    }
-                };
-                if data.is_empty() {
-                    short = true;
-                    break;
+            let at = offset + done as u64;
+            // 上一次多取的那一段里要是有，直接拷（不占网络）
+            if let Some(n) = serve_readahead(context, &mut buffer[done..], at) {
+                done += n;
+                if n < total - (done - n) {
+                    break; // 到底了
                 }
-                let n = data.len().min(*len);
-                let end = (*at + n).min(total);
-                buffer[*at..end].copy_from_slice(&data[..end - *at]);
-                done = end;
-                if n < *len {
-                    short = true; // 到底了
-                    break;
-                }
+                continue;
             }
-            if short {
+            let n = self.fetch_span(context, at, &mut buffer[done..])?;
+            if n == 0 {
                 break;
+            }
+            let asked = total - done;
+            done += n;
+            if n < asked {
+                break; // 到底了
             }
         }
         Ok(done as u32)
@@ -807,6 +874,9 @@ impl FileSystemContext for RemoteFs {
     ) -> winfsp::Result<u32> {
         if self.read_only {
             return Err(nt(STATUS_MEDIA_WRITE_PROTECTED));
+        }
+        if let Ok(mut slot) = context.readahead.lock() {
+            *slot = None; // 写进去的内容会让多取的那段过期
         }
         let total = buffer.len();
         if total == 0 {
