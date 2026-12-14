@@ -15,7 +15,7 @@ use crate::lanes::Via;
 use crate::merge::Video;
 use crate::paths::{DatagramSender, Paths};
 use crate::secure::Sealer;
-use crate::transport::write_lane;
+use crate::transport::{write_bulk_lane, write_lane};
 use airhand_proto::disk::DiskMsg;
 use airhand_proto::framing;
 use airhand_proto::handshake::SEAL_OVERHEAD;
@@ -626,6 +626,7 @@ pub(super) async fn run(
     // 控制通道：每一帧写进中转（完整的一份），直连通着的话也从直连发一份（见 crate::direct）。
     // 队列失败了（排满了不能丢的命令）写任务就结束
     let overflow = tx.clone();
+    let bulk_paths = paths.clone();
     let writer = async move {
         write_lane(send, rx, sealer, Some(paths)).await?;
         anyhow::ensure!(!overflow.failed(), "controller command queue overflow");
@@ -633,7 +634,7 @@ pub(super) async fn run(
     };
     // 大块通道（剪贴板）：和画面一样的优先级，慢了不挡控制消息
     let bulk_writer = async move {
-        write_lane(bulk_send, bulk_rx, bulk_sealer, None).await?;
+        write_bulk_lane(bulk_send, bulk_rx, bulk_sealer, Some(bulk_paths), session_id).await?;
         // 只有会话结束时才会关闭（发送端在会话手里）
         std::future::pending::<()>().await;
         anyhow::Ok(())

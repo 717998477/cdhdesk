@@ -76,6 +76,60 @@ pub async fn write_lane(
     Ok(())
 }
 
+/// 大块通道（剪贴板、共享磁盘）：有直连就走直连，没有（或者直连上写不进去）才走中转。
+///
+/// 数据都在这条通道上：挂载盘读一个 256KiB 块要一个来回，走中转就是公网往返（实测 44ms，5.5MB/s 封顶，
+/// 而且占的是被控端那条上行）；走直连就是局域网，几毫秒一个来回。切到直连时新开一条 Bulk 流，
+/// 接收端两条流按计数合并（见 [`crate::merge`]），切过去之前发出去的帧还在中转那条流上，顺序不乱
+pub(crate) async fn write_bulk_lane(
+    mut relay: SendStream,
+    mut rx: impl Frames,
+    mut sealer: Sealer,
+    paths: Option<Paths>,
+    session_id: u64,
+) -> Result<()> {
+    let mut direct: Option<SendStream> = None;
+    // 这条直连上开流/写帧失败过：别再每帧都试，等直连换了（`stable_id` 变了）再说
+    let mut failed: Option<usize> = None;
+    while let Some(bytes) = rx.next().await {
+        let sealed = seal(bytes, &mut sealer)?;
+        if let Some(p) = &paths {
+            if direct.is_none() {
+                if let Some(conn) = p.direct() {
+                    let id = conn.stable_id();
+                    if failed != Some(id) {
+                        match crate::lanes::open_lane(&conn, session_id, SessionLane::Bulk).await {
+                            Ok(s) => direct = Some(s),
+                            Err(e) => {
+                                debug!("can't open the bulk lane on the direct path: {e:#}");
+                                failed = Some(id);
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(s) = &mut direct {
+                match s.write_chunk(sealed.clone()).await {
+                    Ok(()) => continue,
+                    Err(e) => {
+                        debug!("writing to the bulk lane on the direct path failed: {e:#}");
+                        if let Some(conn) = p.direct() {
+                            failed = Some(conn.stable_id());
+                        }
+                        direct = None;
+                    }
+                }
+            }
+        }
+        write_sealed(&mut relay, sealed).await?;
+    }
+    if let Some(mut s) = direct {
+        let _ = s.finish();
+    }
+    relay.finish()?;
+    Ok(())
+}
+
 /// 解开一个数据报（整个数据报：会话 ID、种类、密封单元）里的消息。解不开（被改过、重放的、另一条路上后到的那一份）、
 /// 不认识（对方版本新增的）的都是 `None`：数据报本来就会丢
 pub(crate) fn open_datagram<T: for<'b> Decode<'b, ()>>(opener: &mut Opener, d: &[u8]) -> Option<T> {

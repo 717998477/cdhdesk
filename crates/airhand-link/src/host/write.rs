@@ -25,7 +25,7 @@ use crate::lanes::open_lane;
 use crate::paths::{Paths, send_datagram};
 use crate::secure::Sealer;
 use crate::tasks::try_join_all;
-use crate::transport::{WRITE_TIMEOUT, seal, write_lane};
+use crate::transport::{write_bulk_lane, WRITE_TIMEOUT, seal, write_lane};
 
 /// 本端各条通道的写任务要的东西
 pub(super) struct Writers {
@@ -62,7 +62,7 @@ pub(super) async fn write_all(w: Writers) -> Result<()> {
         .collect();
     tokio::try_join!(
         write_lane(control, ctl_rx, ctl_sealer, Some(paths.clone())),
-        write_lane(bulk, bulk_rx, bulk_sealer, None),
+        write_bulk_lane(bulk, bulk_rx, bulk_sealer, Some(paths.clone()), session_id),
         try_join_all(video),
         write_audio(paths, session_id, audio_rx, audio_sealer)
     )?;
