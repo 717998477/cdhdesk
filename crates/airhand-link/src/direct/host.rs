@@ -322,21 +322,8 @@ async fn serve(s: &mut Session, conn: Connection, first: RecvStream) -> bool {
     ));
     match open_lane(&conn, s.session_id, SessionLane::Control).await {
         Ok(send) => {
-            let bulk = match open_lane(&conn, s.session_id, SessionLane::Bulk).await {
-                Ok(b) => Some(b),
-                Err(e) => {
-                    debug!(
-                        session_id = s.session_id,
-                        "can't open the bulk lane on the direct path: {e:#}"
-                    );
-                    crate::paths::set_bulk_note(format!("直连上开大块流失败：{e:#}"));
-                    None
-                }
-            };
-            if bulk.is_some() {
-                crate::paths::set_bulk_note("直连上大块流已开");
-            }
-            tasks.spawn(s.paths.attach(conn.clone(), send, bulk));
+            // 大块通道由发数据的任务自己开（见 transport::write_bulk_lane）
+            tasks.spawn(s.paths.attach(conn.clone(), send));
         }
         Err(e) => {
             warn!(

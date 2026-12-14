@@ -88,66 +88,52 @@ pub(crate) async fn write_bulk_lane(
     paths: Option<Paths>,
     session_id: u64,
 ) -> Result<()> {
-    // 直连上大块通道的发送端；断了、没开成都变成 None，回中转，隔一会儿再试开
-    let mut direct = paths.as_ref().and_then(|p| p.bulk_sender());
+    // 直连上这条大块流由这个任务独占：没有中间队列，写失败就知道是哪一帧没出去，
+    // 可以原样改走中转——不会在计数上留洞（留一个洞对方的合并就永远等下去）
+    let mut direct: Option<SendStream> = None;
     let mut retry = tokio::time::Instant::now();
     while let Some(bytes) = rx.next().await {
         let sealed = seal(bytes, &mut sealer)?;
-        if direct.is_none() {
-            if let Some(p) = &paths {
-                if tokio::time::Instant::now() >= retry {
-                    retry = tokio::time::Instant::now() + Duration::from_secs(2);
-                    match p.direct() {
-                        Some(conn) => {
-                            match crate::lanes::open_lane(&conn, session_id, SessionLane::Bulk)
-                                .await
-                            {
-                                Ok(s) => {
-                                    direct = Some(open_sender(s));
-                                    crate::paths::set_bulk_note("大块流后补开成功");
-                                }
-                                Err(e) => {
-                                    crate::paths::set_bulk_note(format!(
-                                        "直连在，但开大块流失败：{e:#}"
-                                    ));
-                                }
-                            }
-                        }
-                        None => crate::paths::set_bulk_note("直连没通，大块仍走中转"),
+        if direct.is_none()
+            && let Some(p) = &paths
+            && tokio::time::Instant::now() >= retry
+        {
+            retry = tokio::time::Instant::now() + Duration::from_secs(2);
+            match p.direct() {
+                Some(conn) => match crate::lanes::open_lane(&conn, session_id, SessionLane::Bulk).await
+                {
+                    Ok(s) => {
+                        direct = Some(s);
+                        crate::paths::set_bulk_note("大块流已开（直连）");
                     }
-                }
+                    Err(e) => crate::paths::set_bulk_note(format!("直连在，但开大块流失败：{e:#}")),
+                },
+                None => crate::paths::set_bulk_note("直连没通，大块仍走中转"),
             }
         }
-        if let Some(tx) = direct.take() {
-            match tx.send(sealed.clone()).await {
+        if let Some(mut stream) = direct.take() {
+            match stream.write_chunk(sealed.clone()).await {
                 Ok(()) => {
-                    direct = Some(tx);
+                    direct = Some(stream);
                     crate::paths::bulk_count_direct();
                     continue;
                 }
-                Err(_) => crate::paths::bulk_count_relay(),
+                Err(e) => {
+                    // 这条流断了：这一帧原样走中转，2s 后再试开一条
+                    debug!("the direct bulk stream broke ({e:#}), falling back to the relay");
+                    crate::paths::set_bulk_note(format!("直连大块流断了：{e:#}"));
+                    retry = tokio::time::Instant::now();
+                }
             }
-        } else {
-            crate::paths::bulk_count_relay();
         }
+        crate::paths::bulk_count_relay();
         write_sealed(&mut relay, sealed).await?;
+    }
+    if let Some(mut stream) = direct {
+        let _ = stream.finish();
     }
     relay.finish()?;
     Ok(())
-}
-
-/// 后补开的那条直连大块流：拉一个写任务，返回往它排队的发送端
-fn open_sender(mut stream: SendStream) -> mpsc::Sender<Bytes> {
-    let (tx, mut rx) = mpsc::channel::<Bytes>(8);
-    tokio::spawn(async move {
-        while let Some(b) = rx.recv().await {
-            if stream.write_chunk(b).await.is_err() {
-                return;
-            }
-        }
-        let _ = stream.finish();
-    });
-    tx
 }
 
 /// 解开一个数据报（整个数据报：会话 ID、种类、密封单元）里的消息。解不开（被改过、重放的、另一条路上后到的那一份）、

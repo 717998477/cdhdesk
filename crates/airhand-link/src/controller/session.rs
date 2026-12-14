@@ -670,7 +670,8 @@ pub(super) async fn run(
                 match msg.lane() {
                     airhand_proto::SessionLane::Bulk => {
                         let b = framing::encode_with_spare(&msg, SEAL_OVERHEAD);
-                        let _ = bulk.try_send(Bytes::from(b));
+                        // 这里在阻塞线程上（disk 的处理线程），排满了就等，不能丢
+                        let _ = bulk.blocking_send(Bytes::from(b));
                     }
                     _ => {
                         let _ = tx.send(msg);
@@ -690,7 +691,8 @@ pub(super) async fn run(
             match msg.lane() {
                 airhand_proto::SessionLane::Bulk => {
                     let b = framing::encode_with_spare(&msg, SEAL_OVERHEAD);
-                    let _ = disk_bulk.try_send(Bytes::from(b));
+                    // 排满了就等（大块通道丢一帧就会在计数上留洞，对方一直等那一帧）
+                    let _ = disk_bulk.send(Bytes::from(b)).await;
                 }
                 _ => {
                     let _ = disk_tx.send(msg);

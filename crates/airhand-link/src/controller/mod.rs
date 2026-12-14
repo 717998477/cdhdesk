@@ -120,8 +120,9 @@ pub use session::{NoticeView, SessionEvent, SessionUi, UiClosed};
 /// 桌面版检查本机剪贴板变化的间隔
 pub const CLIPBOARD_POLL: Duration = Duration::from_millis(300);
 
-/// 大块通道（剪贴板）最多排着这么多条：网络慢的时候再复制，丢掉的是这一次（之前排着的发完了就轮到下一次）
-const BULK_QUEUE: usize = 4;
+/// 大块通道（剪贴板、共享磁盘的数据）最多排着这么多条：排满时发送端等着，不丢帧
+/// （丢一帧之后这一路的计数就接不上，对方的合并会一直等那一帧，整条通道卡死）
+const BULK_QUEUE: usize = 64;
 /// 麦克风的声音包最多排着这么多个没发出去（约 320 ms），再多就丢：本来就是数据报
 const MIC_QUEUE: usize = 16;
 /// 本机刚公告了文件时，输入最多扣住这么久等被控端放好（见 [`ControllerService::command`] 的输入）

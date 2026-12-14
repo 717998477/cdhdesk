@@ -137,7 +137,7 @@ impl DiskClient {
         }
         let (otx, orx) = oneshot::channel();
         self.pending.lock().unwrap().insert(req, otx);
-        if self.tx.try_send(msg).is_err() {
+        if self.tx.send(msg).await.is_err() {
             self.pending.lock().unwrap().remove(&req);
             return Err(CallFail::Closed);
         }

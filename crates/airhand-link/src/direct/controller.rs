@@ -106,22 +106,12 @@ pub(crate) async fn run(s: Session) {
                 continue;
             }
         };
-        // 大块通道（剪贴板、共享磁盘）也在这条直连上开一条：开不成只是继续走中转
-        let bulk = match open_lane(&conn, session_id, SessionLane::Bulk).await {
-            Ok(s) => Some(s),
-            Err(e) => {
-                debug!(session_id, "can't open the bulk lane on the direct path: {e:#}");
-                crate::paths::set_bulk_note(format!("直连上开大块流失败：{e:#}"));
-                None
-            }
-        };
-        if bulk.is_some() {
-            crate::paths::set_bulk_note("直连上大块流已开");
-        }
-        info!(session_id, peer = %conn.remote_address(), direct_bulk = bulk.is_some(), "direct connection established, media path not yet selected");
+        // 大块通道（剪贴板、共享磁盘）由发数据的那个任务自己开（见 transport::write_bulk_lane）：
+        // 那条流由它独占，写失败了这一帧原地改走中转，不会在计数上留洞
+        info!(session_id, peer = %conn.remote_address(), "direct connection established, media path not yet selected");
         let mut tasks = JoinSet::new();
         tasks.spawn(accept_direct(conn.clone(), session_id, feed.clone(), None));
-        tasks.spawn(paths.attach(conn.clone(), send, bulk));
+        tasks.spawn(paths.attach(conn.clone(), send));
         tokio::select! {
             e = conn.closed() => info!(session_id, "direct path closed: {e}"),
             o = offers.recv() => next = o,
