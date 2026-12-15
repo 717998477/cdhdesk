@@ -16,13 +16,13 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.InsertDriveFile
 import androidx.compose.material3.Checkbox
@@ -67,7 +67,7 @@ private data class Sending(val uri: Uri, val name: String, val size: Long)
  * 电脑那边照旧走被控端共享的盘：`diskList` 列、`diskGet` 取、`diskPut` 放。
  */
 @Composable
-fun PaneTransfer(session: RemoteSession, onClose: () -> Unit) {
+fun PaneTransfer(session: RemoteSession) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -117,21 +117,26 @@ fun PaneTransfer(session: RemoteSession, onClose: () -> Unit) {
         }
     }
 
-    Column(Modifier.fillMaxSize()) {
-        // 顶栏
-        Row(Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onClose) {
-                Icon(Icons.AutoMirrored.Outlined.ArrowBack, stringResource(R.string.back))
-            }
+    // 这一页塞在「菜单」那个能上下滚的 Column 里：那里没有高度上限，
+    // 用 fillMaxSize / weight 会拿到无限高、整个塌成 0（上一次发出去就是空白一片）。
+    // 所以这里自己给一个固定高度，两栏在里头分。
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Text(
-                stringResource(R.string.files_pane),
-                style = MaterialTheme.typography.titleMedium,
+                stringResource(R.string.files_pane_tip),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f),
             )
-            TextButton(onClick = { goto(path) }) { Text(stringResource(R.string.files_refresh)) }
+            TextButton(onClick = { goto(path) }, enabled = busy == null) {
+                Text(stringResource(R.string.files_refresh))
+            }
         }
 
-        Row(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 4.dp)) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 240.dp, max = 420.dp).padding(horizontal = 4.dp)) {
             // ── 手机 ──
             Column(Modifier.weight(1f).fillMaxHeight()) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {

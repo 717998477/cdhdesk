@@ -530,9 +530,9 @@ fun PhoneSession(
                             ) { v -> app.updateSettings { it.copy(navKeys = v) } }
                         }
                     }
-                    Page.FILES -> SubPage(stringResource(R.string.cat_files), { page = Page.MAIN }) {
-                        FilesPage(session, onClose = { menu = false })
-                    }
+                    // 文件互传自己画标题栏：双栏互传 / 浏览电脑文件都是它的子页，
+                    // 不然上面会多出一条「← 文件互传」，跟子页自己的返回箭头叠成两个
+                    Page.FILES -> FilesPage(session, onClose = { menu = false }, onBack = { page = Page.MAIN })
                     Page.HELP -> SubPage(stringResource(R.string.menu_help), { page = Page.MAIN }) {
                         GestureHelp(gm)
                     }
@@ -915,23 +915,44 @@ private fun SubPage(title: String, onBack: () -> Unit, content: @Composable () -
     content()
 }
 
-/** 分类：文件互传（手机发给电脑 / 从电脑下载到手机），照 UU 远程那个页面 */
+/** 分类：文件互传：菜单一层、双栏互传 / 浏览电脑文件是它的子页（标题栏和返回都在这里统一管） */
 @Composable
-private fun FilesPage(session: RemoteSession, onClose: () -> Unit) {
-    val ctx = LocalContext.current
+private fun FilesPage(session: RemoteSession, onClose: () -> Unit, onBack: () -> Unit) {
     val key = session.lastFilesKey
     // 浏览电脑文件（像文件管理器一样挑，选好了复制到手机）
     var browsing by remember { mutableStateOf(false) }
-    if (browsing) {
-        DiskBrowser(session) { browsing = false }
-        return
-    }
     // 双栏互传：左边手机、右边电脑，勾好了点箭头（两个方向都行）
     var pane by remember { mutableStateOf(false) }
-    if (pane) {
-        PaneTransfer(session) { pane = false }
-        return
+    SubPage(
+        when {
+            pane -> stringResource(R.string.files_pane)
+            browsing -> stringResource(R.string.files_browse)
+            else -> stringResource(R.string.cat_files)
+        },
+        when {
+            pane -> ({ pane = false })
+            browsing -> ({ browsing = false })
+            else -> onBack
+        },
+    ) {
+        when {
+            pane -> PaneTransfer(session)
+            browsing -> DiskBrowser(session) { browsing = false }
+            else -> FilesMenu(session, key, onClose, onBrowse = { browsing = true }, onPane = { pane = true })
+        }
     }
+}
+
+/** 文件互传那一层菜单：发送 / 浏览电脑文件 / 双栏互传 / 从电脑下载 */
+@Composable
+private fun FilesMenu(
+    session: RemoteSession,
+    key: Long?,
+    onClose: () -> Unit,
+    onBrowse: () -> Unit,
+    onPane: () -> Unit,
+) {
+    val ctx = LocalContext.current
     // 发送：系统的文件选择器，选中的文件进对方的剪贴板（对方粘贴时才传）
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         Trace.log("files", "选择器回来：${uris?.size ?: 0} 个")
@@ -957,11 +978,11 @@ private fun FilesPage(session: RemoteSession, onClose: () -> Unit) {
     }
     MenuRow(stringResource(R.string.files_browse), stringResource(R.string.files_browse_desc)) {
         Trace.log("files", "点了浏览电脑文件（连着=${session.canOfferFiles()}）")
-        browsing = true
+        onBrowse()
     }
     MenuRow(stringResource(R.string.files_pane), stringResource(R.string.files_pane_desc)) {
         Trace.log("files", "点了双栏互传（连着=${session.canOfferFiles()}）")
-        pane = true
+        onPane()
     }
     // 下载：对方刚发来的那批，存进手机的"下载/Airhand"
     MenuRow(

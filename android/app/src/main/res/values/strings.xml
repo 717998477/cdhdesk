@@ -709,4 +709,6 @@
     <string name="files_pane_sent">Sent %1$d file(s)</string>
     <string name="files_pane_sent_part">%1$d done, %2$d failed</string>
     <string name="files_need_folder">Pick a folder on the right first</string>
+    <string name="files_pane_tip">Phone left, PC right</string>
+    <string name="files_roots">Drives</string>
 </resources>

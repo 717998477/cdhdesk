@@ -18,7 +18,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.InsertDriveFile
@@ -94,12 +93,10 @@ fun DiskBrowser(session: RemoteSession, onClose: () -> Unit) {
         }
     }
 
-    Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = { up() }) {
-            Icon(Icons.AutoMirrored.Outlined.ArrowBack, stringResource(R.string.back))
-        }
+    // 标题栏和返回箭头在 FilesPage 那个 SubPage 上，这里只说现在在哪（以前自己画一个，上面就变成两个箭头）
+    Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(
-            if (path.isEmpty()) stringResource(R.string.files_browse) else path.joinToString("/"),
+            if (path.isEmpty()) stringResource(R.string.files_roots) else path.joinToString("/"),
             style = MaterialTheme.typography.titleMedium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,

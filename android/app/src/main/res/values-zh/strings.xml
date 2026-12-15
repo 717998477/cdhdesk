@@ -702,4 +702,6 @@
     <string name="files_pane_sent">发了 %1$d 个文件</string>
     <string name="files_pane_sent_part">成功 %1$d 个，失败 %2$d 个</string>
     <string name="files_need_folder">先在右边进一个文件夹（现在停在盘符列表）</string>
+    <string name="files_pane_tip">左边手机、右边电脑</string>
+    <string name="files_roots">盘符</string>
 </resources>
