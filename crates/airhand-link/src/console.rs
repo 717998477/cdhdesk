@@ -975,22 +975,40 @@ impl Console {
                 None => Err(Problem::SessionEnded),
             },
             Call::PanePause { id } => {
-                if let Some(h) = self.transfers.lock().unwrap().get(&id) {
-                    h.pause();
+                // 找不到就是这次复制已经结束了：说一声，别让按钮点了没反应
+                match self.transfers.lock().unwrap().get(&id) {
+                    Some(h) => {
+                        h.pause();
+                        Ok(Value::Null)
+                    }
+                    None => Err(Problem::Failed {
+                        detail: "这次复制已经结束了".into(),
+                    }),
                 }
-                Ok(Value::Null)
             }
             Call::PaneResume { id } => {
-                if let Some(h) = self.transfers.lock().unwrap().get(&id) {
-                    h.resume();
+                // 找不到就是这次复制已经结束了：说一声，别让按钮点了没反应
+                match self.transfers.lock().unwrap().get(&id) {
+                    Some(h) => {
+                        h.resume();
+                        Ok(Value::Null)
+                    }
+                    None => Err(Problem::Failed {
+                        detail: "这次复制已经结束了".into(),
+                    }),
                 }
-                Ok(Value::Null)
             }
             Call::PaneCancel { id } => {
-                if let Some(h) = self.transfers.lock().unwrap().get(&id) {
-                    h.cancel();
+                // 找不到就是这次复制已经结束了：说一声，别让按钮点了没反应
+                match self.transfers.lock().unwrap().get(&id) {
+                    Some(h) => {
+                        h.cancel();
+                        Ok(Value::Null)
+                    }
+                    None => Err(Problem::Failed {
+                        detail: "这次复制已经结束了".into(),
+                    }),
                 }
-                Ok(Value::Null)
             }
             Call::DiskMount {
                 sid,

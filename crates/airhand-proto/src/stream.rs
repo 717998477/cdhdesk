@@ -62,7 +62,10 @@ impl SessionLane {
     pub const fn priority(self) -> i32 {
         match self {
             Self::Control => 10,
-            Self::Bulk | Self::Video(_) => 1,
+            // 画面比数据要紧：共享磁盘 / 剪贴板的大块和视频原来同级，一拷大文件画面就掉到几帧，
+            // 断开重连才好——把视频抬到上面，拷文件时画面还能动
+            Self::Video(_) => 3,
+            Self::Bulk => 1,
             Self::File => 0,
         }
     }

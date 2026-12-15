@@ -59,7 +59,8 @@ const WRITE_BATCH: usize = 8;
 const READ_CHUNK: usize = 256 * 1024;
 /// 一次多取最多几块（8MiB）：来回一次能搬多少由它和 RTT 决定。大文件顺序读时 span 会一路涨到这里，
 /// 路上同时在跑的请求就多了（被控端 `MAX_OPS` 是 32，DEPTH 也是 32，对得上）
-const MAX_SPAN_CHUNKS: usize = 32;
+// 一次最多抓 8 块（2MiB）：32 块 8MiB 那种突发会把大块通道排满，画面的帧就排在后面了
+const MAX_SPAN_CHUNKS: usize = 8;
 
 /// 前多少次读写还记进 disk.log（之后只记慢的和错的：每块记一行，日志本身就要写盘，大文件越拷越慢）
 const LOGGED_OPS: usize = 200;
@@ -588,7 +589,7 @@ impl RemoteFs {
         let mut data = vec![0u8; next];
         let mut filled = 0usize;
         for ((at, len), answer) in batch.iter().zip(answers) {
-            let got = match answer {
+            let mut got = match answer {
                 Ok(DiskMsg::ReadReply { data, error, .. }) => match error {
                     Some(e) => return Err(map_err(e)),
                     None => data,
@@ -600,13 +601,40 @@ impl RemoteFs {
                 }
             };
             if got.is_empty() {
-                break;
+                break; // 真的是文件末尾
             }
             let n = got.len().min(*len);
             data[*at..*at + n].copy_from_slice(&got[..n]);
             filled = *at + n;
             if n < *len {
-                break; // 到底了
+                // 短读：以前这里当"到底了"直接收工，大文件读到一半就当成结束了——拷出来的文件
+                // 只有前一半、后面的全是旧数据/空洞。补着读完这一块，读不到再说
+                let mut have = *at + n;
+                let end = *at + *len;
+                while have < end {
+                    let want = end - have;
+                    let again = self.disk.call_batch_blocking(vec![DiskMsg::Read {
+                        req: 0,
+                        id: context.id,
+                        offset: start + have as u64,
+                        len: want as u32,
+                    }]);
+                    let more = match again.into_iter().next() {
+                        Some(Ok(DiskMsg::ReadReply { data, error: None, .. })) if !data.is_empty() => data,
+                        Some(Ok(DiskMsg::ReadReply { error: Some(e), .. })) => return Err(map_err(e)),
+                        Some(_) | None => break,
+                    };
+                    let m = more.len().min(want);
+                    data[have..have + m].copy_from_slice(&more[..m]);
+                    have += m;
+                    filled = have;
+                    if m < want {
+                        break;
+                    }
+                }
+                if have < end {
+                    break; // 补也补不到：就到这儿
+                }
             }
         }
         data.truncate(filled);

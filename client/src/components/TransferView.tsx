@@ -141,6 +141,22 @@ export function TransferDialog({ code, sid, onClose }: {
     });
   }, []);
 
+  // 暂停 / 继续 / 取消：先在本机把状态改掉（按钮立刻有反应），再把话带过去；
+  // 带不过去就把错误摆出来——以前是 void 一扔，点了像没点
+  const act = useCallback(
+    async (job: TransferProgress, state: TransferProgress["state"], send: () => Promise<void>) => {
+      patchJob({ ...job, state });
+      try {
+        await send();
+      } catch (e) {
+        patchJob(job);
+        setError(problemText(e));
+      }
+    },
+    [patchJob],
+  );
+
+
   // 自己连一条只传文件的会话（主页点进来的）
   useEffect(() => {
     if (!pane || sid != null) return;
@@ -304,9 +320,9 @@ export function TransferDialog({ code, sid, onClose }: {
           </div>
           {jobs.map((j) => (
             <Job key={j.id} p={j}
-              onPause={() => void pane.pause(j.id)}
-              onResume={() => void pane.resume(j.id)}
-              onCancel={() => void pane.cancel(j.id)} />
+              onPause={() => void act(j, "paused", () => pane.pause(j.id))}
+              onResume={() => void act(j, "running", () => pane.resume(j.id))}
+              onCancel={() => void act(j, "cancelled", () => pane.cancel(j.id))} />
           ))}
         </footer>
       </div>
