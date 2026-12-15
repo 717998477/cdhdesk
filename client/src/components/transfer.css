@@ -17,9 +17,15 @@
   height: min(760px, 88vh);
   border: 1px solid var(--line, #2a2f3a);
   border-radius: 14px;
-  background: var(--panel, #171a21);
-  /* 明确写字色：这一层不设的话继承的是页面（浅底）的深色字，落在深色面板上就看不见了 */
-  color: var(--text, #e6e9f0);
+  /* 这一层自带一套深色配色：外面是浅色主题时 --text 是深色字、--panel 又没定义，
+     落到这个深色面板上就是"深底深字"，一个字都看不见。所以面板内的变量就地定死，不看外面。 */
+  --panel: #171a21;
+  --line: #2a2f3a;
+  --text: #e6e9f0;
+  --muted: #98a1b3;
+  --primary: #4c8dff;
+  background: var(--panel);
+  color: var(--text);
   box-shadow: 0 24px 60px rgb(0 0 0 / 45%);
   overflow: hidden;
 }

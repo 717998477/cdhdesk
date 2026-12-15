@@ -82,7 +82,13 @@ pub(crate) fn root_of(dest: &[String]) -> Option<std::path::PathBuf> {
     if !ok_root && !ok_unix {
         return None;
     }
-    let mut p = std::path::PathBuf::from(first);
+    // 盘符根必须带回分隔符：`Path::new("C:").join("x")` 得到的是 "C:x"——盘符相对路径，
+    // 会落到进程当前目录（Explorer 里就表现为"传成功了，可那个文件夹里没有"）。
+    let mut p = if cfg!(windows) {
+        std::path::PathBuf::from(format!("{head}\\"))
+    } else {
+        std::path::PathBuf::from(first)
+    };
     for seg in rest {
         if !airhand_proto::files::valid_name(seg) {
             return None;

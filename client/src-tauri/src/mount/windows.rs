@@ -43,14 +43,16 @@ const DEPTH: usize = 32;
 /// 写背写的窗口：已经交给网络、还没等到回答的字节数。Windows 一次只给几万字节，一块等一个来回的话
 /// 速度就被钉死在「块大小 ÷ 来回时间」（64KB ÷ 2ms ≈ 32MB/s，正好是之前看到的两百多兆位）；
 /// 攒到这个窗口再让 `write` 等，前后连续的块就能一起在路上跑。
-const WRITE_WINDOW: usize = 64 * 1024 * 1024;
+// 一次攒这么多块（8 块 1MiB = 8MiB 一个来回）：64MiB 那种大批在一条大块通道上排队，
+// 只要有一帧晚到就是十几秒没回答、整批超时、文件静默缺块
+const WRITE_WINDOW: usize = 8 * 1024 * 1024;
 
 /// 背写线程收到第一块之后先等这么久，把这一瞬间攒下来的块凑成一批一起发（一批就是一个来回）。
 /// Windows 一块只有 1 MiB，一个来回 27 ms 就只有 300 Mbps；凑满 32 块就是一个来回 32 MiB
 const WRITE_LINGER: Duration = Duration::from_micros(800);
 
 /// 背写线程一次最多发多少条（被控端 `airhand_link::disk` 那边最多同时处理 32 条）
-const WRITE_BATCH: usize = 32;
+const WRITE_BATCH: usize = 8;
 
 /// 一次读拆成多大的小块并发去要。一块 1MiB 单独发回来要 178ms（实测，折下来才 5.5MB/s），
 /// 拆成 4 块 256KiB 一起要，回来的是同样多字节但几个请求同时在跑
@@ -329,21 +331,42 @@ impl WriteBack {
                     if LOGGED.fetch_add(1, Ordering::Relaxed) < 60 {
                         log_disk(&format!("Write 批：{n} 块 {} KB", bytes / 1024));
                     }
+                    let mut bad = 0usize;
+                    let mut why = String::new();
                     for (job, answer) in jobs.iter().zip(answers) {
                         let want = job.data.len();
                         match answer {
                             Ok(DiskMsg::WriteReply { written, error, .. }) => match error {
-                                Some(e) => job.state.fail(e),
-                                None if (written as usize) < want => job.state.fail(DiskError::Io),
+                                Some(e) => {
+                                    bad += 1;
+                                    why = format!("{e:?}");
+                                    job.state.fail(e)
+                                }
+                                None if (written as usize) < want => {
+                                    bad += 1;
+                                    why = format!("只写了 {written}/{want}");
+                                    job.state.fail(DiskError::Io)
+                                }
                                 None => {}
                             },
-                            Ok(_) => job.state.fail(DiskError::Io),
+                            Ok(_) => {
+                                bad += 1;
+                                why = "回答不对".into();
+                                job.state.fail(DiskError::Io)
+                            }
                             Err(_) => {
-                                log_disk("Write(背写) → 没有回答（超时 / 会话断了）");
+                                bad += 1;
+                                why = "没有回答（超时 / 会话断了）".into();
                                 job.state.fail(DiskError::Closed);
                             }
                         }
                         job.state.inflight.fetch_sub(want, Ordering::SeqCst);
+                    }
+                    if bad > 0 {
+                        log_disk(&format!(
+                            "Write 批失败：{bad}/{n} 块没写上（偏移 {}，{why}）——这批的数据作废，后面会报错",
+                            jobs[0].offset
+                        ));
                     }
                 }
             });
@@ -744,13 +767,19 @@ impl FileSystemContext for RemoteFs {
         })
     }
 
-    fn cleanup(&self, context: &Handle, _file_name: Option<&U16CStr>, _flags: u32) {
+    fn cleanup(&self, context: &Handle, _file_name: Option<&U16CStr>, flags: u32) {
         if let Some(w) = context.write.as_ref() {
             let _ = w.drain();
         }
         // 删之前先把对面的句柄关掉：Windows 上还开着的文件删不掉（共享冲突），
         // 以前没关就删，删失败了还把错误吞掉——Explorer 以为删掉了，刷新一下又回来了
-        let deleting = context.delete.load(Ordering::Relaxed);
+        // FspCleanupDelete 就在 flags 里（0x01）：WinFsp 用 FileDispositionInformationEx 的时候
+        // 我们自己的 set_delete 可能根本没被调到，只看那个标志就会"删了又回来"
+        let deleting = context.delete.load(Ordering::Relaxed) || flags & 0x01 != 0;
+        if flags & 0x01 != 0 && !context.delete.load(Ordering::Relaxed) {
+            // 这种情况在 0.5.3 及以前是**不删**的：Explorer 里就是"删掉了，一刷新又回来"
+            log_disk(&format!("Cleanup：{} 只有 flags 里的删除标记（{}），照删", context.path, flags));
+        }
         if deleting {
             context.closed.store(true, Ordering::SeqCst);
             self.disk.close_handle(context.id);
@@ -768,8 +797,9 @@ impl FileSystemContext for RemoteFs {
                     dir: context.dir,
                 });
             }
-            if let Err(e) = &result {
-                log_disk(&format!("Remove → 删不掉 {}：{e:?}", context.path));
+            match &result {
+                Ok(_) => log_disk(&format!("Remove → 删好了 {}", context.path)),
+                Err(e) => log_disk(&format!("Remove → 删不掉 {}：{e:?}", context.path)),
             }
         }
     }
@@ -782,6 +812,9 @@ impl FileSystemContext for RemoteFs {
     ) -> winfsp::Result<()> {
         if delete_file && self.read_only {
             return Err(nt(STATUS_MEDIA_WRITE_PROTECTED));
+        }
+        if delete_file {
+            log_disk(&format!("SetDelete {}", context.path));
         }
         context.delete.store(delete_file, Ordering::Relaxed);
         Ok(())
@@ -901,12 +934,18 @@ impl FileSystemContext for RemoteFs {
         if self.read_only {
             return Err(nt(STATUS_MEDIA_WRITE_PROTECTED));
         }
-        self.simple(DiskMsg::Rename {
+        let to = self.wire(&to_path(new_file_name));
+        let r = self.simple(DiskMsg::Rename {
             req: 0,
             from: context.path.clone(),
-            to: self.wire(&to_path(new_file_name)),
+            to: to.clone(),
             replace: replace_if_exists,
-        })?;
+        });
+        match &r {
+            Ok(_) => log_disk(&format!("Rename {} → {} 好了", context.path, to)),
+            Err(e) => log_disk(&format!("Rename {} → {} 失败：{e:?}", context.path, to)),
+        }
+        r?;
         Ok(())
     }
 
