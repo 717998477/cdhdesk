@@ -45,14 +45,20 @@ const DEPTH: usize = 32;
 /// 攒到这个窗口再让 `write` 等，前后连续的块就能一起在路上跑。
 // 一次攒这么多块（8 块 1MiB = 8MiB 一个来回）：64MiB 那种大批在一条大块通道上排队，
 // 只要有一帧晚到就是十几秒没回答、整批超时、文件静默缺块
-const WRITE_WINDOW: usize = 8 * 1024 * 1024;
+const WRITE_WINDOW: usize = 32 * 1024 * 1024;
 
 /// 背写线程收到第一块之后先等这么久，把这一瞬间攒下来的块凑成一批一起发（一批就是一个来回）。
 /// Windows 一块只有 1 MiB，一个来回 27 ms 就只有 300 Mbps；凑满 32 块就是一个来回 32 MiB
 const WRITE_LINGER: Duration = Duration::from_micros(800);
 
-/// 背写线程一次最多发多少条（被控端 `airhand_link::disk` 那边最多同时处理 32 条）
-const WRITE_BATCH: usize = 8;
+/// 一个背写线程一次最多发多少条（被控端 `airhand_link::disk` 那边最多同时处理 32 条，
+/// 一条 1MiB，24 条就是一个来回 24MiB）
+const WRITE_BATCH: usize = 24;
+
+/// 背写线程数：按句柄 id 分片（同一个文件的块永远落在同一条线程上，保证同一偏移的先后顺序）。
+/// 一条线程一个来回只能发一批，等回答的时候是空转的；4 条就能同时有 4 批在路上，
+/// 把「一批 24MiB ÷ 来回 40ms」那条上限抬高 4 倍
+const WRITE_THREADS: usize = 4;
 
 /// 一次读拆成多大的小块并发去要。一块 1MiB 单独发回来要 178ms（实测，折下来才 5.5MB/s），
 /// 拆成 4 块 256KiB 一起要，回来的是同样多字节但几个请求同时在跑
@@ -275,17 +281,21 @@ struct Job {
     data: Vec<u8>,
 }
 
-/// 全局一个背写线程：把这段时间攒下来的块凑一批发出去（一批就是一个来回）
+/// 几条背写线程：把这段时间攒下来的块凑一批发出去（一批就是一个来回）。
+/// 同一个文件的写永远进同一条线程（按句柄 id 分片），不同文件之间互不排队
 struct WriteBack {
-    tx: Mutex<mpsc::Sender<Job>>,
+    txs: Vec<Mutex<mpsc::Sender<Job>>>,
 }
 
 impl WriteBack {
     fn new() -> Self {
-        let (tx, rx) = mpsc::channel::<Job>();
-        let _ = std::thread::Builder::new()
-            .name("disk-writeback".into())
-            .spawn(move || {
+        let mut txs = Vec::with_capacity(WRITE_THREADS);
+        for lane in 0..WRITE_THREADS {
+            let (tx, rx) = mpsc::channel::<Job>();
+            txs.push(Mutex::new(tx));
+            let _ = std::thread::Builder::new()
+                .name(format!("disk-writeback-{lane}"))
+                .spawn(move || {
                 while let Ok(first) = rx.recv() {
                     let mut jobs = vec![first];
                     // 攒一小会儿：调用方一块一块地给，等不到就直接发（别把小块写拖成慢的）
@@ -370,12 +380,14 @@ impl WriteBack {
                         ));
                     }
                 }
-            });
-        Self { tx: Mutex::new(tx) }
+                });
+        }
+        Self { txs }
     }
 
     fn submit(&self, job: Job) -> bool {
-        self.tx.lock().unwrap().send(job).is_ok()
+        let lane = job.state.id as usize % self.txs.len().max(1);
+        self.txs[lane].lock().unwrap().send(job).is_ok()
     }
 }
 
@@ -620,8 +632,12 @@ impl RemoteFs {
                         len: want as u32,
                     }]);
                     let more = match again.into_iter().next() {
-                        Some(Ok(DiskMsg::ReadReply { data, error: None, .. })) if !data.is_empty() => data,
-                        Some(Ok(DiskMsg::ReadReply { error: Some(e), .. })) => return Err(map_err(e)),
+                        Some(Ok(DiskMsg::ReadReply {
+                            data, error: None, ..
+                        })) if !data.is_empty() => data,
+                        Some(Ok(DiskMsg::ReadReply { error: Some(e), .. })) => {
+                            return Err(map_err(e));
+                        }
                         Some(_) | None => break,
                     };
                     let m = more.len().min(want);
@@ -806,7 +822,10 @@ impl FileSystemContext for RemoteFs {
         let deleting = context.delete.load(Ordering::Relaxed) || flags & 0x01 != 0;
         if flags & 0x01 != 0 && !context.delete.load(Ordering::Relaxed) {
             // 这种情况在 0.5.3 及以前是**不删**的：Explorer 里就是"删掉了，一刷新又回来"
-            log_disk(&format!("Cleanup：{} 只有 flags 里的删除标记（{}），照删", context.path, flags));
+            log_disk(&format!(
+                "Cleanup：{} 只有 flags 里的删除标记（{}），照删",
+                context.path, flags
+            ));
         }
         if deleting {
             context.closed.store(true, Ordering::SeqCst);

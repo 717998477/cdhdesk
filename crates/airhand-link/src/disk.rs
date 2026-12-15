@@ -41,8 +41,9 @@ pub fn shared() -> Vec<ShareRoot> {
     SHARED.read().unwrap().clone()
 }
 
-/// 同时最多做这么多个磁盘操作（多的排队）
-const MAX_OPS: usize = 32;
+/// 同时最多做这么多个磁盘操作（多的排队）。控制端现在 4 条背写线程、一批最多 24 块，
+/// 32 这个数会让后两批在原地等前一排，抬到 64 才跟得上
+const MAX_OPS: usize = 64;
 
 /// 一个打开着的句柄
 struct Handle {
