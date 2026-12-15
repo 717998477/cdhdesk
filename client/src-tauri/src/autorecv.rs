@@ -114,7 +114,7 @@ async fn save_dir_to(
 ) -> anyhow::Result<usize> {
     tokio::fs::create_dir_all(dir).await.map_err(io)?;
     let mut saved = 0;
-    for e in offer.list(path.to_vec(), true).await.map_err(file_error)? {
+    for e in offer.list(path, true).await.map_err(file_error)? {
         let target = e.path.iter().fold(dir.to_path_buf(), |p, s| p.join(s));
         match e.kind {
             FileKind::Dir => {
