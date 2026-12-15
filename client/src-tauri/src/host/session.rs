@@ -430,7 +430,9 @@ impl Desktop {
             clip: None,
             clip_tick: ticker(clipboard::POLL),
             // 双栏下载：对面按路径来要本机文件时，按本机的方式建公告（见 host::DesktopRoots）
-            files: senders.files.inspect(|f| f.set_roots(Arc::new(super::DesktopRoots))),
+            files: senders
+                .files
+                .inspect(|f| f.set_roots(Arc::new(super::DesktopRoots))),
             permission_tick: ticker(PERMISSION_CHECK),
             display_tick: ticker(DISPLAY_CHECK),
             missing: (false, false),

@@ -645,7 +645,10 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
         if let Source::Display(_) = source {
             let now_secure = crate::host::desktop::input_is_secure();
             if now_secure != secure {
-                info!(screen = index, "the desktop changed (secure: {now_secure}), reopening capture");
+                info!(
+                    screen = index,
+                    "the desktop changed (secure: {now_secure}), reopening capture"
+                );
                 secure = now_secure;
                 // 从安全桌面回来：重新试桌面复制
                 prefer_gdi = false;
@@ -730,7 +733,10 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
                         silent += 1;
                         last_frame = Instant::now();
                         if silent >= 3 {
-                            warn!(screen = index, "no frames for seconds, falling back to GDI capture");
+                            warn!(
+                                screen = index,
+                                "no frames for seconds, falling back to GDI capture"
+                            );
                             prefer_gdi = true;
                         }
                         reopen = true;
@@ -816,7 +822,10 @@ fn open(
     match dxgi::DxgiCapturer::open(index) {
         Ok(c) => Ok(Box::new(c)),
         Err(e) => {
-            warn!(screen = index, "desktop duplication unavailable, using GDI capture: {e:#}");
+            warn!(
+                screen = index,
+                "desktop duplication unavailable, using GDI capture: {e:#}"
+            );
             Ok(Box::new(gdi::GdiCapturer::open(index)?))
         }
     }

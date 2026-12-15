@@ -19,10 +19,10 @@ use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleDC, CreateDIBSection,
     DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, HDC, HGDIOBJ, ReleaseDC, SRCCOPY,
 };
+use windows::Win32::Graphics::Gdi::{HBITMAP, ROP_CODE};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
 };
-use windows::Win32::Graphics::Gdi::{HBITMAP, ROP_CODE};
 
 use super::{CaptureUpdate, Capturer, Frame, FramePool};
 
@@ -158,7 +158,12 @@ impl Drop for GdiCapturer {
 }
 
 impl Capturer for GdiCapturer {
-    fn next(&mut self, timeout: Duration, _pool: &mut FramePool, _draw: bool) -> Result<CaptureUpdate> {
+    fn next(
+        &mut self,
+        timeout: Duration,
+        _pool: &mut FramePool,
+        _draw: bool,
+    ) -> Result<CaptureUpdate> {
         let started = Instant::now();
         loop {
             let data = self.grab()?;

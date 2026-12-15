@@ -33,7 +33,9 @@ pub fn has_output() -> bool {
         let Ok(enumerator) = enumerator else {
             return false;
         };
-        enumerator.GetDefaultAudioEndpoint(eRender, eConsole).is_ok()
+        enumerator
+            .GetDefaultAudioEndpoint(eRender, eConsole)
+            .is_ok()
     }
 }
 

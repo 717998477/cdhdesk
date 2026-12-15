@@ -36,9 +36,10 @@ fn set_problem(text: Option<String>) {
 }
 
 /// 设置里允许使用虚拟声卡（启动时按 config.toml，设置里切换时马上改）。关着时采集端不会自动装
-static ALLOWED: std::sync::LazyLock<std::sync::atomic::AtomicBool> = std::sync::LazyLock::new(|| {
-    std::sync::atomic::AtomicBool::new(crate::config::settings().virtual_sound)
-});
+static ALLOWED: std::sync::LazyLock<std::sync::atomic::AtomicBool> =
+    std::sync::LazyLock::new(|| {
+        std::sync::atomic::AtomicBool::new(crate::config::settings().virtual_sound)
+    });
 
 /// 设置里允许使用虚拟声卡
 pub fn allowed() -> bool {
@@ -81,7 +82,10 @@ pub fn ensure() -> Result<()> {
         }
         std::thread::sleep(Duration::from_millis(500));
     }
-    bail!("the virtual audio device didn't show up within {}s", APPEAR_WAIT.as_secs())
+    bail!(
+        "the virtual audio device didn't show up within {}s",
+        APPEAR_WAIT.as_secs()
+    )
 }
 
 /// 设置里打开了"使用虚拟声卡"：装（或者本来就有）。没有管理员权限（仅为当前用户安装）时弹 UAC 让用户确认，
@@ -164,7 +168,10 @@ fn request(arg: &str) -> Result<()> {
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     use windows::core::{HSTRING, w};
     let exe = std::env::current_exe().context("finding airhand.exe")?;
-    info!(?exe, arg, "asking for administrator rights to set up the virtual audio device");
+    info!(
+        ?exe,
+        arg, "asking for administrator rights to set up the virtual audio device"
+    );
     let r = unsafe {
         ShellExecuteW(
             None,
@@ -203,7 +210,11 @@ pub fn install(dir: &Path) -> Result<()> {
     let (mut ok, mut text, mut err, mut detail) = attempt(&devcon, dir)?;
     log_audio(&format!(
         "  第一次 devcon install：退出码 {}\n  stdout：{}\n  stderr：{}\n  setupapi：\n{}",
-        if ok { "0".to_string() } else { "失败".to_string() },
+        if ok {
+            "0".to_string()
+        } else {
+            "失败".to_string()
+        },
         text.trim(),
         err.trim(),
         brief(&detail)
@@ -233,7 +244,11 @@ pub fn install(dir: &Path) -> Result<()> {
         detail = again.3;
         log_audio(&format!(
             "  入库后重装：退出码 {}\n  stdout：{}\n  stderr：{}\n  setupapi：\n{}",
-            if ok { "0".to_string() } else { "失败".to_string() },
+            if ok {
+                "0".to_string()
+            } else {
+                "失败".to_string()
+            },
             text.trim(),
             err.trim(),
             brief(&detail)
@@ -319,7 +334,11 @@ pub fn log_audio(msg: &str) {
             let _ = std::fs::remove_file(&path);
         }
     }
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
         let _ = writeln!(f, "[{:?}] {msg}", std::time::SystemTime::now());
     }
 }
@@ -335,7 +354,11 @@ fn boot_state() -> String {
     {
         let t = String::from_utf8_lossy(&o.stdout).to_ascii_lowercase();
         let on = t.contains("testsigning             yes") || t.contains("testsigning yes");
-        out.push_str(if on { "测试签名=开" } else { "测试签名=关" });
+        out.push_str(if on {
+            "测试签名=开"
+        } else {
+            "测试签名=关"
+        });
     }
     if let Ok(o) = Command::new("powershell")
         .args([
@@ -445,7 +468,10 @@ fn enable_test_signing() -> Result<bool> {
         String::from_utf8_lossy(&set.stderr)
     );
     if !set.status.success() {
-        bail!("bcdedit 拒绝打开测试签名（装了安全启动的机器要先进 BIOS 关掉它）：{}", text.trim());
+        bail!(
+            "bcdedit 拒绝打开测试签名（装了安全启动的机器要先进 BIOS 关掉它）：{}",
+            text.trim()
+        );
     }
     info!("test signing is on (takes effect after a reboot)");
     Ok(true)

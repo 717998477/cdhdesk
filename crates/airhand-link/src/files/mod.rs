@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use airhand_proto::files::{FileEntry, FileError, FileKind, FileMsg};
+use airhand_proto::files::{FileEntry, FileKind, FileMsg};
 use tokio::sync::{mpsc, watch};
 use tracing::debug;
 
@@ -33,7 +33,7 @@ use crate::paths::Paths;
 use crate::secure::FileKeys;
 use crate::tasks::OwnedTask;
 
-pub use airhand_proto::files::{MAX_FETCHES, MAX_SERVING, WINDOW};
+pub use airhand_proto::files::{FileError, MAX_FETCHES, MAX_SERVING, WINDOW};
 pub use fetch::{RemoteFile, RemoteOffer};
 pub use local::LocalFs;
 
