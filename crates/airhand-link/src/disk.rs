@@ -263,9 +263,11 @@ impl Inner {
             } => {
                 let len = len.min(READ_MAX) as usize;
                 let mut buf = vec![0u8; len];
-                let r = self.with_handle(id, |file| read_into(file, offset, &mut buf)).map(|done| {
-                    buf.truncate(done);
-                });
+                let r = self
+                    .with_handle(id, |file| read_into(file, offset, &mut buf))
+                    .map(|done| {
+                        buf.truncate(done);
+                    });
                 Some(match r {
                     Ok(()) => DiskMsg::ReadReply {
                         req,
@@ -309,9 +311,9 @@ impl Inner {
                 }
             }
             DiskMsg::Truncate { req, id, size } => {
-                let r = self.check_write(id).and_then(|()| {
-                    self.with_handle(id, |file| file.set_len(size))
-                });
+                let r = self
+                    .check_write(id)
+                    .and_then(|()| self.with_handle(id, |file| file.set_len(size)));
                 Some(match r {
                     Ok(()) => DiskMsg::Reply {
                         req,

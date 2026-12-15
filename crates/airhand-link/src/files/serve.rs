@@ -49,6 +49,10 @@ pub(super) struct Offer {
     clip: u32,
     provider: Arc<dyn Provider>,
     items: Vec<FileEntry>,
+    /// 已经发出去多少字节（双栏的进度条用）
+    served: Arc<std::sync::atomic::AtomicU64>,
+    /// 暂停（双栏的暂停键）：发着的这一帧写完就停在这儿等
+    paused: Arc<std::sync::atomic::AtomicBool>,
     /// 整个公告不超过中转的上限（第一次要经中转发时才算，见模块说明）
     relay_ok: OnceLock<bool>,
     /// 列过的树（分页时接着用）
@@ -81,6 +85,7 @@ pub(super) fn offer(
     provider: Arc<dyn Provider>,
     png: bool,
     auto: bool,
+    dest: Option<Vec<String>>,
 ) -> Option<u32> {
     let mut items = provider.items();
     items.truncate(MAX_OFFER);
@@ -100,6 +105,8 @@ pub(super) fn offer(
             clip,
             provider,
             items: items.clone(),
+            served: Arc::default(),
+            paused: Arc::default(),
             relay_ok: OnceLock::new(),
             trees: Mutex::default(),
         }));
@@ -115,6 +122,7 @@ pub(super) fn offer(
         items,
         png,
         auto,
+        dest,
     });
     Some(clip)
 }
@@ -369,6 +377,47 @@ pub(super) fn cancel(inner: &Inner, fetch: u32) {
     }
 }
 
+/// 双栏的暂停键：发着的东西停一下（`true`）或者接着发
+pub(super) fn pause(inner: &Arc<Inner>, clip: u32, on: bool) {
+    if let Some(o) = find_clip(inner, clip) {
+        o.paused.store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// 这个公告已经发出去多少字节（双栏的进度条用）；公告不在了是 `None`
+pub(super) fn served(inner: &Arc<Inner>, clip: u32) -> Option<u64> {
+    find_clip(inner, clip).map(|o| o.served.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// 不要这个公告了（双栏的取消）：正在给它的都停下，对方再来取就是没有这个公告
+pub(super) fn abort(inner: &Arc<Inner>, clip: u32) {
+    let tasks: Vec<AbortHandle> = {
+        let mut l = inner.local.lock().unwrap();
+        l.offers.retain(|o| o.clip != clip);
+        l.serving
+            .values()
+            .map(|s| {
+                s.cancel.send_replace(true);
+                s.task.clone()
+            })
+            .collect()
+    };
+    for t in tasks {
+        t.abort();
+    }
+}
+
+fn find_clip(inner: &Arc<Inner>, clip: u32) -> Option<Arc<Offer>> {
+    inner
+        .local
+        .lock()
+        .unwrap()
+        .offers
+        .iter()
+        .find(|o| o.clip == clip)
+        .cloned()
+}
+
 pub(super) fn close(inner: &Inner) {
     let mut l = inner.local.lock().unwrap();
     for (_, s) in l.serving.drain() {
@@ -491,7 +540,13 @@ async fn send_file(
     write(s, Bytes::copy_from_slice(&req.fetch.to_le_bytes())).await?;
     let mut sealer = inner.keys.sealer(req.fetch);
     let mut pos = req.offset;
+    let paused = offer.paused.clone();
+    let served = offer.served.clone();
     while pos < req.size {
+        // 双栏的暂停：停在这儿不发（额度攒着，对面积压到上限也就不再拷了）
+        while paused.load(std::sync::atomic::Ordering::Relaxed) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
         // 取的一方给了额度才发（见 airhand_proto::files 的"额度"）
         let until = *credit
             .wait_for(|u| *u > pos)
@@ -520,6 +575,7 @@ async fn send_file(
             .map_err(|_| Stop::Failed(FileError::Io))?;
         write(s, Bytes::from(frame)).await?;
         pos += n as u64;
+        served.fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
     }
     s.finish().map_err(|_| Stop::Broken)?;
     Ok(())

@@ -146,13 +146,37 @@ impl Files {
     /// 同 [`Self::offer`]，`auto`：是用户主动发给对方的（对方可以直接存下来，见 `airhand_proto::files`）。
     /// 剪贴板同步来的公告用 `false`：本机复制个大文件不该让对方整份拉一遍
     pub fn offer_auto(&self, provider: Arc<dyn Provider>, auto: bool) -> Option<u32> {
-        serve::offer(&self.0, provider, false, auto)
+        serve::offer(&self.0, provider, false, auto, None)
+    }
+
+    /// 双栏互传：本机选中的这些文件**直接传到对方的 `dest` 目录**（对面磁盘的路径段，
+    /// 比如 `["C:", "Users", "x"]`），不进剪贴板、也不用对面按粘贴。
+    ///
+    /// 走的是和"复制文件粘贴到对方"完全一样的那条路：公告 → 对面按自己的速度取，一块一块在文件通道上发。
+    /// 返回公告的编号（进度看 [`Self::served`]，暂停看 [`Self::pause_serving`]，取消看 [`Self::abort_serving`]）
+    pub fn offer_pane(&self, provider: Arc<dyn Provider>, dest: Vec<String>) -> Option<u32> {
+        serve::offer(&self.0, provider, false, true, Some(dest))
+    }
+
+    /// 双栏的暂停键（只管本端正在发的）
+    pub fn pause_serving(&self, clip: u32, on: bool) {
+        serve::pause(&self.0, clip, on);
+    }
+
+    /// 这个公告已经发出去多少字节
+    pub fn served(&self, clip: u32) -> Option<u64> {
+        serve::served(&self.0, clip)
+    }
+
+    /// 不要这个公告了（双栏的取消）
+    pub fn abort_serving(&self, clip: u32) {
+        serve::abort(&self.0, clip);
     }
 
     /// 复制的是图片本身。与普通文件走相同的加密、流控和中转限额，但不用临时文件。
     pub fn offer_image(&self, png: bytes::Bytes) -> Option<u32> {
         let image = image::Png::new(png)?;
-        serve::offer(&self.0, Arc::new(image), true, false)
+        serve::offer(&self.0, Arc::new(image), true, false, None)
     }
 
     /// 本机剪贴板换成了别的（文字、清空了）：之前的公告不再是最新的（正在取的照样给完）
@@ -189,8 +213,9 @@ impl Files {
                 items,
                 png,
                 auto,
+                dest,
             } => {
-                return Some(fetch::offered(&self.0, clip, items, png, auto));
+                return Some(fetch::offered(&self.0, clip, items, png, auto, dest));
             }
             FileMsg::Ready { clip } => {
                 self.0.pending.send_if_modified(|p| {

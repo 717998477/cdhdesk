@@ -52,6 +52,125 @@ pub fn attach(offer: &RemoteOffer) {
     });
 }
 
+/// 双栏互传：对方主动发的，**存到它指定的目录**（`dest` 是它那边写的本机路径段：`["C:", "Users", "x"]`），
+/// 不进剪贴板、也不进"下载\Airhand"。走的是和复制粘贴完全一样的那条路（文件通道上的额度流），
+/// 所以能跑满网卡；这边只管把取到的块写进文件。
+pub fn attach_into(offer: RemoteOffer, dest: Vec<String>) {
+    let Some(base) = root_of(&dest) else {
+        log(&format!("双栏：路径不对劲 {dest:?}，不存"));
+        offer.ready();
+        return;
+    };
+    log(&format!("双栏：存到 {}", base.display()));
+    tauri::async_runtime::spawn(async move {
+        match save_to(&offer, &base).await {
+            Ok(n) => log(&format!("双栏：存完了 {n} 个，在 {}", base.display())),
+            Err(e) => log(&format!("双栏：存失败 {e:#}")),
+        }
+    });
+}
+
+/// 对方写的目录 → 本机路径。第一段是盘符（`C:`）、根（`/`）或者 UNC 的名字；之后的每一段都必须是普通的文件名
+fn root_of(dest: &[String]) -> Option<std::path::PathBuf> {
+    let (first, rest) = dest.split_first()?;
+    let head = first.trim_end_matches(['/', '\\']);
+    let ok_root = cfg!(windows)
+        && head.len() == 2
+        && head.ends_with(':')
+        && head.starts_with(|c: char| c.is_ascii_alphabetic());
+    let ok_unix = !cfg!(windows) && head.is_empty();
+    if !ok_root && !ok_unix {
+        return None;
+    }
+    let mut p = std::path::PathBuf::from(first);
+    for seg in rest {
+        if !airhand_proto::files::valid_name(seg) {
+            return None;
+        }
+        p.push(seg);
+    }
+    Some(p)
+}
+
+/// 存到 `base` 下面（同名就覆盖，和复制粘贴一样）
+async fn save_to(offer: &RemoteOffer, base: &std::path::Path) -> anyhow::Result<usize> {
+    tokio::fs::create_dir_all(base).await.map_err(io)?;
+    let mut saved = 0;
+    for item in offer.items().iter().cloned() {
+        saved += match item.kind {
+            FileKind::Dir => save_dir_to(offer, &item.path, &base.join(item.name())).await?,
+            FileKind::File => save_file_to(offer, &item, &base.join(item.name())).await?,
+            // 链接不跟（对面那边也可能指向别处），跳过
+            _ => 0,
+        };
+    }
+    Ok(saved)
+}
+
+async fn save_dir_to(
+    offer: &RemoteOffer,
+    path: &[String],
+    dir: &std::path::Path,
+) -> anyhow::Result<usize> {
+    tokio::fs::create_dir_all(dir).await.map_err(io)?;
+    let mut saved = 0;
+    for e in offer.list(path.to_vec(), true).await.map_err(file_error)? {
+        let target = e.path.iter().fold(dir.to_path_buf(), |p, s| p.join(s));
+        match e.kind {
+            FileKind::Dir => {
+                tokio::fs::create_dir_all(&target).await.map_err(io)?;
+            }
+            FileKind::File => saved += save_file_to(offer, &e, &target).await?,
+            _ => {}
+        }
+    }
+    Ok(saved)
+}
+
+/// 一个文件：一块一块地取，直接写进目标文件（先写 `.airhand-part`，收完了才改名，取消不会留下半个正经文件）
+async fn save_file_to(
+    offer: &RemoteOffer,
+    entry: &FileEntry,
+    target: &std::path::Path,
+) -> anyhow::Result<usize> {
+    if let Some(dir) = target.parent() {
+        tokio::fs::create_dir_all(dir).await.map_err(io)?;
+    }
+    let part = target.with_file_name(format!(
+        "{}.airhand-part",
+        target
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    ));
+    let mut file = offer.open(entry.path.clone(), entry.size, entry.mtime);
+    let mut out = tokio::fs::File::create(&part).await.map_err(io)?;
+    // 一次要 1MiB（4 块）：块越大，每条请求的固定开销越不显眼
+    let mut buf = vec![0u8; CHUNK * 4];
+    loop {
+        match file.read(&mut buf).await {
+            Ok(0) => break,
+            Ok(n) => {
+                use tokio::io::AsyncWriteExt;
+                if let Err(e) = out.write_all(&buf[..n]).await {
+                    let _ = tokio::fs::remove_file(&part).await;
+                    return Err(io(e));
+                }
+            }
+            Err(e) => {
+                let _ = tokio::fs::remove_file(&part).await;
+                return Err(file_error(e));
+            }
+        }
+    }
+    use tokio::io::AsyncWriteExt;
+    out.flush().await.map_err(io)?;
+    drop(out);
+    tokio::fs::rename(&part, target).await.map_err(io)?;
+    log(&format!("双栏：存好了 {}", target.display()));
+    Ok(1)
+}
+
 /// 同一个会话里有几个 airhand.exe（只用来写日志：判断"界面会不会自己收"不可靠）
 fn ui_processes() -> u32 {
     #[cfg(windows)]

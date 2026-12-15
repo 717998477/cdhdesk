@@ -779,7 +779,10 @@ impl Console {
                 // 只有普通远程桌面需要本机剪贴板。
                 let frontend = match self.clipboard {
                     Some(new)
-                        if !opts.terminal && !opts.application && !opts.view_only && !opts.files =>
+                        if !opts.terminal
+                            && !opts.application
+                            && !opts.view_only
+                            && !opts.files =>
                     {
                         Frontend::Desktop {
                             clipboard: new(),
@@ -947,13 +950,13 @@ impl Console {
                 });
                 return;
             }
-            Call::PaneUpload { sid, sources, dest } => match self.svc.disk(sid) {
-                Some(disk) => {
+            Call::PaneUpload { sid, sources, dest } => match self.svc.files(sid) {
+                Some(files) => {
                     let id = self
                         .next_transfer
                         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let sink = self.transfer_sink();
-                    let handle = crate::pane::upload(disk, sources, dest, id, sink);
+                    let handle = crate::pane::upload(files, sources, dest, id, sink);
                     self.transfers.lock().unwrap().insert(id, handle);
                     Ok(serde_json::json!({ "id": id }))
                 }

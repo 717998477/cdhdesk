@@ -32,8 +32,8 @@ use tracing::{debug, info, warn};
 
 use super::Incoming;
 use super::clock::InputClock;
-use super::queue::{self, Outbox};
 use super::queue::SendError;
+use super::queue::{self, Outbox};
 use super::session::{Acks, MicSink, Request};
 use super::write::{FrameStreams, Writers, write_all};
 use crate::audio::Unbundler;

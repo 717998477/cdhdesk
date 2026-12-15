@@ -634,7 +634,14 @@ pub(super) async fn run(
     };
     // 大块通道（剪贴板）：和画面一样的优先级，慢了不挡控制消息
     let bulk_writer = async move {
-        write_bulk_lane(bulk_send, bulk_rx, bulk_sealer, Some(bulk_paths), session_id).await?;
+        write_bulk_lane(
+            bulk_send,
+            bulk_rx,
+            bulk_sealer,
+            Some(bulk_paths),
+            session_id,
+        )
+        .await?;
         // 只有会话结束时才会关闭（发送端在会话手里）
         std::future::pending::<()>().await;
         anyhow::Ok(())

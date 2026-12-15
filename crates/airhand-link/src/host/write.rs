@@ -25,7 +25,7 @@ use crate::lanes::open_lane;
 use crate::paths::{Paths, send_datagram};
 use crate::secure::Sealer;
 use crate::tasks::try_join_all;
-use crate::transport::{write_bulk_lane, WRITE_TIMEOUT, seal, write_lane};
+use crate::transport::{WRITE_TIMEOUT, seal, write_bulk_lane, write_lane};
 
 /// 本端各条通道的写任务要的东西
 pub(super) struct Writers {

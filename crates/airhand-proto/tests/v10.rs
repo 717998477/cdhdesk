@@ -466,6 +466,7 @@ fn file_formats_keep_their_wire_encoding() {
         clip: 1,
         png: false,
         auto: false,
+        dest: None,
         items: vec![FileEntry {
             path: vec!["a".into()],
             kind: FileKind::File,

@@ -188,6 +188,11 @@ pub enum FileMsg {
         /// 接收端也当 `false`）：免得本机复制个大文件，对方就整份拉一遍。
         #[cbor(n(3), default, skip_if = "crate::session::is_false")]
         auto: bool,
+        /// 双栏互传（"传到这里"）：接收端把公告里的东西直接存进这个目录，不放进剪贴板。
+        /// 路径是**接收端**磁盘上的那套写法（第一段是盘符 / 根，之后一段一个目录），和共享磁盘的
+        /// [`crate::disk`] 一样。没有这个字段就是剪贴板、或者存进下载文件夹（看 `auto`）。
+        #[cbor(n(4), default, skip_if = "Option::is_none")]
+        dest: Option<Vec<String>>,
     },
     /// 取的一方：公告放进本机剪贴板了（放不了也回答，别让对方一直等）
     #[n(1)]
@@ -381,6 +386,7 @@ mod tests {
                 items: vec![entry.clone()],
                 png: false,
                 auto: true,
+                dest: None,
             },
             FileMsg::Ready { clip: 3 },
             FileMsg::List {
@@ -452,6 +458,7 @@ mod tests {
             items: items.clone(),
             png: true,
             auto: false,
+            dest: None,
         };
         let wire = minicbor::to_vec(&new).unwrap();
         assert_eq!(minicbor::decode::<FileMsg>(&wire).unwrap(), new);
@@ -461,6 +468,7 @@ mod tests {
             items: items.clone(),
             png: true,
             auto: true,
+            dest: None,
         };
         let wire = minicbor::to_vec(&flagged).unwrap();
         let Old::Offer {
@@ -485,9 +493,40 @@ mod tests {
                 clip,
                 items,
                 png: false,
-                auto: false
+                auto: false,
+                dest: None
             }
         );
+    }
+
+    /// 双栏的"传到这里"：`dest` 要原样过去（对面按它落盘）
+    #[test]
+    fn offer_with_dest_roundtrip() {
+        let offer = FileMsg::Offer {
+            clip: 7,
+            items: vec![FileEntry {
+                path: vec!["a.txt".into()],
+                kind: FileKind::File,
+                size: 3,
+                mtime: None,
+                target: None,
+            }],
+            png: false,
+            auto: true,
+            dest: Some(vec!["C:".into(), "Users".into(), "x".into()]),
+        };
+        let wire = minicbor::to_vec(&offer).unwrap();
+        assert_eq!(minicbor::decode::<FileMsg>(&wire).unwrap(), offer);
+        // 没有 dest 的（剪贴板、老的"文件互传"）照样解
+        let plain = FileMsg::Offer {
+            clip: 8,
+            items: Vec::new(),
+            png: false,
+            auto: false,
+            dest: None,
+        };
+        let wire = minicbor::to_vec(&plain).unwrap();
+        assert_eq!(minicbor::decode::<FileMsg>(&wire).unwrap(), plain);
     }
 
     #[test]

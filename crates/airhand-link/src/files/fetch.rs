@@ -84,6 +84,8 @@ pub struct RemoteOffer {
     png: bool,
     /// 对方是主动发的（可以直接存，见 `airhand_proto::files`）
     auto: bool,
+    /// 双栏互传：对方要我存到这个目录（对面磁盘的路径段）
+    dest: Option<Vec<String>>,
 }
 
 impl std::fmt::Debug for RemoteOffer {
@@ -108,6 +110,7 @@ pub(super) fn offered(
     items: Vec<FileEntry>,
     png: bool,
     auto: bool,
+    dest: Option<Vec<String>>,
 ) -> RemoteOffer {
     let png = png && items.len() == 1;
     // 名称不合规矩的、重名的不要（给的一方不该发这样的）
@@ -138,6 +141,7 @@ pub(super) fn offered(
         items: Arc::new(items),
         png,
         auto,
+        dest,
     }
 }
 
@@ -196,6 +200,12 @@ impl RemoteOffer {
     /// 只是对方复制到了剪贴板：等到粘贴时再取，别让本机复制个大文件就整份拉一遍
     pub fn auto(&self) -> bool {
         self.auto
+    }
+
+    /// 双栏互传：对方要我把它发的这些直接存进这个目录（本机磁盘的路径段，第一段是盘符 / 根）。
+    /// 有它就不是剪贴板的事：不进剪贴板、不等粘贴，直接落盘
+    pub fn dest(&self) -> Option<&[String]> {
+        self.dest.as_deref()
     }
 
     /// 图片公告才自动读取；即使是名叫 clipboard.png 的普通文件也必须等用户粘贴。

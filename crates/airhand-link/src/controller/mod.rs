@@ -882,6 +882,12 @@ impl ControllerService {
             .map(|s| s.disk.clone())
     }
 
+    /// 会话的剪贴板文件（双栏互传用它：公告、进度、暂停、取消都在那儿）
+    pub fn files(&self, sid: u32) -> Option<crate::files::Files> {
+        let sessions = self.inner.sessions.lock().unwrap();
+        sessions.get(&sid).map(|s| s.files.clone())
+    }
+
     /// 本机剪贴板里的文件公告给对方。`auto`：用户主动发的（对方可以直接存下来）
     pub fn offer_files(
         &self,

@@ -100,7 +100,8 @@ pub(crate) async fn write_bulk_lane(
         {
             retry = tokio::time::Instant::now() + Duration::from_secs(2);
             match p.direct() {
-                Some(conn) => match crate::lanes::open_lane(&conn, session_id, SessionLane::Bulk).await
+                Some(conn) => match crate::lanes::open_lane(&conn, session_id, SessionLane::Bulk)
+                    .await
                 {
                     Ok(s) => {
                         direct = Some(s);

@@ -937,6 +937,11 @@ impl Platform for Desktop {
                     clip.apply(text);
                 }
             }
+            // 双栏互传：对方写明了要存到哪个目录，直接落盘（不进剪贴板，也不用来回按粘贴）
+            Request::ClipboardFiles(offer) if offer.dest().is_some() => {
+                let dest = offer.dest().map(<[String]>::to_vec).unwrap_or_default();
+                crate::autorecv::attach_into(offer, dest);
+            }
             // 控制端复制了文件：放进本机剪贴板，粘贴时才取（见 crate::clipfiles）
             Request::ClipboardFiles(offer) => match &self.clip {
                 Some(clip) => clip.apply_files(offer),
