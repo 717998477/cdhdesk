@@ -307,6 +307,7 @@ mod tests {
             actions: vec![],
             shown: vec![0],
             streams: 1,
+            pane_ask: false,
         })
     }
 

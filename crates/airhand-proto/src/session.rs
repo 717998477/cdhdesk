@@ -670,6 +670,10 @@ pub struct HostHello {
     /// 只能看一个
     #[cbor(n(10), default)]
     pub streams: u8,
+    /// 双栏下载能不能走文件通道：被控端能按本机路径建公告（[`crate::files::FileMsg::Ask`]）。
+    /// 不能的（手机、网页被控端，以及 0.5.1 以前的桌面端）控制端照旧读共享磁盘，别发 `Ask`——老的一端解不开会断线
+    #[cbor(n(11), default)]
+    pub pane_ask: bool,
 }
 
 impl HostHello {
@@ -1462,6 +1466,7 @@ mod tests {
 
         // 新的平台、编码格式、系统操作：留在列表里，其它字段照常
         let hello = HostHello {
+            pane_ask: true,
             hostname: "PC".into(),
             os: "OS".into(),
             version: "1".into(),

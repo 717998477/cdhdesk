@@ -175,6 +175,7 @@ impl Platform for TerminalSession {
             actions: Vec::new(),
             shown: Vec::new(),
             streams: 0,
+            pane_ask: false,
         }))?;
         Ok(())
     }

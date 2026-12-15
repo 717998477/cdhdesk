@@ -20,6 +20,7 @@ mod image;
 mod local;
 mod serve;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -43,6 +44,12 @@ pub trait Peer: Send + Sync + 'static {
 
     /// 会话结束了（[`Files::close`]）：放开发送队列，之后不再发
     fn close(&self) {}
+}
+
+/// 双栏下载：把对面写来的本机路径段（`["C:", "Users", "x"]`）变成本机能读的一组文件。
+/// 桌面版是 [`LocalFs`]，Android 以后是 content URI。平台在会话建好之后用 [`Files::set_roots`] 装上
+pub trait Roots: Send + Sync + 'static {
+    fn provider(&self, paths: Vec<Vec<String>>) -> Result<Arc<dyn Provider>, FileError>;
 }
 
 /// 给的一方读本机的文件（见模块说明）。方法都是阻塞的：在 `spawn_blocking` 的线程上调用
@@ -96,6 +103,12 @@ pub(crate) struct Inner {
     remote: Mutex<fetch::Remote>,
     /// 本端最新的公告对方还没放好：它的编号（见 [`Files::await_ready`]）
     pending: watch::Sender<Option<u32>>,
+    /// 双栏下载：对面问"把本机这些路径公告给我"时，按平台的方式把路径段变成本机的读法（见 [`Roots`]）
+    roots: Mutex<Option<Arc<dyn Roots>>>,
+    /// 双栏下载：对面公告过来的、编号带 [`airhand_proto::files::PANE_CLIP`] 的那个公告
+    pane: Mutex<Option<RemoteOffer>>,
+    /// 对面说它能不能按路径建公告（`HostHello::pane_ask`）。不能就不发 `Ask`：老的一端解不开会断线
+    peer_pane_ask: AtomicBool,
     notices: Mutex<Option<mpsc::UnboundedSender<FileNotice>>>,
     closed: watch::Sender<bool>,
 }
@@ -123,6 +136,9 @@ impl Files {
             local: Mutex::default(),
             remote: Mutex::default(),
             pending: watch::Sender::new(None),
+            roots: Mutex::default(),
+            pane: Mutex::default(),
+            peer_pane_ask: AtomicBool::default(),
             notices: Mutex::default(),
             closed: watch::Sender::new(false),
         });
@@ -156,6 +172,44 @@ impl Files {
     /// 返回公告的编号（进度看 [`Self::served`]，暂停看 [`Self::pause_serving`]，取消看 [`Self::abort_serving`]）
     pub fn offer_pane(&self, provider: Arc<dyn Provider>, dest: Vec<String>) -> Option<u32> {
         serve::offer(&self.0, provider, false, true, Some(dest))
+    }
+
+    /// 本机能不能按对面给的路径建公告（装了 [`Roots`]；桌面被控端能，手机、网页被控端不能）
+    pub fn can_serve_paths(&self) -> bool {
+        self.0.roots.lock().unwrap().is_some()
+    }
+
+    /// 对面（被控端）说不说它能按路径建公告（`HostHello::pane_ask`）
+    pub fn set_peer_pane_ask(&self, yes: bool) {
+        self.0.peer_pane_ask.store(yes, Ordering::Relaxed);
+    }
+
+    /// 对面能按路径建公告：双栏下载可以走文件通道（见 [`Self::ask`]）
+    pub fn peer_pane_ask(&self) -> bool {
+        self.0.peer_pane_ask.load(Ordering::Relaxed)
+    }
+
+    /// 双栏下载用：平台按本机路径建公告的方式（见 [`Roots`]）
+    pub fn set_roots(&self, roots: Arc<dyn Roots>) {
+        *self.0.roots.lock().unwrap() = Some(roots);
+    }
+
+    /// 双栏下载：请对方把它本机这些路径按 `clip` 公告过来（编号要带 [`airhand_proto::files::PANE_CLIP`]）
+    pub fn ask(&self, clip: u32, paths: Vec<Vec<String>>) {
+        self.0.send(FileMsg::Ask {
+            req: 0,
+            clip,
+            paths,
+        });
+    }
+
+    /// 对面按 [`Self::ask`] 公告过来的那个（还没到是 `None`）
+    pub fn pane_offer(&self, clip: u32) -> Option<RemoteOffer> {
+        self.0.pane.lock().unwrap().clone().filter(|o| {
+            o.clip() == clip
+                || (o.clip() & !airhand_proto::files::PANE_CLIP)
+                    == (clip & !airhand_proto::files::PANE_CLIP)
+        })
     }
 
     /// 双栏的暂停键（只管本端正在发的）
@@ -215,7 +269,17 @@ impl Files {
                 auto,
                 dest,
             } => {
-                return Some(fetch::offered(&self.0, clip, items, png, auto, dest));
+                let offer = fetch::offered(&self.0, clip, items, png, auto, dest);
+                // 双栏下载的公告：不给剪贴板，交给发起那次传输的（见 [`Self::pane_offer`]）
+                if clip & airhand_proto::files::PANE_CLIP != 0 {
+                    *self.0.pane.lock().unwrap() = Some(offer);
+                    return None;
+                }
+                return Some(offer);
+            }
+            FileMsg::Ask { clip, paths, .. } => {
+                self.serve_asked(clip, paths);
+                return None;
             }
             FileMsg::Ready { clip } => {
                 self.0.pending.send_if_modified(|p| {
@@ -264,6 +328,31 @@ impl Files {
             FileMsg::Failed { fetch, error } => fetch::failed(&self.0, fetch, error),
         }
         None
+    }
+
+    /// 对面要本机这些路径（双栏下载）：按平台的读法建公告，编号照它给的（带 [`airhand_proto::files::PANE_CLIP`]）
+    fn serve_asked(&self, clip: u32, paths: Vec<Vec<String>>) {
+        let Some(roots) = self.0.roots.lock().unwrap().clone() else {
+            debug!("asked for files but this platform can't serve paths");
+            return;
+        };
+        let inner = self.0.clone();
+        // 建 Provider 要读盘、数大小：放到阻塞线程上，别把会话的消息循环卡住
+        match tokio::runtime::Handle::try_current() {
+            Ok(rt) => {
+                rt.spawn(async move {
+                    match tokio::task::spawn_blocking(move || roots.provider(paths)).await {
+                        Ok(Ok(provider)) => serve::offer_clip(&inner, clip, provider),
+                        Ok(Err(error)) => debug!(?error, "can't serve the asked paths"),
+                        Err(error) => debug!(%error, "the roots task died"),
+                    }
+                });
+            }
+            Err(_) => match roots.provider(paths) {
+                Ok(provider) => serve::offer_clip(&inner, clip, provider),
+                Err(error) => debug!(?error, "can't serve the asked paths"),
+            },
+        }
     }
 
     /// 会话结束了：停下给到一半的、取到一半的（见模块说明）

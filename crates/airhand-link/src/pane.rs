@@ -11,21 +11,17 @@
 //!
 //! 路径的写法：本机是平台自己的（Windows 上 `C:\Users\...`），对面是共享磁盘的（`C:`、`C:/Users/...`，用 `/`）。
 
-use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use airhand_proto::disk::DiskMsg;
+use airhand_proto::files::FileKind;
 use serde::Serialize;
 
 use crate::controller::disk::DiskClient;
 
-/// 一块多大（读、写都按它切：共享磁盘的上限就是 1 MiB，见 `airhand_proto::disk::WRITE_MAX`）
-const CHUNK: usize = 1024 * 1024;
-/// 同时几块在路上
-const DEPTH: usize = 4;
 /// 进度最多隔这么久报一次（每块都报的话，一个 GB 就是一千条消息）
 const PROGRESS_EVERY: Duration = Duration::from_millis(120);
 
@@ -289,59 +285,6 @@ fn parent_of(path: &str) -> Option<String> {
 // ───────────────────────────── 复制 ─────────────────────────────
 
 /// 一个要传的文件：从哪、到哪
-struct Job {
-    name: String,
-    from: String,
-    to: String,
-    size: u64,
-}
-
-/// 复制时的公共状态
-struct Run {
-    id: u32,
-    paused: Arc<AtomicBool>,
-    cancel: Arc<AtomicBool>,
-    sink: Sink,
-    done: u64,
-    total: u64,
-    last: Instant,
-}
-
-impl Run {
-    fn report(&mut self, name: &str, state: &'static str, error: Option<String>) {
-        (self.sink)(Progress {
-            id: self.id,
-            name: name.to_string(),
-            done: self.done,
-            total: self.total,
-            state,
-            error,
-        });
-        self.last = Instant::now();
-    }
-
-    /// 每块之后：取消了吗；暂停着就等
-    async fn gate(&mut self, name: &str) -> bool {
-        if self.cancel.load(Ordering::Relaxed) {
-            return false;
-        }
-        if self.paused.load(Ordering::Relaxed) {
-            self.report(name, "paused", None);
-            while self.paused.load(Ordering::Relaxed) {
-                if self.cancel.load(Ordering::Relaxed) {
-                    return false;
-                }
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-            self.report(name, "running", None);
-        }
-        if self.last.elapsed() >= PROGRESS_EVERY {
-            self.report(name, "running", None);
-        }
-        true
-    }
-}
-
 /// 本机 → 对面：`sources` 是本机的文件/目录，`dest` 是对面的目录（`C:/Users/x` 这样）
 pub fn upload(
     files: crate::files::Files,
@@ -446,9 +389,12 @@ fn size_of(path: &Path) -> u64 {
         .sum()
 }
 
-/// 对面 → 本机
+/// 对面 → 本机：`sources` 是对面的文件/目录（`C:/Users/x` 这样），`dest` 是本机的目录。
+///
+/// 和上传走同一条路：请对面把这几项公告过来（编号带 [`airhand_proto::files::PANE_CLIP`]），本机按自己的速度取，
+/// 一块一块在文件通道上收。读共享磁盘那种一块一问一答在这儿也一样慢，所以也换成这条。
 pub fn download(
-    disk: DiskClient,
+    files: crate::files::Files,
     sources: Vec<String>,
     dest: String,
     id: u32,
@@ -458,165 +404,147 @@ pub fn download(
     let cancel = Arc::new(AtomicBool::new(false));
     let (p, c) = (paused.clone(), cancel.clone());
     tokio::spawn(async move {
-        let mut run = Run {
-            id,
-            paused: p,
-            cancel: c,
-            sink,
-            done: 0,
-            total: 0,
-            last: Instant::now(),
-        };
-        let mut jobs = Vec::new();
-        for src in &sources {
-            let name = src.rsplit('/').next().unwrap_or(src).to_string();
-            let to = PathBuf::from(&dest)
-                .join(&name)
-                .to_string_lossy()
-                .into_owned();
-            walk_remote(&disk, src, &to, &name, &mut jobs).await;
-        }
-        run.total = jobs.iter().map(|j| j.size).sum();
-        run.report("", "running", None);
-        for job in jobs {
-            if !run.gate(&job.name).await {
-                run.report(&job.name, "cancelled", None);
-                return;
-            }
-            if let Err(e) = copy_down(&disk, &job, &mut run).await {
-                run.report(&job.name, "failed", Some(e));
-                return;
-            }
-        }
-        run.report("", "done", None);
-    });
-    Handle { id, paused, cancel }
-}
-
-/// 本机的一个文件/目录展开成要传的文件
-async fn walk_remote(disk: &DiskClient, src: &str, to: &str, name: &str, jobs: &mut Vec<Job>) {
-    let mut queue: VecDeque<(String, String, String)> =
-        VecDeque::from([(src.to_string(), to.to_string(), name.to_string())]);
-    while let Some((from, to, name)) = queue.pop_front() {
-        let msg = disk
-            .call(DiskMsg::Stat {
-                req: 0,
-                path: from.clone(),
-            })
-            .await;
-        let entry = match msg {
-            Some(DiskMsg::StatReply { entry, .. }) => entry,
-            _ => None,
-        };
-        let Some(e) = entry else { continue };
-        if !e.dir {
-            jobs.push(Job {
-                name,
-                from,
-                to,
-                size: e.size_bytes(),
-            });
-            continue;
-        }
-        let mut list = Vec::new();
-        loop {
-            let msg = disk
-                .call(DiskMsg::List {
-                    req: 0,
-                    path: from.clone(),
-                })
-                .await;
-            let Some(DiskMsg::ListReply {
-                entries: mut batch,
-                more,
-                ..
-            }) = msg
-            else {
-                break;
-            };
-            list.append(&mut batch);
-            if !more {
-                break;
-            }
-        }
-        for e in list {
-            queue.push_back((join(&from, &e.name), join(&to, &e.name), e.name));
-        }
-    }
-}
-
-/// 一个文件：本机读到对面（同时几块在路上）
-async fn copy_down(disk: &DiskClient, job: &Job, run: &mut Run) -> Result<(), String> {
-    if let Some(dir) = Path::new(&job.to).parent() {
-        let _ = tokio::fs::create_dir_all(dir).await;
-    }
-    let open = disk
-        .call(DiskMsg::Open {
-            req: 0,
-            path: job.from.clone(),
-            write: false,
-            create: false,
-            dir: false,
-            truncate: false,
-        })
-        .await;
-    let id = match open {
-        Some(DiskMsg::OpenReply { id, error, .. }) => match (id, error) {
-            (Some(id), None) => id,
-            (_, e) => return Err(err(e)),
-        },
-        _ => return Err("对面没有回答".into()),
-    };
-    use tokio::io::AsyncWriteExt;
-    let mut out = tokio::fs::File::create(&job.to)
-        .await
-        .map_err(|e| format!("{e}"))?;
-    let mut offset = 0u64;
-    loop {
-        if !run.gate(&job.name).await {
-            let _ = disk.call(DiskMsg::Close { id });
-            let _ = tokio::fs::remove_file(&job.to).await;
-            return Ok(());
-        }
-        // 一次要几块，一起等
-        let mut batch = Vec::with_capacity(DEPTH);
-        for i in 0..DEPTH {
-            batch.push(disk.call(DiskMsg::Read {
-                req: 0,
+        let report = |done: u64, total: u64, state: &'static str, error: Option<String>| {
+            (sink)(Progress {
                 id,
-                offset: offset + (i * CHUNK) as u64,
-                len: CHUNK as u32,
-            }));
+                name: String::new(),
+                done,
+                total,
+                state,
+                error,
+            })
+        };
+        // 对面路径 → 路径段（`C:/Users/x` → `["C:", "Users", "x"]`）
+        let paths: Vec<Vec<String>> = sources
+            .iter()
+            .map(|s| {
+                s.split('/')
+                    .filter(|p| !p.is_empty())
+                    .map(str::to_string)
+                    .collect::<Vec<_>>()
+            })
+            .filter(|p| !p.is_empty())
+            .collect();
+        if !files.peer_pane_ask() {
+            report(
+                0,
+                0,
+                "failed",
+                Some("对面的版本太老（0.5.1 及以前），升级后才能用文件通道下载".into()),
+            );
+            return;
         }
-        let mut got = Vec::with_capacity(DEPTH);
-        for f in batch {
-            got.push(f.await);
+        if paths.is_empty() {
+            report(0, 0, "failed", Some("没有要下载的东西".into()));
+            return;
         }
-        let mut end = false;
-        for reply in got {
-            let data = match reply {
-                Some(DiskMsg::ReadReply { data, error, .. }) if error.is_none() => data,
-                other => {
-                    let _ = disk.call(DiskMsg::Close { id });
-                    return Err(format!("读不出来：{other:?}"));
+        let clip = airhand_proto::files::PANE_CLIP | (id & !airhand_proto::files::PANE_CLIP);
+        files.ask(clip, paths);
+        // 等对面的公告（最多十秒：对面可能正在建目录树）
+        let mut offer = None;
+        for _ in 0..200 {
+            if c.load(Ordering::Relaxed) {
+                report(0, 0, "cancelled", None);
+                return;
+            }
+            if let Some(o) = files.pane_offer(clip) {
+                offer = Some(o);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let Some(offer) = offer else {
+            report(0, 0, "failed", Some("对面没有把这个目录给我".into()));
+            return;
+        };
+        let base = PathBuf::from(&dest);
+        // 先把清单摸一遍：总量出来，进度条才对得上
+        let mut jobs: Vec<(Vec<String>, u64, Option<u64>, PathBuf)> = Vec::new();
+        for item in offer.items().to_vec() {
+            let target = base.join(&item.path[0]);
+            match item.kind {
+                FileKind::File => jobs.push((item.path.clone(), item.size, item.mtime, target)),
+                FileKind::Dir => {
+                    let listed = match offer.list(&item.path, true).await {
+                        Ok(l) => l,
+                        Err(e) => {
+                            report(0, 0, "failed", Some(err(&e)));
+                            return;
+                        }
+                    };
+                    for e in listed {
+                        if e.kind != FileKind::File {
+                            continue;
+                        }
+                        let target = e.path.iter().fold(target.clone(), |p, s| p.join(s));
+                        jobs.push((e.path.clone(), e.size, e.mtime, target));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let total: u64 = jobs.iter().map(|j| j.1).sum();
+        let mut done = 0u64;
+        for (path, size, mtime, target) in jobs {
+            if let Some(dir) = target.parent() {
+                let _ = tokio::fs::create_dir_all(dir).await;
+            }
+            let name = target
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let part = target.with_file_name(format!("{name}.airhand-part"));
+            let mut file = offer.open(path, size, mtime);
+            let mut out = match tokio::fs::File::create(&part).await {
+                Ok(f) => f,
+                Err(e) => {
+                    report(done, total, "failed", Some(e.to_string()));
+                    return;
                 }
             };
-            if data.is_empty() {
-                end = true;
-                break;
+            let mut buf = vec![0u8; 1024 * 1024];
+            loop {
+                // 暂停：不读了，额度也就不往后推，对面自己会停
+                while p.load(Ordering::Relaxed) {
+                    if c.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    report(done, total, "paused", None);
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                if c.load(Ordering::Relaxed) {
+                    let _ = tokio::fs::remove_file(&part).await;
+                    report(done, total, "cancelled", None);
+                    return;
+                }
+                match file.read(&mut buf).await {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        use tokio::io::AsyncWriteExt;
+                        if let Err(e) = out.write_all(&buf[..n]).await {
+                            let _ = tokio::fs::remove_file(&part).await;
+                            report(done, total, "failed", Some(e.to_string()));
+                            return;
+                        }
+                        done += n as u64;
+                        report(done, total, "running", None);
+                    }
+                    Err(e) => {
+                        let _ = tokio::fs::remove_file(&part).await;
+                        report(done, total, "failed", Some(err(&e)));
+                        return;
+                    }
+                }
             }
-            out.write_all(&data).await.map_err(|e| format!("{e}"))?;
-            offset += data.len() as u64;
-            run.done += data.len() as u64;
-            if data.len() < CHUNK {
-                end = true;
-                break;
+            use tokio::io::AsyncWriteExt;
+            let _ = out.flush().await;
+            drop(out);
+            if let Err(e) = tokio::fs::rename(&part, &target).await {
+                report(done, total, "failed", Some(e.to_string()));
+                return;
             }
         }
-        if end {
-            break;
-        }
-    }
-    let _ = disk.call(DiskMsg::Close { id });
-    Ok(())
+        report(done, total, "done", None);
+    });
+    Handle { id, paused, cancel }
 }

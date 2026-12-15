@@ -80,6 +80,43 @@ pub(super) struct Request {
     pub until: u64,
 }
 
+/// 双栏下载：按对面给的 `clip` 公告这些本机文件（编号是它挑的，不能再自己分配一个）
+pub(super) fn offer_clip(inner: &Arc<Inner>, clip: u32, provider: Arc<dyn Provider>) {
+    let mut items = provider.items();
+    items.truncate(MAX_OFFER);
+    let budget = airhand_proto::MAX_BULK_MSG / 2;
+    while !items.is_empty() && encoded_len(&items) > budget {
+        items.truncate(items.len() * 3 / 4);
+    }
+    {
+        let mut l = inner.local.lock().unwrap();
+        l.offers.push_back(Arc::new(Offer {
+            clip,
+            provider,
+            items: items.clone(),
+            served: Arc::default(),
+            paused: Arc::default(),
+            relay_ok: OnceLock::new(),
+            trees: Mutex::default(),
+        }));
+        while l.offers.len() > KEEP_OFFERS {
+            l.offers.pop_front();
+        }
+    }
+    debug!(
+        clip,
+        items = items.len(),
+        "offering files the peer asked for"
+    );
+    inner.send(FileMsg::Offer {
+        clip,
+        items,
+        png: false,
+        auto: false,
+        dest: None,
+    });
+}
+
 pub(super) fn offer(
     inner: &Arc<Inner>,
     provider: Arc<dyn Provider>,

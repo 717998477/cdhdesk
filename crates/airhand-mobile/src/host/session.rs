@@ -167,6 +167,8 @@ impl Platform for Phone {
                 // 只有一块屏幕：一路画面
                 shown: vec![0],
                 streams: 1,
+                // 手机被控端还没有按路径建公告那套（见 HostHello::pane_ask）
+                pane_ask: false,
             }))?;
             // iOS 本来就只能看（系统不允许注入触摸），不是缺了什么权限
             if !self.view_only

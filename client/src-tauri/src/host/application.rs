@@ -225,6 +225,7 @@ impl Platform for Application {
             codecs,
             touch: false,
             actions: vec![],
+            pane_ask: false,
         }))?;
         Ok(())
     }

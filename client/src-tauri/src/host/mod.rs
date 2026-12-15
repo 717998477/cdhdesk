@@ -111,6 +111,33 @@ pub(crate) async fn clip_provider(
     (!local.is_empty()).then(|| Arc::new(local) as Arc<dyn airhand_link::files::Provider>)
 }
 
+/// 双栏下载：对面点开本机目录、要这些路径时，按本机读法建一组文件（见 `airhand_link::files::Roots`）。
+/// 路径的规矩和落盘那边一样（`C:/Users/x` 才认），不合规矩的整条跳过；一条都没有就报错，对面会看到失败
+pub(crate) struct DesktopRoots;
+
+impl airhand_link::files::Roots for DesktopRoots {
+    fn provider(
+        &self,
+        paths: Vec<Vec<String>>,
+    ) -> Result<Arc<dyn airhand_link::files::Provider>, airhand_link::files::FileError> {
+        let mut roots = Vec::new();
+        for segs in paths {
+            match crate::autorecv::root_of(&segs) {
+                Some(p) => roots.push(p),
+                None => warn!(?segs, "双栏：对面要的路径不对劲，跳过"),
+            }
+        }
+        if roots.is_empty() {
+            return Err(airhand_link::files::FileError::Invalid);
+        }
+        let local = LocalFs::new(&roots);
+        if local.is_empty() {
+            return Err(airhand_link::files::FileError::NotFound);
+        }
+        Ok(Arc::new(local))
+    }
+}
+
 /// 托盘菜单里切换"结束远程后锁屏"（见 [`ending`]）：写进 config.toml，马上生效，托盘里跟着变。
 /// 写不进去就不改（不然重新启动之后又变回去，和菜单里看到的不一样）。要写文件：不在主线程、异步任务里调用
 pub(crate) fn set_lock_on_end(hub: &StatusHub, on: bool) {

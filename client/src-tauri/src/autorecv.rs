@@ -71,7 +71,7 @@ pub fn attach_into(offer: RemoteOffer, dest: Vec<String>) {
 }
 
 /// 对方写的目录 → 本机路径。第一段是盘符（`C:`）、根（`/`）或者 UNC 的名字；之后的每一段都必须是普通的文件名
-fn root_of(dest: &[String]) -> Option<std::path::PathBuf> {
+pub(crate) fn root_of(dest: &[String]) -> Option<std::path::PathBuf> {
     let (first, rest) = dest.split_first()?;
     let head = first.trim_end_matches(['/', '\\']);
     let ok_root = cfg!(windows)

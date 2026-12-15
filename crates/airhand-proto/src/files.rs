@@ -268,7 +268,22 @@ pub enum FileMsg {
         #[n(1)]
         error: FileError,
     },
+    /// 双栏互传的下载方向：请把这些**你本机**的路径按 `clip` 公告给我（`clip` 的最高位是 1，见 [`PANE_CLIP`]）。
+    /// 收到的一方按这些路径建一个公告（[`FileMsg::Offer`]，`dest` 没有），对面接着按公告来取
+    #[n(8)]
+    Ask {
+        #[n(0)]
+        req: u32,
+        #[n(1)]
+        clip: u32,
+        #[n(2)]
+        paths: Vec<Vec<String>>,
+    },
 }
+
+/// 双栏互传的公告编号最高位：`clip` 带它的公告不进剪贴板，只交给发起双栏的那一次传输
+/// （浏览器、Android 的剪贴板不认这个编号，也不会把别人的文件塞给粘贴的程序）
+pub const PANE_CLIP: u32 = 1 << 31;
 
 impl FileMsg {
     /// 走哪条通道：公告、列表可能很大，走大块通道；别的都很小
@@ -280,7 +295,8 @@ impl FileMsg {
             | FileMsg::Fetch { .. }
             | FileMsg::Credit { .. }
             | FileMsg::Cancel { .. }
-            | FileMsg::Failed { .. } => SessionLane::Control,
+            | FileMsg::Failed { .. }
+            | FileMsg::Ask { .. } => SessionLane::Control,
         }
     }
 }

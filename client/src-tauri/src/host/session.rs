@@ -429,7 +429,8 @@ impl Desktop {
             sound: None,
             clip: None,
             clip_tick: ticker(clipboard::POLL),
-            files: senders.files,
+            // 双栏下载：对面按路径来要本机文件时，按本机的方式建公告（见 host::DesktopRoots）
+            files: senders.files.inspect(|f| f.set_roots(Arc::new(super::DesktopRoots))),
             permission_tick: ticker(PERMISSION_CHECK),
             display_tick: ticker(DISPLAY_CHECK),
             missing: (false, false),
@@ -790,6 +791,8 @@ impl Platform for Desktop {
             shown: view.iter().map(|v| v.display).collect(),
             // 每个显示器一路：采集、编码各是各的（硬件编码器同时开不了那么多时自己退回软件编码）
             streams: MAX_STREAMS,
+            // 双栏下载：装上 Roots 了才能按对面给的路径建公告（见 host::DesktopRoots）
+            pane_ask: self.files.as_ref().is_some_and(|f| f.can_serve_paths()),
         }))?;
         // 门户的屏幕列表要等本机用户选好才有，先发 Hello，不让授权对话框阻塞握手。
         #[cfg(target_os = "linux")]

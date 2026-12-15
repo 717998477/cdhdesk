@@ -458,3 +458,57 @@ async fn blocking_reads_from_a_platform_thread() {
         .unwrap();
     assert!(got == data);
 }
+
+/// 双栏下载：本端请对面把它的某个目录公告过来（编号带 PANE_CLIP），公告不进剪贴板，直接从文件通道读回来
+struct TestRoots(PathBuf);
+
+impl Roots for TestRoots {
+    fn provider(&self, paths: Vec<Vec<String>>) -> Result<Arc<dyn Provider>, FileError> {
+        let mut roots = Vec::new();
+        for segs in paths {
+            let Some(first) = segs.first() else {
+                return Err(FileError::Invalid);
+            };
+            roots.push(self.0.join(first));
+        }
+        let local = LocalFs::new(&roots);
+        if local.is_empty() {
+            return Err(FileError::NotFound);
+        }
+        Ok(Arc::new(local))
+    }
+}
+
+#[tokio::test]
+async fn asked_paths_come_back_on_the_file_channel() {
+    let t = Temp::new("ask");
+    std::fs::create_dir_all(t.0.join("share")).unwrap();
+    std::fs::write(t.0.join("share/a"), content(5000, 11)).unwrap();
+    let mut pair = pair(None).await;
+    pair.giver.set_roots(Arc::new(TestRoots(t.0.clone())));
+
+    let clip = airhand_proto::files::PANE_CLIP | 7;
+    pair.taker.ask(clip, vec![p(&["share"])]);
+    let offer = loop {
+        if let Some(o) = pair.taker.pane_offer(clip) {
+            break o;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    // 这是双栏的，不是剪贴板的
+    assert!(pair.offers.try_recv().is_err());
+    assert_eq!(offer.clip(), clip);
+
+    // 列出来的路径是相对被列的那个目录的
+    let tree = offer.list(&p(&["share"]), true).await.unwrap();
+    assert_eq!(tree.len(), 1);
+    let item = &tree[0];
+    let mut f = offer.open(p(&["share", "a"]), item.size, item.mtime);
+    assert_eq!(read_all(&mut f).await.unwrap(), content(5000, 11));
+
+    // 路径对面不认：没有公告，也不会卡在这儿
+    let bad = airhand_proto::files::PANE_CLIP | 8;
+    pair.taker.ask(bad, vec![Vec::new()]);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(pair.taker.pane_offer(bad).is_none());
+}
