@@ -53,7 +53,7 @@ import org.json.JSONObject
 import java.io.File
 
 /** 盘符 / 目录里的一项（界面用的） */
-private data class DiskItem(val name: String, val dir: Boolean, val size: Long)
+internal data class DiskItem(val name: String, val dir: Boolean, val size: Long)
 
 /**
  * 浏览电脑上的文件（文件互传 →「浏览电脑文件」）：像文件管理器一样一层层看，
@@ -235,7 +235,7 @@ fun DiskBrowser(session: RemoteSession, onClose: () -> Unit) {
 }
 
 /** 列一层：盘符列表或者一个目录。返回 (项, 还有更多没列完?) */
-private fun listDir(session: RemoteSession, path: List<String>): Pair<List<DiskItem>, Boolean> {
+internal fun listDir(session: RemoteSession, path: List<String>): Pair<List<DiskItem>, Boolean> {
     if (path.isEmpty()) {
         val r = session.diskCall(JSONObject().put("cmd", "diskRoots")) ?: error("没有连着")
         val ok = r.optJSONArray("ok") ?: error(errText(r))
@@ -268,7 +268,7 @@ private fun listDir(session: RemoteSession, path: List<String>): Pair<List<DiskI
  * 把一个文件 / 一整个文件夹复制到手机的「下载/Airhand/对方的路径」：阻塞，返回复制了几个文件，失败抛异常。
  * 文件夹是边列边取（一层一层递归），不先把清单攒在内存里
  */
-private fun copyPath(session: RemoteSession, ctx: Context, path: List<String>): Int {
+internal fun copyPath(session: RemoteSession, ctx: Context, path: List<String>): Int {
     val r = session.diskCall(JSONObject().put("cmd", "diskList").put("path", path.joinToString("/")))
     // 能列出来就是文件夹
     if (r?.optJSONObject("ok") != null) {
@@ -298,7 +298,7 @@ private fun copyPath(session: RemoteSession, ctx: Context, path: List<String>): 
 }
 
 /** 回包里的 `err` 换成一句话 */
-private fun errText(r: JSONObject): String {
+internal fun errText(r: JSONObject): String {
     val e = r.optJSONObject("err") ?: return "对方没有回答"
     val detail = e.optString("detail")
     return if (detail.isNotBlank()) detail else e.optString("kind").ifBlank { "失败了" }

@@ -147,6 +147,13 @@ pub enum Cmd {
         path: String,
         dest: String,
     },
+    /// 把手机上的 `src` 放到电脑的 `path`（对面完整路径，双栏互传的「手机 → 电脑」）：
+    /// 回复 `{"ok":{"bytes":N}}`
+    DiskPut {
+        sid: u32,
+        path: String,
+        src: String,
+    },
     /// 对会话的操作
     #[serde(untagged)]
     Session(Command),
@@ -241,6 +248,7 @@ impl Ctl {
                 );
             }
             Cmd::DiskGet { sid, path, dest } => return self.disk_get(sid, wire_path(path), dest),
+            Cmd::DiskPut { sid, path, src } => return self.disk_put(sid, wire_path(path), src),
             Cmd::Session(c) => {
                 if let Command::Disconnect { sid } = c
                     && let Some(q) = self.sessions.lock().unwrap().remove(&sid)
@@ -348,6 +356,90 @@ impl Ctl {
                         )));
                     }
                     None => return Err(std::io::Error::other("对方没有回答")),
+                }
+            }
+            Ok(offset)
+        })();
+        disk.close_handle(id);
+        match result {
+            Ok(bytes) => json!({ "ok": { "bytes": bytes } }).to_string(),
+            Err(e) => err(Problem::failed(format!("{e}"))),
+        }
+    }
+
+    /// 把手机上的一个文件放到电脑上（见 [`Cmd::DiskPut`]）：一块一块写，写完关句柄
+    fn disk_put(&self, sid: u32, path: String, src: String) -> String {
+        use airhand_proto::disk::DiskMsg;
+        use std::io::Read;
+
+        let Some(disk) = self.svc.disk(sid) else {
+            return err(Problem::NoSession);
+        };
+        // 先看本地的：打不开就别去对面建个空文件
+        let mut input = match std::fs::File::open(&src) {
+            Ok(f) => f,
+            Err(e) => return err(Problem::failed(format!("打不开 {src}：{e}"))),
+        };
+        let opened = rt().block_on(disk.call(DiskMsg::Open {
+            req: 0,
+            path: path.clone(),
+            write: true,
+            create: true,
+            dir: false,
+            truncate: true,
+        }));
+        let id = match opened {
+            Some(DiskMsg::OpenReply {
+                id, entry, error, ..
+            }) => {
+                if let Some(e) = error {
+                    return err(Problem::failed(format!("打不开 {path}：{e:?}")));
+                }
+                let _ = entry;
+                match id {
+                    Some(id) => id,
+                    None => return err(Problem::failed(format!("打不开 {path}"))),
+                }
+            }
+            Some(other) => return err(Problem::failed(format!("对方答的不是要的：{other:?}"))),
+            None => return err(Problem::failed("对方没有回答")),
+        };
+        let result = (|| -> std::io::Result<u64> {
+            let mut buf = vec![0u8; airhand_proto::disk::WRITE_MAX as usize];
+            let mut offset = 0u64;
+            loop {
+                let n = input.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                // 对面可能只写进去一部分：剩下的接着发，别跳过去（跳过去就是空洞，文件坏了）
+                let mut done = 0usize;
+                while done < n {
+                    let chunk = buf[done..n].to_vec();
+                    let want = chunk.len();
+                    let answer = rt().block_on(disk.call(DiskMsg::Write {
+                        req: 0,
+                        id,
+                        offset,
+                        data: chunk,
+                    }));
+                    match answer {
+                        Some(DiskMsg::WriteReply { written, error, .. }) => {
+                            if let Some(e) = error {
+                                return Err(std::io::Error::other(format!("写 {path} 失败：{e:?}")));
+                            }
+                            let w = (written as usize).min(want);
+                            if w == 0 {
+                                return Err(std::io::Error::other(format!("写 {path}：对面一个字节也没收")));
+                            }
+                            done += w;
+                            offset += w as u64;
+                        }
+                        Some(other) => {
+                            return Err(std::io::Error::other(format!("对方答的不是要的：{other:?}")));
+                        }
+                        None => return Err(std::io::Error::other("对方没有回答")),
+                    }
                 }
             }
             Ok(offset)

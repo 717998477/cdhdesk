@@ -926,6 +926,12 @@ private fun FilesPage(session: RemoteSession, onClose: () -> Unit) {
         DiskBrowser(session) { browsing = false }
         return
     }
+    // 双栏互传：左边手机、右边电脑，勾好了点箭头（两个方向都行）
+    var pane by remember { mutableStateOf(false) }
+    if (pane) {
+        PaneTransfer(session) { pane = false }
+        return
+    }
     // 发送：系统的文件选择器，选中的文件进对方的剪贴板（对方粘贴时才传）
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         Trace.log("files", "选择器回来：${uris?.size ?: 0} 个")
@@ -952,6 +958,10 @@ private fun FilesPage(session: RemoteSession, onClose: () -> Unit) {
     MenuRow(stringResource(R.string.files_browse), stringResource(R.string.files_browse_desc)) {
         Trace.log("files", "点了浏览电脑文件（连着=${session.canOfferFiles()}）")
         browsing = true
+    }
+    MenuRow(stringResource(R.string.files_pane), stringResource(R.string.files_pane_desc)) {
+        Trace.log("files", "点了双栏互传（连着=${session.canOfferFiles()}）")
+        pane = true
     }
     // 下载：对方刚发来的那批，存进手机的"下载/Airhand"
     MenuRow(

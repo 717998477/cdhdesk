@@ -698,4 +698,15 @@
     <string name="files_sent">Sent</string>
     <string name="files_send_failed">Couldn\'t send (not connected?)</string>
     <string name="files_note">Files copied or sent on the PC show up here; files picked on the phone go to the PC\'s clipboard.</string>
+    <string name="files_pane">Two-pane transfer</string>
+    <string name="files_pane_desc">Phone on the left, PC on the right: tick files and hit the arrow</string>
+    <string name="files_phone">Phone</string>
+    <string name="files_pc">PC</string>
+    <string name="files_add">Add</string>
+    <string name="files_refresh">Refresh</string>
+    <string name="files_phone_empty">No files yet. Tap Add and pick what to send</string>
+    <string name="files_pane_busy">Transferring %1$s…</string>
+    <string name="files_pane_sent">Sent %1$d file(s)</string>
+    <string name="files_pane_sent_part">%1$d done, %2$d failed</string>
+    <string name="files_need_folder">Pick a folder on the right first</string>
 </resources>

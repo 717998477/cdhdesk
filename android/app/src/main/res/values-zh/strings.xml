@@ -691,4 +691,15 @@
     <string name="files_sent">已发给对方</string>
     <string name="files_send_failed">没能发出去（对方没连着？）</string>
     <string name="files_note">电脑上的文件复制/发送后，这里就能下载；手机上选的文件会放进电脑的剪贴板，在电脑上粘贴即开始传。</string>
+    <string name="files_pane">双栏互传</string>
+    <string name="files_pane_desc">左边手机、右边电脑，勾好了点中间的箭头</string>
+    <string name="files_phone">手机</string>
+    <string name="files_pc">电脑</string>
+    <string name="files_add">添加</string>
+    <string name="files_refresh">刷新</string>
+    <string name="files_phone_empty">还没有文件，点「添加」挑要发的东西</string>
+    <string name="files_pane_busy">正在传 %1$s…</string>
+    <string name="files_pane_sent">发了 %1$d 个文件</string>
+    <string name="files_pane_sent_part">成功 %1$d 个，失败 %2$d 个</string>
+    <string name="files_need_folder">先在右边进一个文件夹（现在停在盘符列表）</string>
 </resources>
