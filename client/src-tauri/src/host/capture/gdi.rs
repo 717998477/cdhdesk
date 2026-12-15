@@ -73,6 +73,8 @@ unsafe impl Send for GdiCapturer {}
 
 impl GdiCapturer {
     pub fn open(index: u8) -> Result<Self> {
+        // 登录界面、锁屏在安全桌面上：线程不切过去，BitBlt 抓到的是空桌面（全黑）
+        crate::host::desktop::follow();
         if index != 0 {
             anyhow::bail!("GDI fallback captures the whole desktop only (display {index})");
         }

@@ -562,9 +562,15 @@ impl Source {
         }
     }
 
-    fn open(&self, fps: u8, max_short: u16, draw: bool) -> Result<Box<dyn Capturer>> {
+    fn open(
+        &self,
+        fps: u8,
+        max_short: u16,
+        draw: bool,
+        prefer_gdi: bool,
+    ) -> Result<Box<dyn Capturer>> {
         match self {
-            Self::Display(i) => open(*i, fps, max_short, draw),
+            Self::Display(i) => open(*i, fps, max_short, draw, prefer_gdi),
             #[cfg(windows)]
             Self::Window(target) => Ok(Box::new(window::WindowCapture::open(target.clone())?)),
             #[cfg(target_os = "linux")]
@@ -623,10 +629,43 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
     let mut failures = 0u32;
     let mut fps = shared.max_fps();
     let mut pacer = Pacer::new(fps);
+    // 登录界面/锁屏（安全桌面）用 GDI 截图，登录进去之后再换回桌面复制。桌面一换（登录、注销、锁屏、UAC）
+    // 就重新挑一次采集器；桌面复制连着几秒一帧都不给（无头虚拟机、登录界面上没有合成）也退到 GDI
+    #[cfg(windows)]
+    let mut secure = crate::host::desktop::input_is_secure();
+    #[cfg(windows)]
+    let mut prefer_gdi = false;
+    #[cfg(windows)]
+    let mut silent = 0u32;
+    #[cfg(windows)]
+    let mut last_frame = Instant::now();
     while !shared.stop.load(Ordering::Acquire) {
+        // 桌面换了：现在这个采集器绑的是旧桌面（安全桌面上的桌面复制出不来帧），丢掉重开
+        #[cfg(windows)]
+        if let Source::Display(_) = source {
+            let now_secure = crate::host::desktop::input_is_secure();
+            if now_secure != secure {
+                info!(screen = index, "the desktop changed (secure: {now_secure}), reopening capture");
+                secure = now_secure;
+                // 从安全桌面回来：重新试桌面复制
+                prefer_gdi = false;
+                silent = 0;
+                last_frame = Instant::now();
+                cap = None;
+            }
+        }
         let c = match cap.as_mut() {
             Some(c) => c,
-            None => match source.open(shared.max_fps(), max_short, system_cursor) {
+            None => match source.open(shared.max_fps(), max_short, system_cursor, {
+                #[cfg(windows)]
+                {
+                    prefer_gdi
+                }
+                #[cfg(not(windows))]
+                {
+                    false
+                }
+            }) {
                 Ok(c) => {
                     failures = 0;
                     fps = shared.max_fps();
@@ -672,11 +711,30 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
         if !draw {
             shared.slot.clear_drawn();
         }
+        #[cfg(windows)]
+        let mut reopen = false;
         match c.next(Duration::from_millis(100), &mut pool, draw) {
             Ok(u) => {
                 // 只有光标动了（带光标的画面）也算一帧：鼠标一动就是每秒几百次更新，也要按帧率来
                 if let Some(f) = u.frame.as_ref().or(u.drawn.as_ref()) {
                     pacer.done(f.captured);
+                }
+                #[cfg(windows)]
+                if let Source::Display(_) = source {
+                    if u.frame.is_some() {
+                        silent = 0;
+                        last_frame = Instant::now();
+                    } else if last_frame.elapsed() > Duration::from_secs(2) {
+                        // 好几秒一帧画面都没有：这个采集方式在这儿给不出画面（安全桌面、无头会话），
+                        // 换成截屏；截屏也不行就一直用截屏，别再换来换去
+                        silent += 1;
+                        last_frame = Instant::now();
+                        if silent >= 3 {
+                            warn!(screen = index, "no frames for seconds, falling back to GDI capture");
+                            prefer_gdi = true;
+                        }
+                        reopen = true;
+                    }
                 }
                 if u.frame.is_some()
                     || u.drawn.is_some()
@@ -702,6 +760,11 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
                 pool = FramePool::default();
                 std::thread::sleep(Duration::from_millis(50));
             }
+        }
+        #[cfg(windows)]
+        if reopen {
+            cap = None;
+            pool = FramePool::default();
         }
     }
     info!(screen = index, "capture stopped");
@@ -734,7 +797,20 @@ pub(crate) fn wire_detail(e: &anyhow::Error) -> String {
 
 /// `cursor`：让系统把光标画进采集到的画面里（macOS，见模块说明）；别的平台总是 false
 #[cfg(windows)]
-fn open(index: u8, _fps: u8, _max_short: u16, _cursor: bool) -> anyhow::Result<Box<dyn Capturer>> {
+fn open(
+    index: u8,
+    _fps: u8,
+    _max_short: u16,
+    _cursor: bool,
+    prefer_gdi: bool,
+) -> anyhow::Result<Box<dyn Capturer>> {
+    // 登录界面、锁屏、UAC 确认框在安全桌面 `Winlogon` 上：那边没有合成，桌面复制要么打不开、要么一帧都不给
+    // （看着就是黑屏、1fps），所以直接截屏。登录进去之后桌面变了，采集循环会重新挑一次（见 capture_loop）
+    if prefer_gdi || crate::host::desktop::input_is_secure() {
+        crate::host::desktop::follow();
+        info!(screen = index, "secure desktop, using GDI capture");
+        return Ok(Box::new(gdi::GdiCapturer::open(index)?));
+    }
     // 桌面复制要求会话里挂着显示器、桌面在合成：无头虚拟机、断开之后没人接回来的远程桌面会话都不满足。
     // 打不开就退回 GDI 截图，控制端至少能看到画面，不会一直黑屏
     match dxgi::DxgiCapturer::open(index) {
@@ -747,7 +823,13 @@ fn open(index: u8, _fps: u8, _max_short: u16, _cursor: bool) -> anyhow::Result<B
 }
 
 #[cfg(target_os = "linux")]
-fn open(index: u8, _fps: u8, _max_short: u16, _cursor: bool) -> anyhow::Result<Box<dyn Capturer>> {
+fn open(
+    index: u8,
+    _fps: u8,
+    _max_short: u16,
+    _cursor: bool,
+    _prefer_gdi: bool,
+) -> anyhow::Result<Box<dyn Capturer>> {
     anyhow::ensure!(
         !super::wayland::active(),
         "Wayland capture requires a portal session"
@@ -756,14 +838,26 @@ fn open(index: u8, _fps: u8, _max_short: u16, _cursor: bool) -> anyhow::Result<B
 }
 
 #[cfg(target_os = "macos")]
-fn open(index: u8, fps: u8, max_short: u16, cursor: bool) -> anyhow::Result<Box<dyn Capturer>> {
+fn open(
+    index: u8,
+    fps: u8,
+    max_short: u16,
+    cursor: bool,
+    _prefer_gdi: bool,
+) -> anyhow::Result<Box<dyn Capturer>> {
     Ok(Box::new(sck::SckCapturer::open(
         index, fps, max_short, cursor,
     )?))
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-fn open(_index: u8, _fps: u8, _max_short: u16, _cursor: bool) -> anyhow::Result<Box<dyn Capturer>> {
+fn open(
+    _index: u8,
+    _fps: u8,
+    _max_short: u16,
+    _cursor: bool,
+    _prefer_gdi: bool,
+) -> anyhow::Result<Box<dyn Capturer>> {
     anyhow::bail!("screen capture isn't supported on this platform yet")
 }
 
