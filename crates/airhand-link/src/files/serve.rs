@@ -611,6 +611,8 @@ async fn send_file(
             .seal_frame(&mut frame)
             .map_err(|_| Stop::Failed(FileError::Io))?;
         write(s, Bytes::from(frame)).await?;
+        // 文件数据在跑：画面这段时间的排队不算网络丢包（见 flow::note_bulk）
+        crate::flow::note_bulk();
         pos += n as u64;
         served.fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
     }

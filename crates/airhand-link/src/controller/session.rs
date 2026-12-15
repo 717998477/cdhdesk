@@ -708,6 +708,8 @@ pub(super) async fn run(
                     let b = framing::encode_with_spare(&msg, SEAL_OVERHEAD);
                     // 排满了就等（大块通道丢一帧就会在计数上留洞，对方一直等那一帧）
                     let _ = disk_bulk.send(Bytes::from(b)).await;
+                    // 磁盘大块在跑：画面这段时间的排队不算网络丢包（见 flow::note_bulk）
+                    crate::flow::note_bulk();
                 }
                 _ => {
                     let _ = disk_tx.send(msg);

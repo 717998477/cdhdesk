@@ -146,7 +146,28 @@ struct Sample {
     queue: f64,
 }
 
-#[derive(Debug)]
+/// 最近一次"大块数据"（共享磁盘、双栏文件互传）发出去的时刻（微秒，相对进程启动）
+static BULK_AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static BULK_EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+/// 大块数据刚发出去：磁盘和文件互传跟画面共用一条链路，这期间画面排的队不是网络丢包
+pub fn note_bulk() {
+    let zero = *BULK_EPOCH.get_or_init(std::time::Instant::now);
+    let us = std::time::Instant::now().duration_since(zero).as_micros() as u64;
+    BULK_AT.store(us, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// 最近 1.5 秒里有没有大块数据在路上
+pub fn bulk_recent() -> bool {
+    let Some(zero) = BULK_EPOCH.get() else {
+        return false;
+    };
+    let at = BULK_AT.load(std::sync::atomic::Ordering::Relaxed);
+    at != 0
+        && std::time::Instant::now().duration_since(*zero).as_micros() as u64
+            <= at + 1_500_000
+}
+
 pub struct FlowState {
     sent: u32,
     acked: u32,
@@ -549,10 +570,19 @@ impl Rate {
 
     /// 最低降到这么多
     fn floor(&self) -> f64 {
-        (self.target / 6).max(300).min(self.target) as f64
+        (self.target / 6).max(600).min(self.target) as f64
     }
 
     fn update(&mut self, now: Instant, s: Signals) -> Verdict {
+        // 大块数据（磁盘 / 文件互传）正在占着链路：这段的排队和停顿都是它造成的，不是网络变差。
+        // 以前这里照降不误，码率被按到地板（目标/6）之后要十几秒才爬回来，用户看到的就是
+        // "传完文件画面还是几帧、断开重连才好"
+        if bulk_recent() {
+            self.episode = None;
+            self.hold = None;
+            self.raised = Some(now);
+            return Verdict::Keep;
+        }
         let held = self.hold.is_some_and(|t| now < t);
         // 降了之后多久再看：一个往返加上排着的队
         let wait = Duration::from_secs_f64(((s.srtt + s.standing) / 1000.0).clamp(0.1, 1.0));
@@ -597,6 +627,14 @@ impl Rate {
                 now.saturating_duration_since(t).as_secs_f64().min(0.2)
             });
             self.raised = Some(now);
+            // 控制端实际收到的速率明显高于我们的估计：说明刚才那一下降多了，直接抬回去
+            // （以前只按每秒 15% 往上爬，从地板爬回 4Mbps 要十几秒，画面看起来就是一直卡着）
+            if let Some(u) = s.used
+                && u > self.estimate * 1.3
+                && !self.lossy(now)
+            {
+                self.estimate = (u * 0.95).min(self.target as f64).max(self.estimate);
+            }
             if s.used.is_some_and(|u| u >= self.estimate * 0.5) && !self.lossy(now) {
                 let near = self.capacity.is_some_and(|c| self.estimate >= c * 0.9);
                 let per_sec = if near { 0.04 } else { 0.15 };

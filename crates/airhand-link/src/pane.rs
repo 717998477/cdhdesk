@@ -77,16 +77,36 @@ pub struct Handle {
 impl Handle {
     pub fn pause(&self) {
         self.paused.store(true, Ordering::Relaxed);
+        note(&format!("双栏：第 {} 个复制 → 收到暂停", self.id));
     }
 
     pub fn resume(&self) {
         self.paused.store(false, Ordering::Relaxed);
+        note(&format!("双栏：第 {} 个复制 → 收到继续", self.id));
     }
 
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed);
         // 暂停着也能取消：放开开关，让任务醒过来看到取消
         self.paused.store(false, Ordering::Relaxed);
+        note(&format!("双栏：第 {} 个复制 → 收到取消", self.id));
+    }
+}
+
+/// 记一行到 `%ProgramData%\Airhand\recv.log`：双栏的暂停/取消点了到底有没有到后端，看这个
+pub(crate) fn note(msg: &str) {
+    use std::io::Write;
+    let dir = std::env::var_os("ProgramData")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("/tmp"))
+        .join("Airhand");
+    let _ = std::fs::create_dir_all(&dir);
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("recv.log"))
+    {
+        let _ = writeln!(f, "{msg}");
     }
 }
 
@@ -361,6 +381,9 @@ pub fn upload(
             let want = p.load(Ordering::Relaxed);
             if held != Some(want) {
                 files.pause_serving(clip, want);
+                if want {
+                    note(&format!("双栏：第 {id} 个复制 → 发的一边已经停下"));
+                }
                 held = Some(want);
                 report(
                     files.served(clip).unwrap_or(0),

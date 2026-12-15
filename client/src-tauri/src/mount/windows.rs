@@ -218,6 +218,8 @@ pub struct Handle {
     readahead: Mutex<Option<Readahead>>,
     /// 下一段取几块：顺序读时一段一段翻倍（2 → 4 → 8），随机读（图标、小文件）就停在 2 块
     span_hint: AtomicUsize,
+    /// 这个句柄一共读出多少字节（关句柄时和文件大小对一下，写进日志：拷出来的文件对不对一目了然）
+    read_bytes: AtomicU64,
 }
 
 /// 一个写句柄的背写状态
@@ -573,11 +575,17 @@ impl RemoteFs {
     /// 取一段：从 `offset` 所在的 1MiB 对齐处开始，一次发 4 块 256KiB（一起等，来回只等一次），
     /// 整段留在 `context.readahead`，这次要的那部分先拷进 `out`。返回拷了多少（少于 `out.len()` 就是到底了）
     fn fetch_span(&self, context: &Handle, offset: u64, out: &mut [u8]) -> winfsp::Result<usize> {
-        let span = READ_CHUNK
+        let mut span = READ_CHUNK
             * context
                 .span_hint
                 .load(Ordering::Relaxed)
                 .clamp(1, MAX_SPAN_CHUNKS);
+        // 这次要的比一段还多（Explorer 拷文件一次要 1MiB、几 MiB）：把它一次取回来，
+        // 不然要分好几趟、每趟一个来回。上限还是 MAX_SPAN_CHUNKS 块
+        while span < out.len() && span < READ_CHUNK * MAX_SPAN_CHUNKS {
+            span *= 2;
+        }
+        let span = span.min(READ_CHUNK * MAX_SPAN_CHUNKS);
         let start = offset - offset % span as u64;
         let mut batch: Vec<(usize, usize)> = Vec::with_capacity(DEPTH);
         let mut next = 0usize;
@@ -736,6 +744,7 @@ impl FileSystemContext for RemoteFs {
             write: (write && !dir).then(|| Arc::new(HandleWrite::new(self.disk.clone(), id))),
             readahead: Mutex::new(None),
             span_hint: AtomicUsize::new(2),
+            read_bytes: AtomicU64::new(0),
         })
     }
 
@@ -757,6 +766,23 @@ impl FileSystemContext for RemoteFs {
         }
         if !context.closed.swap(true, Ordering::SeqCst) {
             self.disk.close_handle(context.id);
+        }
+        let read = context.read_bytes.load(Ordering::Relaxed);
+        if !context.dir && read > 0 {
+            // 拷出去的日志凭据：这个句柄读了多少、对面文件多大。对不上就是读的方向出了问题
+            let size = self
+                .stat_wire(&context.path)
+                .map(|e| e.size)
+                .unwrap_or(u64::MAX);
+            log_disk(&format!(
+                "Read → 关句柄 {}：读出 {read} 字节，对面文件 {size} 字节{}",
+                context.path,
+                if size != u64::MAX && read < size {
+                    "（没读完）"
+                } else {
+                    ""
+                }
+            ));
         }
     }
 
@@ -808,6 +834,7 @@ impl FileSystemContext for RemoteFs {
             write: (!dir).then(|| Arc::new(HandleWrite::new(self.disk.clone(), id))),
             readahead: Mutex::new(None),
             span_hint: AtomicUsize::new(2),
+            read_bytes: AtomicU64::new(0),
         })
     }
 
@@ -1090,14 +1117,14 @@ impl FileSystemContext for RemoteFs {
             }
             let n = self.fetch_span(context, at, &mut buffer[done..])?;
             if n == 0 {
-                break;
+                break; // 真的到文件末尾了
             }
-            let asked = total - done;
+            // 关键：拿回来的比要的少**不是**文件结束。以前这里直接 break，WinFsp 把这次读当成
+            // 读到头了——Explorer 拷大文件就在那儿收工（"传到一半就完成了"），或者后半段留着空洞
+            // （文件大小对、内容是坏的）。现在接着往后取，直到取满或者真读到 0
             done += n;
-            if n < asked {
-                break; // 到底了
-            }
         }
+        context.read_bytes.fetch_add(done as u64, Ordering::Relaxed);
         Ok(done as u32)
     }
 
