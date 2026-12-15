@@ -183,6 +183,12 @@ class AirhandApp : Application() {
      * 连接一台设备（之前的会话会先关掉）。`pairing`：用户输入的配对码（对方要求配对，或者对方的身份变了、
      * 要重新配对：配对码认的就是对方，连上之后记下对方现在的公钥）
      */
+    /**
+     * 从设备菜单点「双栏互传」进来的：会话连上之后，会话页直接把文件互传那一页打开。
+     * 主线程读写（[startSession] 前后），SessionActivity 建的时候取走并清掉
+     */
+    var pendingFiles = false
+
     fun startSession(code: String, mode: RemoteSession.Mode, pairing: String? = null): RemoteSession {
         android.util.Log.i("airhand", "connecting to $code ($mode)")
         _session.value?.close()

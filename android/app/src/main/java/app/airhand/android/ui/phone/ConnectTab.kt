@@ -31,6 +31,7 @@ import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -175,6 +176,12 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
         errorCode = null
         app.startSession(parsed, mode)
         focus.clearFocus()
+    }
+
+    /** 双栏互传：连上这台电脑，会话页直接把文件互传打开（见 AirhandApp.pendingFiles） */
+    fun connectFiles(c: String) {
+        app.pendingFiles = true
+        connect(c, Mode.CONTROL)
     }
 
     /** 在这台电脑上开远程终端。已经开着它的就回到终端；开着别的先问一下（[replacing]） */
@@ -385,6 +392,7 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
                     } else go(d.code)
                 },
                 onDesktop = { connect(d.code, it) },
+                onFiles = { connectFiles(d.code) },
                 onTerminal = { openTerminal(d.code) },
                 onCancel = { if (termWaitingCode == d.code) app.endTerminal() else app.endSession() },
                 onRename = { renaming = d },
@@ -610,6 +618,7 @@ private fun DeviceRow(
     error: String?,
     onClick: () -> Unit,
     onDesktop: (Mode) -> Unit,
+    onFiles: () -> Unit,
     onTerminal: () -> Unit,
     onCancel: () -> Unit,
     onRename: () -> Unit,
@@ -673,6 +682,11 @@ private fun DeviceRow(
                         text = { Text(stringResource(if (other == Mode.CONTROL) R.string.control else R.string.view_only)) },
                         leadingIcon = { Icon(if (other == Mode.CONTROL) Icons.Outlined.Computer else Icons.Outlined.Visibility, null) },
                         onClick = { menu = false; onDesktop(other) },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.files_pane)) },
+                        leadingIcon = { Icon(Icons.Outlined.SwapHoriz, null) },
+                        onClick = { menu = false; onFiles() },
                     )
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.device_rename)) },

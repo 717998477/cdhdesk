@@ -86,6 +86,9 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
     private val orientation = ScreenOrientation()
     private val landscape = mutableStateOf(true)
     private var autoRotate = true
+
+    /** 从设备菜单「双栏互传」进来的：连上就把文件互传打开（只取一次，见 AirhandApp.pendingFiles） */
+    private var openFiles = false
     private var manualLandscape: Boolean? = null
 
     /** 这台设备接着的手柄：对方能接时插到对方电脑上（见 [Gamepads]） */
@@ -106,6 +109,7 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        openFiles = app.pendingFiles.also { app.pendingFiles = false }
         val s = app.session.value
         if (s == null) {
             finish()
@@ -165,7 +169,16 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
                 if (tv) {
                     TvSession(s, view, pads, onExit = ::exit)
                 } else {
-                    PhoneSession(s, view, keyboard, keyboardOpen, landscape.value, onRotate = ::rotate, onExit = ::exit)
+                    PhoneSession(
+                        s,
+                        view,
+                        keyboard,
+                        keyboardOpen,
+                        landscape.value,
+                        onRotate = ::rotate,
+                        onExit = ::exit,
+                        openFiles = openFiles,
+                    )
                 }
             }
         }

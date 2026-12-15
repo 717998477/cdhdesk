@@ -704,4 +704,8 @@
     <string name="files_need_folder">先在右边进一个文件夹（现在停在盘符列表）</string>
     <string name="files_pane_tip">左边手机、右边电脑</string>
     <string name="files_roots">盘符</string>
+    <string name="files_pause">暂停</string>
+    <string name="files_go_on">继续</string>
+    <string name="files_pane_paused">已暂停 · %1$s</string>
+    <string name="files_pane_cancelled">已取消</string>
 </resources>

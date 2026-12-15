@@ -286,7 +286,9 @@ internal fun copyPath(session: RemoteSession, ctx: Context, path: List<String>):
             .put("path", path.joinToString("/"))
             .put("dest", tmp.absolutePath)
         val got = session.diskCall(cmd) ?: error("没有连着")
-        got.optJSONObject("ok") ?: error(errText(got))
+        val ok = got.optJSONObject("ok") ?: error(errText(got))
+        // 用户按了取消：别把半个文件当成功存进「下载」（Rust 那边会回 cancelled）
+        if (ok.optBoolean("cancelled")) error("已取消")
         ClipFiles.saveLocalFile(ctx, tmp, path.drop(1).dropLast(1), path.last())?.let { error(it) }
         return 1
     } finally {

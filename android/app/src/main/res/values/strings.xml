@@ -711,4 +711,8 @@
     <string name="files_need_folder">Pick a folder on the right first</string>
     <string name="files_pane_tip">Phone left, PC right</string>
     <string name="files_roots">Drives</string>
+    <string name="files_pause">Pause</string>
+    <string name="files_go_on">Resume</string>
+    <string name="files_pane_paused">Paused · %1$s</string>
+    <string name="files_pane_cancelled">Cancelled</string>
 </resources>

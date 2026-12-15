@@ -83,6 +83,12 @@ fun PaneTransfer(session: RemoteSession) {
     var selRemote by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     var busy by remember { mutableStateOf<String?>(null) }
+    /** 暂停中（对面收到指令就停，按钮变「继续」） */
+    var paused by remember { mutableStateOf(false) }
+    /** 用户按了取消：这次传完手上这一块就停 */
+    var stopped by remember { mutableStateOf(false) }
+    /** 右边盘符层的快捷入口（用户目录 / 下载 / 桌面 …） */
+    var quick by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
 
     fun goto(p: List<String>) {
         path = p
@@ -96,6 +102,11 @@ fun PaneTransfer(session: RemoteSession) {
         loading = false
         r.onSuccess {
             rows = it.first.sortedWith(compareByDescending<DiskItem> { e -> e.dir }.thenBy { e -> e.name.lowercase() })
+            if (path.isEmpty() && quick.isEmpty()) {
+                quick = withContext(Dispatchers.IO) {
+                    runCatching { quickPaths(session) }.getOrDefault(emptyList())
+                }
+            }
         }.onFailure {
             Trace.log("pane", "列 ${path.joinToString("/")} 失败", it)
             rows = emptyList()
@@ -210,29 +221,36 @@ fun PaneTransfer(session: RemoteSession) {
                     onClick = {
                         val picked = local.filter { it.uri.toString() in selLocal }
                         busy = "0/${picked.size}"
+                        paused = false
+                        stopped = false
                         Trace.log("pane", "开始发 ${picked.size} 个到 ${path.joinToString("/")}")
                         scope.launch {
                             var ok = 0
                             var fail = 0
                             withContext(Dispatchers.IO) {
-                                picked.forEachIndexed { i, f ->
+                                for ((i, f) in picked.withIndex()) {
+                                    if (stopped) break
                                     busy = "${i + 1}/${picked.size}"
                                     val r = runCatching { putOne(ctx, session, f, path) }
-                                    r.onSuccess { ok++ }.onFailure {
-                                        fail++
-                                        Trace.log("pane", "发 ${f.name} 失败", it)
+                                    r.onSuccess { n -> if (n >= 0) ok++ }.onFailure {
+                                        if (!stopped) {
+                                            fail++
+                                            Trace.log("pane", "发 ${f.name} 失败", it)
+                                        }
                                     }
                                 }
                             }
                             busy = null
+                            paused = false
                             selLocal = emptySet()
-                            val msg = if (fail == 0) {
-                                ctx.getString(R.string.files_pane_sent, ok)
-                            } else {
-                                ctx.getString(R.string.files_pane_sent_part, ok, fail)
+                            val msg = when {
+                                stopped -> ctx.getString(R.string.files_pane_cancelled)
+                                fail == 0 -> ctx.getString(R.string.files_pane_sent, ok)
+                                else -> ctx.getString(R.string.files_pane_sent_part, ok, fail)
                             }
+                            stopped = false
                             Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
-                            // 对面目录刷新一下：刚放进去的应该看得见
+                            // 对面目录刷新一下：刚放进去的看得见（取消了就只剩部分，也刷新看一下）
                             goto(path)
                         }
                     },
@@ -243,27 +261,34 @@ fun PaneTransfer(session: RemoteSession) {
                     onClick = {
                         val picked = rows.filter { it.name in selRemote }
                         busy = "0/${picked.size}"
+                        paused = false
+                        stopped = false
                         Trace.log("pane", "开始取 ${picked.size} 个到手机")
                         scope.launch {
                             var ok = 0
                             var fail = 0
                             withContext(Dispatchers.IO) {
-                                picked.forEachIndexed { i, item ->
+                                for ((i, item) in picked.withIndex()) {
+                                    if (stopped) break
                                     busy = "${i + 1}/${picked.size}"
                                     val r = runCatching { copyPath(session, ctx, path + item.name) }
                                     r.onSuccess { ok += it }.onFailure {
-                                        fail++
-                                        Trace.log("pane", "取 ${item.name} 失败", it)
+                                        if (!stopped) {
+                                            fail++
+                                            Trace.log("pane", "取 ${item.name} 失败", it)
+                                        }
                                     }
                                 }
                             }
                             busy = null
+                            paused = false
                             selRemote = emptySet()
-                            val msg = if (fail == 0) {
-                                ctx.getString(R.string.files_copied, ok)
-                            } else {
-                                ctx.getString(R.string.files_pane_sent_part, ok, fail)
+                            val msg = when {
+                                stopped -> ctx.getString(R.string.files_pane_cancelled)
+                                fail == 0 -> ctx.getString(R.string.files_copied, ok)
+                                else -> ctx.getString(R.string.files_pane_sent_part, ok, fail)
                             }
+                            stopped = false
                             Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
                         }
                     },
@@ -310,6 +335,33 @@ fun PaneTransfer(session: RemoteSession) {
                             modifier = Modifier.padding(10.dp),
                         )
                         else -> LazyColumn(Modifier.fillMaxSize()) {
+                            // 盘符层最上面：用户目录 / 下载 / 桌面 / 图片 / 文档 / 视频（对面是什么系统、叫什么名字都试过了）
+                            if (path.isEmpty() && quick.isNotEmpty()) {
+                                items(quick, key = { "quick:${it.first}" }) { q ->
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { goto(q.second.split("/")) }
+                                            .padding(vertical = 2.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Outlined.Folder,
+                                            null,
+                                            modifier = Modifier.size(16.dp),
+                                            tint = MaterialTheme.colorScheme.primary,
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            q.first,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                item(key = "quick-divider") { HorizontalDivider() }
+                            }
                             items(rows, key = { it.name }) { item ->
                                 val on = item.name in selRemote
                                 Row(
@@ -363,11 +415,40 @@ fun PaneTransfer(session: RemoteSession) {
         val b = busy
         if (b != null) {
             LinearProgressIndicator(Modifier.fillMaxWidth())
-            Text(
-                stringResource(R.string.files_pane_busy, b),
-                style = MaterialTheme.typography.labelMedium,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-            )
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    stringResource(
+                        if (paused) R.string.files_pane_paused else R.string.files_pane_busy,
+                        b,
+                    ),
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.weight(1f),
+                )
+                // 暂停 / 继续：发给后端（对面到手上这一块传完就停，额度也不再往后推）
+                TextButton(onClick = {
+                    val want = !paused
+                    paused = want
+                    scope.launch(Dispatchers.IO) {
+                        runCatching { stallCmd(session, want) }
+                    }
+                }) {
+                    Text(stringResource(if (paused) R.string.files_go_on else R.string.files_pause))
+                }
+                TextButton(onClick = {
+                    stopped = true
+                    scope.launch(Dispatchers.IO) {
+                        runCatching { stopCmd(session) }
+                    }
+                }) {
+                    Text(
+                        stringResource(R.string.cancel),
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
         } else if (path.isEmpty()) {
             Text(
                 stringResource(R.string.files_need_folder),
@@ -379,6 +460,46 @@ fun PaneTransfer(session: RemoteSession) {
             Spacer(Modifier.height(4.dp))
         }
     }
+}
+
+/** 暂停 / 继续（不占着就一条命令，后端立刻回） */
+private fun stallCmd(session: RemoteSession, pause: Boolean) {
+    session.diskCall(JSONObject().put("cmd", "paneStall").put("pause", pause))
+}
+
+/** 取消这次的复制 */
+private fun stopCmd(session: RemoteSession) {
+    session.diskCall(JSONObject().put("cmd", "paneStop"))
+}
+
+/**
+ * 盘符层的快捷入口：找到对面 C 盘下的第一个用户目录，再看它里面有哪些常用文件夹
+ * （中文系统叫「下载/桌面/图片」，英文系统叫 Downloads/Desktop/Pictures，两种都试）
+ */
+private fun quickPaths(session: RemoteSession): List<Pair<String, String>> {
+    val roots = runCatching { listDir(session, emptyList()).first }.getOrNull().orEmpty()
+    val root = roots.firstOrNull { it.name.endsWith(":") }?.name ?: return emptyList()
+    val users = runCatching { listDir(session, listOf(root, "Users")).first }.getOrNull().orEmpty()
+    val skip = setOf("public", "default", "default user", "all users", "defaultapppool")
+    val user = users.firstOrNull { it.dir && it.name.lowercase() !in skip }?.name ?: return emptyList()
+    val base = listOf(root, "Users", user)
+    val inner = runCatching { listDir(session, base).first }.getOrNull().orEmpty()
+    val dirs = inner.filter { it.dir }.map { it.name }.toSet()
+    val out = ArrayList<Pair<String, String>>()
+    out += "用户文件夹" to base.joinToString("/")
+    val want = listOf(
+        "下载" to listOf("下载", "Downloads"),
+        "桌面" to listOf("桌面", "Desktop"),
+        "图片" to listOf("图片", "Pictures"),
+        "文档" to listOf("文档", "Documents"),
+        "视频" to listOf("视频", "Videos"),
+        "音乐" to listOf("音乐", "Music"),
+    )
+    for ((label, alts) in want) {
+        val hit = alts.firstOrNull { it in dirs } ?: continue
+        out += label to (base + hit).joinToString("/")
+    }
+    return out
 }
 
 /** 选择器给的 uri → 名字、大小 */
@@ -413,6 +534,10 @@ private fun putOne(ctx: Context, session: RemoteSession, f: Sending, dir: List<S
             .put("src", tmp.absolutePath)
         val r = session.diskCall(cmd) ?: error("没有连着")
         val ok = r.optJSONObject("ok") ?: error(errText(r))
+        if (ok.optBoolean("cancelled")) {
+            Trace.log("pane", "发 ${f.name} 被取消了（已写 ${ok.optLong("bytes")} 字节）")
+            return -1L
+        }
         Trace.log("pane", "已放到 ${(dir + f.name).joinToString("/")}（${ok.optLong("bytes")} 字节）")
         return ok.optLong("bytes")
     } finally {

@@ -154,6 +154,10 @@ pub enum Cmd {
         path: String,
         src: String,
     },
+    /// 手机这头的复制：暂停 / 继续（`pause=true` 停）。插队的命令，不用等复制结束
+    PaneStall { pause: bool },
+    /// 取消手机这头的复制：正在飞的那几块收完就停，对面写到一半的文件删掉
+    PaneStop,
     /// 对会话的操作
     #[serde(untagged)]
     Session(Command),
@@ -163,6 +167,51 @@ pub struct Ctl {
     svc: ControllerService,
     events: Arc<Queue<String>>,
     sessions: Mutex<HashMap<u32, Arc<SessionQueue>>>,
+    /// 手机这头正在跑的复制：暂停 / 取消（见 [`Cmd::PaneStall`]、[`Cmd::PaneStop`]）
+    stop: Arc<Stop>,
+}
+
+/// 手机这头复制的两个开关
+#[derive(Default)]
+pub struct Stop {
+    paused: std::sync::atomic::AtomicBool,
+    cancelled: std::sync::atomic::AtomicBool,
+}
+
+impl Stop {
+    fn set_paused(&self, on: bool) {
+        use std::sync::atomic::Ordering;
+        self.paused.store(on, Ordering::Relaxed);
+    }
+
+    fn cancel(&self) {
+        use std::sync::atomic::Ordering;
+        self.cancelled.store(true, Ordering::Relaxed);
+        // 暂停着也要能取消：放开暂停，让循环醒过来看到取消
+        self.paused.store(false, Ordering::Relaxed);
+    }
+
+    fn cancelled(&self) -> bool {
+        self.cancelled.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// 取消标记只管这一次复制：开始新的一次之前清掉
+    fn reset(&self) {
+        use std::sync::atomic::Ordering;
+        self.cancelled.store(false, Ordering::Relaxed);
+        self.paused.store(false, Ordering::Relaxed);
+    }
+
+    /// 暂停着就在这里等，等不到（被取消）就返回 false
+    async fn wait_if_paused(&self) -> bool {
+        while self.paused.load(std::sync::atomic::Ordering::Relaxed) {
+            if self.cancelled() {
+                return false;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        }
+        !self.cancelled()
+    }
 }
 
 impl Ctl {
@@ -184,6 +233,7 @@ impl Ctl {
             svc,
             events,
             sessions: Mutex::default(),
+            stop: Arc::default(),
         }))
     }
 
@@ -249,6 +299,14 @@ impl Ctl {
             }
             Cmd::DiskGet { sid, path, dest } => return self.disk_get(sid, wire_path(path), dest),
             Cmd::DiskPut { sid, path, src } => return self.disk_put(sid, wire_path(path), src),
+            Cmd::PaneStall { pause } => {
+                self.stop.set_paused(pause);
+                return json!({ "ok": null }).to_string();
+            }
+            Cmd::PaneStop => {
+                self.stop.cancel();
+                return json!({ "ok": null }).to_string();
+            }
             Cmd::Session(c) => {
                 if let Command::Disconnect { sid } = c
                     && let Some(q) = self.sessions.lock().unwrap().remove(&sid)
@@ -296,14 +354,14 @@ impl Ctl {
         }
     }
 
-    /// 把一个文件从电脑取到手机上（见 [`Cmd::DiskGet`]）：一块一块读，写进 `dest`
+    /// 把一个文件从电脑取到手机上（见 [`Cmd::DiskGet`]）：流水线读，写进 `dest`
     fn disk_get(&self, sid: u32, path: String, dest: String) -> String {
         use airhand_proto::disk::DiskMsg;
-        use std::io::Write;
 
         let Some(disk) = self.svc.disk(sid) else {
             return err(Problem::NoSession);
         };
+        self.stop.reset();
         let opened = rt().block_on(disk.call(DiskMsg::Open {
             req: 0,
             path: path.clone(),
@@ -312,74 +370,43 @@ impl Ctl {
             dir: false,
             truncate: false,
         }));
-        let id = match opened {
+        let (id, size) = match opened {
             Some(DiskMsg::OpenReply {
                 id, entry, error, ..
             }) => {
                 if let Some(e) = error {
                     return err(Problem::failed(format!("打不开 {path}：{e:?}")));
                 }
-                let _ = entry;
                 match id {
-                    Some(id) => id,
+                    Some(id) => (id, entry.map(|e| e.size).unwrap_or(0)),
                     None => return err(Problem::failed(format!("打不开 {path}"))),
                 }
             }
             Some(other) => return err(Problem::failed(format!("对方答的不是要的：{other:?}"))),
             None => return err(Problem::failed("对方没有回答")),
         };
-        let result = (|| -> std::io::Result<u64> {
-            let mut out = std::fs::File::create(&dest)?;
-            let mut offset = 0u64;
-            loop {
-                let want = airhand_proto::disk::READ_MAX;
-                let answer = rt().block_on(disk.call(DiskMsg::Read {
-                    req: 0,
-                    id,
-                    offset,
-                    len: want,
-                }));
-                match answer {
-                    Some(DiskMsg::ReadReply { data, error, .. }) => {
-                        if let Some(e) = error {
-                            return Err(std::io::Error::other(format!("读 {path} 失败：{e:?}")));
-                        }
-                        if data.is_empty() {
-                            break;
-                        }
-                        out.write_all(&data)?;
-                        offset += data.len() as u64;
-                    }
-                    Some(other) => {
-                        return Err(std::io::Error::other(format!(
-                            "对方答的不是要的：{other:?}"
-                        )));
-                    }
-                    None => return Err(std::io::Error::other("对方没有回答")),
-                }
-            }
-            Ok(offset)
-        })();
+        let r = rt().block_on(pump_down(&disk, id, size, &dest, &self.stop));
         disk.close_handle(id);
-        match result {
-            Ok(bytes) => json!({ "ok": { "bytes": bytes } }).to_string(),
+        match r {
+            Ok((bytes, false)) => json!({ "ok": { "bytes": bytes } }).to_string(),
+            Ok((bytes, true)) => json!({ "ok": { "bytes": bytes, "cancelled": true } }).to_string(),
             Err(e) => err(Problem::failed(format!("{e}"))),
         }
     }
 
-    /// 把手机上的一个文件放到电脑上（见 [`Cmd::DiskPut`]）：一块一块写，写完关句柄
+    /// 把手机上的一个文件放到电脑上（见 [`Cmd::DiskPut`]）：流水线写，写完关句柄
     fn disk_put(&self, sid: u32, path: String, src: String) -> String {
         use airhand_proto::disk::DiskMsg;
-        use std::io::Read;
 
         let Some(disk) = self.svc.disk(sid) else {
             return err(Problem::NoSession);
         };
         // 先看本地的：打不开就别去对面建个空文件
-        let mut input = match std::fs::File::open(&src) {
+        let input = match std::fs::File::open(&src) {
             Ok(f) => f,
             Err(e) => return err(Problem::failed(format!("打不开 {src}：{e}"))),
         };
+        self.stop.reset();
         let opened = rt().block_on(disk.call(DiskMsg::Open {
             req: 0,
             path: path.clone(),
@@ -404,49 +431,20 @@ impl Ctl {
             Some(other) => return err(Problem::failed(format!("对方答的不是要的：{other:?}"))),
             None => return err(Problem::failed("对方没有回答")),
         };
-        let result = (|| -> std::io::Result<u64> {
-            let mut buf = vec![0u8; airhand_proto::disk::WRITE_MAX as usize];
-            let mut offset = 0u64;
-            loop {
-                let n = input.read(&mut buf)?;
-                if n == 0 {
-                    break;
-                }
-                // 对面可能只写进去一部分：剩下的接着发，别跳过去（跳过去就是空洞，文件坏了）
-                let mut done = 0usize;
-                while done < n {
-                    let chunk = buf[done..n].to_vec();
-                    let want = chunk.len();
-                    let answer = rt().block_on(disk.call(DiskMsg::Write {
-                        req: 0,
-                        id,
-                        offset,
-                        data: chunk,
-                    }));
-                    match answer {
-                        Some(DiskMsg::WriteReply { written, error, .. }) => {
-                            if let Some(e) = error {
-                                return Err(std::io::Error::other(format!("写 {path} 失败：{e:?}")));
-                            }
-                            let w = (written as usize).min(want);
-                            if w == 0 {
-                                return Err(std::io::Error::other(format!("写 {path}：对面一个字节也没收")));
-                            }
-                            done += w;
-                            offset += w as u64;
-                        }
-                        Some(other) => {
-                            return Err(std::io::Error::other(format!("对方答的不是要的：{other:?}")));
-                        }
-                        None => return Err(std::io::Error::other("对方没有回答")),
-                    }
-                }
-            }
-            Ok(offset)
-        })();
+        let r = rt().block_on(pump_up(&disk, id, input, &self.stop));
         disk.close_handle(id);
-        match result {
-            Ok(bytes) => json!({ "ok": { "bytes": bytes } }).to_string(),
+        match r {
+            Ok((bytes, false)) => json!({ "ok": { "bytes": bytes } }).to_string(),
+            Ok((bytes, true)) => {
+                // 取消了：对面那个写了一半的文件删掉，别留个残废在那儿
+                let gone = rt().block_on(disk.call(DiskMsg::Remove {
+                    req: 0,
+                    path: path.clone(),
+                    dir: false,
+                }));
+                let _ = gone;
+                json!({ "ok": { "bytes": bytes, "cancelled": true } }).to_string()
+            }
             Err(e) => err(Problem::failed(format!("{e}"))),
         }
     }
@@ -465,6 +463,177 @@ impl Ctl {
             Err(p) => err(p),
         }
     }
+}
+
+/// 流水线上最多几块在飞：8 块 1MiB。以前一块一个来回，高延迟链路上一趟只带回 1MiB，
+/// 双栏就比挂载盘慢一截；现在一条来回能并排带 8 块。
+const WINDOW: usize = 8;
+
+/// 从电脑流水线读一个文件下来：8 块同时在飞，回来按偏移顺序落盘（乱序写会写错位置）
+async fn pump_down(
+    disk: &airhand_link::controller::disk::DiskClient,
+    id: u32,
+    size: u64,
+    dest: &str,
+    stop: &Stop,
+) -> std::io::Result<(u64, bool)> {
+    use airhand_proto::disk::DiskMsg;
+    use std::collections::BTreeMap;
+    use std::io::Write;
+
+    let mut out = std::io::BufWriter::new(std::fs::File::create(dest)?);
+    let max = airhand_proto::disk::READ_MAX as u64;
+    let mut next = 0u64;
+    let mut flushed = 0u64;
+    let mut pending: BTreeMap<u64, Vec<u8>> = BTreeMap::new();
+    let mut set: tokio::task::JoinSet<(u64, Result<Vec<u8>, String>)> = tokio::task::JoinSet::new();
+
+    loop {
+        while next < size && set.len() < WINDOW {
+            let d = disk.clone();
+            let off = next;
+            set.spawn(async move {
+                let a = d
+                    .call(DiskMsg::Read {
+                        req: 0,
+                        id,
+                        offset: off,
+                        len: max as u32,
+                    })
+                    .await;
+                let r = match a {
+                    Some(DiskMsg::ReadReply { data, error, .. }) => match error {
+                        Some(e) => Err(format!("读失败：{e:?}")),
+                        None => Ok(data),
+                    },
+                    Some(other) => Err(format!("对方答的不是要的：{other:?}")),
+                    None => Err("对方没有回答".to_string()),
+                };
+                (off, r)
+            });
+            next += max;
+        }
+        if set.is_empty() {
+            break;
+        }
+        if !stop.wait_if_paused().await {
+            set.abort_all();
+            return Ok((flushed, true));
+        }
+        let Some(joined) = set.join_next().await else {
+            break;
+        };
+        match joined {
+            Ok((off, Ok(data))) => {
+                if data.is_empty() {
+                    // 对面说没有了，可它说好有 size 这么多：这是坏文件，不能当成功
+                    set.abort_all();
+                    return Err(std::io::Error::other(format!(
+                        "对面只给到 {off} 字节（说好 {size} 字节）"
+                    )));
+                }
+                pending.insert(off, data);
+            }
+            Ok((off, Err(e))) => {
+                set.abort_all();
+                return Err(std::io::Error::other(format!("{e}（偏移 {off}）")));
+            }
+            Err(e) => {
+                set.abort_all();
+                return Err(std::io::Error::other(format!("{e}")));
+            }
+        }
+        // 按偏移顺序落地
+        while let Some(chunk) = pending.remove(&flushed) {
+            out.write_all(&chunk)?;
+            flushed += chunk.len() as u64;
+        }
+    }
+    while let Some(chunk) = pending.remove(&flushed) {
+        out.write_all(&chunk)?;
+        flushed += chunk.len() as u64;
+    }
+    out.flush()?;
+    if flushed < size {
+        return Err(std::io::Error::other(format!(
+            "只收到 {flushed}/{size} 字节，文件不完整"
+        )));
+    }
+    Ok((flushed, false))
+}
+
+/// 往电脑流水线写一个文件：边读边发，同样 8 块在飞
+async fn pump_up(
+    disk: &airhand_link::controller::disk::DiskClient,
+    id: u32,
+    mut input: std::fs::File,
+    stop: &Stop,
+) -> std::io::Result<(u64, bool)> {
+    use airhand_proto::disk::DiskMsg;
+    use std::io::Read;
+
+    let max = airhand_proto::disk::WRITE_MAX as usize;
+    let mut set: tokio::task::JoinSet<Result<usize, String>> = tokio::task::JoinSet::new();
+    let mut buf = vec![0u8; max];
+    let mut offset = 0u64;
+    let mut written = 0u64;
+    let mut eof = false;
+
+    loop {
+        while !eof && set.len() < WINDOW {
+            let n = input.read(&mut buf)?;
+            if n == 0 {
+                eof = true;
+                break;
+            }
+            let data = buf[..n].to_vec();
+            let d = disk.clone();
+            let off = offset;
+            set.spawn(async move {
+                let a = d
+                    .call(DiskMsg::Write {
+                        req: 0,
+                        id,
+                        offset: off,
+                        data,
+                    })
+                    .await;
+                match a {
+                    Some(DiskMsg::WriteReply { written, error, .. }) => {
+                        let w = written as usize;
+                        match error {
+                            Some(e) => Err(format!("写失败：{e:?}")),
+                            None if w != n => Err(format!("对面只写了 {w}/{n} 字节")),
+                            None => Ok(w),
+                        }
+                    }
+                    Some(other) => Err(format!("对方答的不是要的：{other:?}")),
+                    None => Err("对方没有回答".to_string()),
+                }
+            });
+            offset += n as u64;
+        }
+        if set.is_empty() {
+            break;
+        }
+        if !stop.wait_if_paused().await {
+            set.abort_all();
+            return Ok((written, true));
+        }
+        match set.join_next().await {
+            Some(Ok(Ok(w))) => written += w as u64,
+            Some(Ok(Err(e))) => {
+                set.abort_all();
+                return Err(std::io::Error::other(e));
+            }
+            Some(Err(e)) => {
+                set.abort_all();
+                return Err(std::io::Error::other(format!("{e}")));
+            }
+            None => break,
+        }
+    }
+    Ok((written, false))
 }
 
 impl Drop for Ctl {

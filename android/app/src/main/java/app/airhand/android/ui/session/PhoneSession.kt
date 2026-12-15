@@ -193,6 +193,8 @@ fun PhoneSession(
     landscape: Boolean,
     onRotate: () -> Unit,
     onExit: () -> Unit,
+    /** 从设备菜单「双栏互传」点进来的：连上之后直接把文件互传打开 */
+    openFiles: Boolean = false,
 ) {
     val app = AirhandApp.instance
     val ctx = LocalContext.current
@@ -221,6 +223,15 @@ fun PhoneSession(
     var shortcutsOpen by remember { mutableStateOf(false) }
     LaunchedEffect(keyboardOpen.value) { if (!keyboardOpen.value) shortcutsOpen = false }
     var page by remember { mutableStateOf(Page.MAIN) }
+    // 「双栏互传」进来：连上那一刻打开文件互传，用掉就关（不然每次进来都弹）
+    var seedPane by remember { mutableStateOf(false) }
+    LaunchedEffect(openFiles, phase) {
+        if (openFiles && phase == RemoteSession.Phase.Live && !seedPane && page == Page.MAIN) {
+            seedPane = true
+            page = Page.FILES
+            menu = true
+        }
+    }
     var confirmExit by remember { mutableStateOf(false) }
     var dismissed by remember { mutableStateOf(setOf<String>()) }
     // 防窥模式没能打开：菜单关着时也要让用户知道（关掉提示之后再失败一次时重新显示）
@@ -532,7 +543,13 @@ fun PhoneSession(
                     }
                     // 文件互传自己画标题栏：双栏互传 / 浏览电脑文件都是它的子页，
                     // 不然上面会多出一条「← 文件互传」，跟子页自己的返回箭头叠成两个
-                    Page.FILES -> FilesPage(session, onClose = { menu = false }, onBack = { page = Page.MAIN })
+                    Page.FILES -> FilesPage(
+                        session,
+                        onClose = { menu = false },
+                        onBack = { page = Page.MAIN },
+                        startPane = seedPane,
+                        onSeedUsed = { seedPane = false },
+                    )
                     Page.HELP -> SubPage(stringResource(R.string.menu_help), { page = Page.MAIN }) {
                         GestureHelp(gm)
                     }
@@ -917,12 +934,24 @@ private fun SubPage(title: String, onBack: () -> Unit, content: @Composable () -
 
 /** 分类：文件互传：菜单一层、双栏互传 / 浏览电脑文件是它的子页（标题栏和返回都在这里统一管） */
 @Composable
-private fun FilesPage(session: RemoteSession, onClose: () -> Unit, onBack: () -> Unit) {
+private fun FilesPage(
+    session: RemoteSession,
+    onClose: () -> Unit,
+    onBack: () -> Unit,
+    startPane: Boolean = false,
+    onSeedUsed: () -> Unit = {},
+) {
     val key = session.lastFilesKey
     // 浏览电脑文件（像文件管理器一样挑，选好了复制到手机）
     var browsing by remember { mutableStateOf(false) }
     // 双栏互传：左边手机、右边电脑，勾好了点箭头（两个方向都行）
-    var pane by remember { mutableStateOf(false) }
+    var pane by remember { mutableStateOf(startPane) }
+    LaunchedEffect(startPane) {
+        if (startPane) {
+            pane = true
+            onSeedUsed()
+        }
+    }
     SubPage(
         when {
             pane -> stringResource(R.string.files_pane)
