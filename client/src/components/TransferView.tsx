@@ -226,7 +226,11 @@ export function TransferDialog({ code, sid, onClose }: {
   const send = async (dir: "up" | "down") => {
     if (!pane || session == null) return;
     try {
-      if (dir === "up" && selLeft.size > 0 && right) {
+      if (dir === "up" && selLeft.size > 0 && right && !right.path) {
+        setError(t("files.needFolder"));
+      } else if (dir === "down" && selRight.size > 0 && left && !left.path) {
+        setError(t("files.needFolder"));
+      } else if (dir === "up" && selLeft.size > 0 && right) {
         await pane.upload(session, [...selLeft], right.path);
         setSelLeft(new Set());
       } else if (dir === "down" && selRight.size > 0 && left) {
@@ -239,6 +243,10 @@ export function TransferDialog({ code, sid, onClose }: {
   };
 
   const live = useMemo(() => jobs.filter((j) => j.state === "running" || j.state === "paused"), [jobs]);
+  // 一栏停在根上（盘符列表）时没有"目标目录"可言：对面要的是具体路径，根上没地方放
+  const canUp = selLeft.size > 0 && !!right?.path;
+  const canDown = selRight.size > 0 && !!left?.path;
+  const needFolder = (selLeft.size > 0 && !!right && !right.path) || (selRight.size > 0 && !!left && !left.path);
 
   if (!pane) return null;
 
@@ -264,12 +272,13 @@ export function TransferDialog({ code, sid, onClose }: {
             onRefresh={() => void loadLeft(left?.path ?? "")}
           />
           <div className="transfer-mid">
-            <button className="primary-btn" disabled={selLeft.size === 0 || session == null} onClick={() => void send("up")}>
+            <button className="primary-btn" disabled={!canUp || session == null} onClick={() => void send("up")}>
               →
             </button>
-            <button className="primary-btn" disabled={selRight.size === 0 || session == null} onClick={() => void send("down")}>
+            <button className="primary-btn" disabled={!canDown || session == null} onClick={() => void send("down")}>
               ←
             </button>
+            {needFolder && <div className="transfer-hint small">{t("files.needFolder")}</div>}
           </div>
           <Pane
             title={t("files.remote")}

@@ -693,6 +693,7 @@ const en: Record<MsgKey, Msg> = {
   "files.failed": "Failed",
   "files.cancelled": "Cancelled",
   "files.running": "{n} transferring",
+  "files.needFolder": "Open a folder in the target pane first (it is showing the drive list)",
   "files.idle": "Nothing is being transferred",
   "files.clear": "Clear finished",
   "files.title": "File transfer",

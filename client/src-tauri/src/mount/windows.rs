@@ -12,7 +12,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use airhand_link::controller::disk::{CallFail, DiskClient, CALL_TIMEOUT};
+use airhand_link::controller::disk::{CALL_TIMEOUT, CallFail, DiskClient};
 use airhand_proto::disk::{DiskEntry, DiskError, DiskMsg, DiskRoot, READ_MAX, WRITE_MAX};
 use winfsp::filesystem::{
     DirBuffer, DirInfo, DirMarker, FileInfo, FileSecurity, FileSystemContext, OpenFileInfo,
@@ -43,7 +43,11 @@ const DEPTH: usize = 32;
 /// 写背写的窗口：已经交给网络、还没等到回答的字节数。Windows 一次只给几万字节，一块等一个来回的话
 /// 速度就被钉死在「块大小 ÷ 来回时间」（64KB ÷ 2ms ≈ 32MB/s，正好是之前看到的两百多兆位）；
 /// 攒到这个窗口再让 `write` 等，前后连续的块就能一起在路上跑。
-const WRITE_WINDOW: usize = 16 * 1024 * 1024;
+const WRITE_WINDOW: usize = 64 * 1024 * 1024;
+
+/// 背写线程收到第一块之后先等这么久，把这一瞬间攒下来的块凑成一批一起发（一批就是一个来回）。
+/// Windows 一块只有 1 MiB，一个来回 27 ms 就只有 300 Mbps；凑满 32 块就是一个来回 32 MiB
+const WRITE_LINGER: Duration = Duration::from_micros(800);
 
 /// 背写线程一次最多发多少条（被控端 `airhand_link::disk` 那边最多同时处理 32 条）
 const WRITE_BATCH: usize = 32;
@@ -196,6 +200,8 @@ pub struct Handle {
     listing: Option<DirBuffer>,
     /// 关掉时要顺便删掉（`set_delete` 打上的标记，`cleanup` 时删）
     delete: AtomicBool,
+    /// 对面的句柄已经关了（删文件得先关：Windows 上还开着的文件删不掉，共享冲突）
+    closed: AtomicBool,
     /// 写背写（只有可写的文件才有）：顺序写进来的块先攒着，不一条一条等来回
     write: Option<Arc<HandleWrite>>,
     /// 上一次多取的那一段（最多 1MiB）：调用方一次只要 256KiB，只发一条就永远是一个来回一条，
@@ -279,26 +285,50 @@ impl WriteBack {
             .spawn(move || {
                 while let Ok(first) = rx.recv() {
                     let mut jobs = vec![first];
+                    // 攒一小会儿：调用方一块一块地给，等不到就直接发（别把小块写拖成慢的）
+                    let until = std::time::Instant::now() + WRITE_LINGER;
                     while jobs.len() < WRITE_BATCH {
                         match rx.try_recv() {
                             Ok(j) => jobs.push(j),
-                            Err(_) => break,
+                            Err(_) => {
+                                if std::time::Instant::now() >= until {
+                                    break;
+                                }
+                                std::thread::sleep(Duration::from_micros(100));
+                            }
                         }
                     }
                     let n = jobs.len();
                     let bytes: usize = jobs.iter().map(|j| j.data.len()).sum();
-                    let msgs: Vec<DiskMsg> = jobs
-                        .iter()
-                        .map(|j| DiskMsg::Write {
-                            req: 0,
-                            id: j.state.id,
-                            offset: j.offset,
-                            data: j.data.clone(),
-                        })
-                        .collect();
+                    let msgs = |jobs: &[Job]| -> Vec<DiskMsg> {
+                        jobs.iter()
+                            .map(|j| DiskMsg::Write {
+                                req: 0,
+                                id: j.state.id,
+                                offset: j.offset,
+                                data: j.data.clone(),
+                            })
+                            .collect()
+                    };
                     let t0 = std::time::Instant::now();
-                    let answers = jobs[0].state.disk.call_batch_blocking(msgs);
+                    let mut answers = jobs[0].state.disk.call_batch_blocking(msgs(&jobs));
+                    // 定位写是幂等的（同一个偏移、同一份数据，再写一遍结果一样）：没回答的整批再发一次，
+                    // 一批里只要有一条超时就整批重来，免得大文件拷到一半因为一阵卡顿就把后半个文件丢了
+                    if answers.iter().any(|a| a.is_err()) {
+                        let again = jobs[0].state.disk.call_batch_blocking(msgs(&jobs));
+                        for (a, b) in answers.iter_mut().zip(again) {
+                            if a.is_err() {
+                                *a = b;
+                            }
+                        }
+                    }
                     meter::write(n, bytes, t0.elapsed().as_millis());
+                    // 前几十批记一下攒了多少块：写慢的时候先看这里是一块一个来回还是凑满了
+                    static LOGGED: std::sync::atomic::AtomicUsize =
+                        std::sync::atomic::AtomicUsize::new(0);
+                    if LOGGED.fetch_add(1, Ordering::Relaxed) < 60 {
+                        log_disk(&format!("Write 批：{n} 块 {} KB", bytes / 1024));
+                    }
                     for (job, answer) in jobs.iter().zip(answers) {
                         let want = job.data.len();
                         match answer {
@@ -317,9 +347,7 @@ impl WriteBack {
                     }
                 }
             });
-        Self {
-            tx: Mutex::new(tx),
-        }
+        Self { tx: Mutex::new(tx) }
     }
 
     fn submit(&self, job: Job) -> bool {
@@ -419,9 +447,7 @@ fn matches(pattern: &str, name: &str) -> bool {
             None => n.is_empty(),
             Some((b'*', rest)) => go(rest, n) || (!n.is_empty() && go(p, &n[1..])),
             Some((b'?', rest)) => !n.is_empty() && go(rest, &n[1..]),
-            Some((c, rest)) => {
-                !n.is_empty() && n[0].eq_ignore_ascii_case(c) && go(rest, &n[1..])
-            }
+            Some((c, rest)) => !n.is_empty() && n[0].eq_ignore_ascii_case(c) && go(rest, &n[1..]),
         }
     }
     go(pattern.as_bytes(), name.as_bytes())
@@ -454,8 +480,15 @@ impl RemoteFs {
             || DATA_OPS.fetch_add(1, Ordering::Relaxed) < LOGGED_OPS
         {
             match &r {
-                Some(m) => log_disk(&format!("{tag} → {}（{}ms）", reply_of(m), took.as_millis())),
-                None => log_disk(&format!("{tag} → 没有回答（超时 / 会话断了，{}ms）", took.as_millis())),
+                Some(m) => log_disk(&format!(
+                    "{tag} → {}（{}ms）",
+                    reply_of(m),
+                    took.as_millis()
+                )),
+                None => log_disk(&format!(
+                    "{tag} → 没有回答（超时 / 会话断了，{}ms）",
+                    took.as_millis()
+                )),
             }
         }
         r.ok_or_else(|| nt(STATUS_IO_TIMEOUT))
@@ -488,7 +521,11 @@ impl RemoteFs {
     }
 
     /// 往目录的条目表里写一项
-    fn write_entry(lock: &winfsp::filesystem::DirBufferLock<'_>, name: &str, e: &DiskEntry) -> bool {
+    fn write_entry(
+        lock: &winfsp::filesystem::DirBufferLock<'_>,
+        name: &str,
+        e: &DiskEntry,
+    ) -> bool {
         let mut info = DirInfo::<255>::new();
         if info.set_name(name).is_err() {
             return true;
@@ -499,13 +536,12 @@ impl RemoteFs {
 
     /// 取一段：从 `offset` 所在的 1MiB 对齐处开始，一次发 4 块 256KiB（一起等，来回只等一次），
     /// 整段留在 `context.readahead`，这次要的那部分先拷进 `out`。返回拷了多少（少于 `out.len()` 就是到底了）
-    fn fetch_span(
-        &self,
-        context: &Handle,
-        offset: u64,
-        out: &mut [u8],
-    ) -> winfsp::Result<usize> {
-        let span = READ_CHUNK * context.span_hint.load(Ordering::Relaxed).clamp(1, MAX_SPAN_CHUNKS);
+    fn fetch_span(&self, context: &Handle, offset: u64, out: &mut [u8]) -> winfsp::Result<usize> {
+        let span = READ_CHUNK
+            * context
+                .span_hint
+                .load(Ordering::Relaxed)
+                .clamp(1, MAX_SPAN_CHUNKS);
         let start = offset - offset % span as u64;
         let mut batch: Vec<(usize, usize)> = Vec::with_capacity(DEPTH);
         let mut next = 0usize;
@@ -597,7 +633,10 @@ impl FileSystemContext for RemoteFs {
         let write = !self.read_only
             && !dir
             && granted_access
-                & (FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_WRITE_EA | FILE_WRITE_ATTRIBUTES
+                & (FILE_WRITE_DATA
+                    | FILE_APPEND_DATA
+                    | FILE_WRITE_EA
+                    | FILE_WRITE_ATTRIBUTES
                     | DELETE)
                 != 0;
         let wire = self.wire(&path);
@@ -626,6 +665,7 @@ impl FileSystemContext for RemoteFs {
             path: wire,
             listing: dir.then(DirBuffer::new),
             delete: AtomicBool::new(false),
+            closed: AtomicBool::new(false),
             write: (write && !dir).then(|| Arc::new(HandleWrite::new(self.disk.clone(), id))),
             readahead: Mutex::new(None),
             span_hint: AtomicUsize::new(2),
@@ -636,8 +676,21 @@ impl FileSystemContext for RemoteFs {
         // 关之前把背写的都发完（不然最后几块跟着句柄一起没了）
         if let Some(w) = context.write.as_ref() {
             let _ = w.drain();
+            // 落地的字节数对不上就记一行：这时候文件已经写坏了，日志里得看得见
+            let want = w.next.load(Ordering::SeqCst);
+            if let Ok(entry) = self.stat_wire(&context.path)
+                && want != u64::MAX
+                && entry.size < want
+            {
+                log_disk(&format!(
+                    "Write → 关句柄时不全：应该 {} 字节，对面只有 {}",
+                    want, entry.size
+                ));
+            }
         }
-        self.disk.close_handle(context.id);
+        if !context.closed.swap(true, Ordering::SeqCst) {
+            self.disk.close_handle(context.id);
+        }
     }
 
     fn create(
@@ -684,6 +737,7 @@ impl FileSystemContext for RemoteFs {
             path,
             listing: dir.then(DirBuffer::new),
             delete: AtomicBool::new(false),
+            closed: AtomicBool::new(false),
             write: (!dir).then(|| Arc::new(HandleWrite::new(self.disk.clone(), id))),
             readahead: Mutex::new(None),
             span_hint: AtomicUsize::new(2),
@@ -694,12 +748,29 @@ impl FileSystemContext for RemoteFs {
         if let Some(w) = context.write.as_ref() {
             let _ = w.drain();
         }
-        if context.delete.load(Ordering::Relaxed) {
-            let _ = self.simple(DiskMsg::Remove {
+        // 删之前先把对面的句柄关掉：Windows 上还开着的文件删不掉（共享冲突），
+        // 以前没关就删，删失败了还把错误吞掉——Explorer 以为删掉了，刷新一下又回来了
+        let deleting = context.delete.load(Ordering::Relaxed);
+        if deleting {
+            context.closed.store(true, Ordering::SeqCst);
+            self.disk.close_handle(context.id);
+            let mut result = self.simple(DiskMsg::Remove {
                 req: 0,
                 path: context.path.clone(),
                 dir: context.dir,
             });
+            // 对面刚关句柄那一会儿可能还没落地：等一下再试一次
+            if result.is_err() {
+                std::thread::sleep(Duration::from_millis(60));
+                result = self.simple(DiskMsg::Remove {
+                    req: 0,
+                    path: context.path.clone(),
+                    dir: context.dir,
+                });
+            }
+            if let Err(e) = &result {
+                log_disk(&format!("Remove → 删不掉 {}：{e:?}", context.path));
+            }
         }
     }
 
@@ -716,11 +787,28 @@ impl FileSystemContext for RemoteFs {
         Ok(())
     }
 
-    fn flush(&self, context: Option<&Self::FileContext>, _file_info: &mut FileInfo) -> winfsp::Result<()> {
-        // 背写的都落地了才算 flush 完（Explorer 复制完、程序 fflush 都走这里）
+    fn flush(
+        &self,
+        context: Option<&Self::FileContext>,
+        _file_info: &mut FileInfo,
+    ) -> winfsp::Result<()> {
+        // 背写的都落地了才算 flush 完（Explorer 复制完、程序 fflush 都走这里）。
+        // 落地之后再看一眼对面的大小：写超时、会话断过的话会有几块没写上，这时候宁可让复制报错，
+        // 也不能让它以为复制成功了（文件是坏的，用户拿去用才发现）
         if let Some(ctx) = context {
             if let Some(w) = ctx.write.as_ref() {
                 w.drain()?;
+                let want = w.next.load(Ordering::SeqCst);
+                if want != u64::MAX
+                    && let Ok(entry) = self.stat_wire(&ctx.path)
+                    && entry.size < want
+                {
+                    log_disk(&format!(
+                        "Write → 落地不全：应该是 {} 字节，对面只有 {}",
+                        want, entry.size
+                    ));
+                    return Err(nt(STATUS_UNEXPECTED_IO_ERROR));
+                }
             }
         }
         Ok(())
@@ -872,7 +960,12 @@ impl FileSystemContext for RemoteFs {
         Ok(())
     }
 
-    fn read(&self, context: &Self::FileContext, buffer: &mut [u8], offset: u64) -> winfsp::Result<u32> {
+    fn read(
+        &self,
+        context: &Self::FileContext,
+        buffer: &mut [u8],
+        offset: u64,
+    ) -> winfsp::Result<u32> {
         // 刚写进去的东西还在路上：先等它落地，不然读回来的是旧内容
         if let Some(w) = context.write.as_ref() {
             w.drain()?;
@@ -886,7 +979,9 @@ impl FileSystemContext for RemoteFs {
                 // 一直顺着往下读：下一段取大一点（2 → 4 → 8 块），一个来回搬得更多
                 let cur = context.span_hint.load(Ordering::Relaxed);
                 if cur < MAX_SPAN_CHUNKS {
-                    context.span_hint.store((cur * 2).min(MAX_SPAN_CHUNKS), Ordering::Relaxed);
+                    context
+                        .span_hint
+                        .store((cur * 2).min(MAX_SPAN_CHUNKS), Ordering::Relaxed);
                 }
                 done += n;
                 if n < total - (done - n) {
@@ -974,8 +1069,33 @@ impl FileSystemContext for RemoteFs {
                 }
                 return Ok(total as u32);
             }
-            // 不是接在后面的随机写：先把积压的写完，再同步发（保证顺序对得上）
+            // 不是接在后面的随机写：先把积压的写完（保证覆盖顺序对得上），再照样进队列
             w.drain()?;
+            w.next.store(offset, Ordering::SeqCst);
+            let mut at = 0usize;
+            while at < total {
+                let len = (total - at).min(WRITE_MAX as usize);
+                while w.inflight.load(Ordering::SeqCst) >= WRITE_WINDOW {
+                    if let Some(e) = w.error() {
+                        return Err(map_err(e));
+                    }
+                    std::thread::sleep(Duration::from_micros(300));
+                }
+                w.inflight.fetch_add(len, Ordering::SeqCst);
+                w.next
+                    .store(offset + at as u64 + len as u64, Ordering::SeqCst);
+                if !self.wb.submit(Job {
+                    state: w.clone(),
+                    offset: offset + at as u64,
+                    data: buffer[at..at + len].to_vec(),
+                }) {
+                    w.inflight.fetch_sub(len, Ordering::SeqCst);
+                    w.fail(DiskError::Closed);
+                    return Err(nt(STATUS_IO_TIMEOUT));
+                }
+                at += len;
+            }
+            return Ok(total as u32);
         }
         let mut done = 0usize;
         while done < total {
@@ -1074,7 +1194,9 @@ impl Drop for Mounted {
 static USED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 fn used(letter: &str) -> bool {
-    USED.lock().map(|v| v.iter().any(|l| l == letter)).unwrap_or(false)
+    USED.lock()
+        .map(|v| v.iter().any(|l| l == letter))
+        .unwrap_or(false)
 }
 
 fn remember(letter: &str) {
@@ -1121,7 +1243,9 @@ pub fn mount(
         let letter = if attempt == 0 {
             match &want {
                 Some(l) => l.clone(),
-                None => find_free_drive(&tried).ok_or_else(|| "没有空闲的盘符可以挂".to_string())?,
+                None => {
+                    find_free_drive(&tried).ok_or_else(|| "没有空闲的盘符可以挂".to_string())?
+                }
             }
         } else {
             find_free_drive(&tried).ok_or_else(|| "没有空闲的盘符可以挂".to_string())?
@@ -1133,7 +1257,12 @@ pub fn mount(
                 return Ok(m);
             }
             // 盘符被别人用着：换一个再挂
-            Err(e) if attempt < 3 && (e.contains("已存在") || e.contains("ALREADY") || e.contains("0xD0000035")) => {
+            Err(e)
+                if attempt < 3
+                    && (e.contains("已存在")
+                        || e.contains("ALREADY")
+                        || e.contains("0xD0000035")) =>
+            {
                 continue;
             }
             Err(e) => return Err(e),
@@ -1227,10 +1356,23 @@ fn reply_of(m: &DiskMsg) -> String {
     match m {
         DiskMsg::RootsReply { roots, error, .. } => format!("{} 个根，错 {error:?}", roots.len()),
         DiskMsg::StatReply { entry, error, .. } => {
-            format!("错 {error:?}，{}", if entry.is_some() { "有这项" } else { "没这项" })
+            format!(
+                "错 {error:?}，{}",
+                if entry.is_some() {
+                    "有这项"
+                } else {
+                    "没这项"
+                }
+            )
         }
         DiskMsg::ListReply { entries, error, .. } => format!("错 {error:?}，{} 项", entries.len()),
-        DiskMsg::OpenReply { entry, error, id, detail, .. } => format!(
+        DiskMsg::OpenReply {
+            entry,
+            error,
+            id,
+            detail,
+            ..
+        } => format!(
             "错 {error:?}，句柄 {}，{}{}",
             if id.is_some() { "有" } else { "无" },
             match entry {
@@ -1258,7 +1400,8 @@ fn preload() {
     let dir = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE)
         .open_subkey(r"SOFTWARE\WOW6432Node\WinFsp")
         .or_else(|_| {
-            winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE).open_subkey(r"SOFTWARE\WinFsp")
+            winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE)
+                .open_subkey(r"SOFTWARE\WinFsp")
         })
         .and_then(|k| k.get_value::<String, _>("InstallDir"));
     let Ok(dir) = dir else { return };

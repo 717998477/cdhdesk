@@ -54,7 +54,7 @@ dependencies = [
 
 [[package]]
 name = "airhand"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "airhand-dock",
  "airhand-link",
@@ -118,7 +118,7 @@ dependencies = [
 
 [[package]]
 name = "airhand-dock"
-version = "0.4.0"
+version = "0.5.3"
 source = "git+https://github.com/sqlpxc/airhand-dock?tag=v0.4.0#73dd7b4220ce781d72c275546b7b7d058f5628a8"
 dependencies = [
  "libc",
@@ -128,7 +128,7 @@ dependencies = [
 
 [[package]]
 name = "airhand-link"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "airhand-proto",
  "anyhow",
@@ -155,7 +155,7 @@ dependencies = [
 
 [[package]]
 name = "airhand-proto"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "minicbor",
  "serde",

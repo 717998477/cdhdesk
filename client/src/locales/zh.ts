@@ -708,6 +708,7 @@ export default {
   "files.failed": "失败",
   "files.cancelled": "已取消",
   "files.running": "正在传 {n} 个",
+  "files.needFolder": "先在目标那一栏进一个文件夹（现在停在盘符列表）",
   "files.idle": "没有正在传的文件",
   "files.clear": "清除已结束的",
   "files.title": "文件互传",

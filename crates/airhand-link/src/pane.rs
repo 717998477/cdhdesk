@@ -303,6 +303,18 @@ pub fn upload(
             .filter(|s| !s.is_empty())
             .map(str::to_string)
             .collect();
+        // 目标停在盘符列表（根上）：对面没有"根目录"这个东西可放，别发出去让两边干等
+        if dest_segs.is_empty() {
+            (sink)(Progress {
+                id,
+                name: String::new(),
+                done: 0,
+                total: 0,
+                state: "failed",
+                error: Some("目标在盘符列表上：先进一个文件夹再传".into()),
+            });
+            return;
+        }
         let paths: Vec<PathBuf> = sources.iter().map(PathBuf::from).collect();
         let names: Vec<String> = sources
             .iter()
@@ -337,6 +349,8 @@ pub fn upload(
         };
         report(0, "running", None);
         let mut held: Option<bool> = None;
+        // 对面一张嘴都没动过就说明它没接（版本太老、路径不合规矩）：等这么久就报失败
+        let mut idle = 0u32;
         loop {
             if c.load(Ordering::Relaxed) {
                 files.abort_serving(clip);
@@ -359,6 +373,20 @@ pub fn upload(
                 return;
             };
             report(done, if want { "paused" } else { "running" }, None);
+            if done == 0 && !want {
+                idle += 1;
+                if idle * PROGRESS_EVERY.as_millis() as u32 > 20_000 {
+                    files.abort_serving(clip);
+                    report(
+                        0,
+                        "failed",
+                        Some("对面一直没有开始接收（版本太老，或者那边不让写）".into()),
+                    );
+                    return;
+                }
+            } else {
+                idle = 0;
+            }
             if !want && total > 0 && done >= total {
                 report(done, "done", None);
                 return;
@@ -425,6 +453,15 @@ pub fn download(
             })
             .filter(|p| !p.is_empty())
             .collect();
+        if dest.split('/').all(|s| s.is_empty()) {
+            report(
+                0,
+                0,
+                "failed",
+                Some("本机这边停在盘符列表：先进一个文件夹再收".into()),
+            );
+            return;
+        }
         if !files.peer_pane_ask() {
             report(
                 0,

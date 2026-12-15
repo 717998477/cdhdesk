@@ -18,6 +18,8 @@
   border: 1px solid var(--line, #2a2f3a);
   border-radius: 14px;
   background: var(--panel, #171a21);
+  /* 明确写字色：这一层不设的话继承的是页面（浅底）的深色字，落在深色面板上就看不见了 */
+  color: var(--text, #e6e9f0);
   box-shadow: 0 24px 60px rgb(0 0 0 / 45%);
   overflow: hidden;
 }
@@ -95,6 +97,7 @@
   padding: 4px;
   overflow: auto;
   list-style: none;
+  color: var(--text, #e6e9f0);
 }
 
 .pane-row {
@@ -123,7 +126,7 @@
   padding: 4px 2px;
   border: 0;
   background: none;
-  color: inherit;
+  color: var(--text, #e6e9f0);
   font: inherit;
   text-align: left;
   cursor: default;
@@ -213,4 +216,11 @@
   display: flex;
   gap: 6px;
   margin-top: 4px;
+}
+/* 中间那栏：目标停在盘符列表时的提示（竖排太长，挤在按钮下面折行） */
+.transfer-hint {
+  max-width: 92px;
+  color: var(--muted, #8b93a3);
+  text-align: center;
+  line-height: 1.3;
 }
