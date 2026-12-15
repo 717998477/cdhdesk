@@ -533,16 +533,18 @@ export class ConsoleLink {
     return r.id;
   }
 
-  panePause(id: number): Promise<void> {
-    return this.call<void>("panePause", { id });
+  // 注意：这几个字段叫 transfer，不能叫 id——信封里已经有一个 id（请求号），
+  // 同名会把请求号盖掉，后端还会因为变体缺字段把整条消息当坏消息丢掉（点了没反应就是这个）
+  panePause(transfer: number): Promise<void> {
+    return this.call<void>("panePause", { transfer });
   }
 
-  paneResume(id: number): Promise<void> {
-    return this.call<void>("paneResume", { id });
+  paneResume(transfer: number): Promise<void> {
+    return this.call<void>("paneResume", { transfer });
   }
 
-  paneCancel(id: number): Promise<void> {
-    return this.call<void>("paneCancel", { id });
+  paneCancel(transfer: number): Promise<void> {
+    return this.call<void>("paneCancel", { transfer });
   }
 
   onTransfer(cb: (p: TransferProgress) => void): () => void {

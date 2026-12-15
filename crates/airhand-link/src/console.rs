@@ -329,15 +329,19 @@ pub enum Call {
         sources: Vec<String>,
         dest: String,
     },
-    /// 暂停、继续、取消一次复制（`id` 是上面两个回答里的）
+    /// 暂停、继续、取消一次复制（`transfer` 是上面两个回答里的 `id`）
+    ///
+    /// 字段名不能叫 `id`：`Request` 把信封的 `id` 和 `Call` 拍平在一层，
+    /// 同名的键会被信封先吃掉，变体这边就成了缺字段——整个消息反序列化失败，
+    /// 后端当"坏消息"丢掉，控制台那边一直等不到回答。以前暂停/取消点了没反应就是这个。
     PanePause {
-        id: u32,
+        transfer: u32,
     },
     PaneResume {
-        id: u32,
+        transfer: u32,
     },
     PaneCancel {
-        id: u32,
+        transfer: u32,
     },
     /// 对会话的操作（输入、画质……）
     #[serde(untagged)]
@@ -974,9 +978,9 @@ impl Console {
                 }
                 None => Err(Problem::SessionEnded),
             },
-            Call::PanePause { id } => {
+            Call::PanePause { transfer } => {
                 // 找不到就是这次复制已经结束了：说一声，别让按钮点了没反应
-                match self.transfers.lock().unwrap().get(&id) {
+                match self.transfers.lock().unwrap().get(&transfer) {
                     Some(h) => {
                         h.pause();
                         Ok(Value::Null)
@@ -986,9 +990,9 @@ impl Console {
                     }),
                 }
             }
-            Call::PaneResume { id } => {
+            Call::PaneResume { transfer } => {
                 // 找不到就是这次复制已经结束了：说一声，别让按钮点了没反应
-                match self.transfers.lock().unwrap().get(&id) {
+                match self.transfers.lock().unwrap().get(&transfer) {
                     Some(h) => {
                         h.resume();
                         Ok(Value::Null)
@@ -998,9 +1002,9 @@ impl Console {
                     }),
                 }
             }
-            Call::PaneCancel { id } => {
+            Call::PaneCancel { transfer } => {
                 // 找不到就是这次复制已经结束了：说一声，别让按钮点了没反应
-                match self.transfers.lock().unwrap().get(&id) {
+                match self.transfers.lock().unwrap().get(&transfer) {
                     Some(h) => {
                         h.cancel();
                         Ok(Value::Null)
