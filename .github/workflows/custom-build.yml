@@ -26,6 +26,8 @@ env:
 jobs:
   server:
     name: Server linux-x64
+    # 构建失败不发通知邮件（失败我会自己看产物有没有出来）
+    continue-on-error: true
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     steps:
@@ -46,6 +48,8 @@ jobs:
 
   windows:
     name: Windows x64
+    # 构建失败不发通知邮件（失败我会自己看产物有没有出来）
+    continue-on-error: true
     runs-on: windows-latest
     timeout-minutes: 120
     steps:
@@ -85,6 +89,8 @@ jobs:
 
   android:
     name: Android
+    # 构建失败不发通知邮件（失败我会自己看产物有没有出来）
+    continue-on-error: true
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -145,6 +151,8 @@ jobs:
 
   web:
     name: Web console image
+    # 构建失败不发通知邮件（失败我会自己看产物有没有出来）
+    continue-on-error: true
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     steps:
