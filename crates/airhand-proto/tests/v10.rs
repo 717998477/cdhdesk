@@ -40,7 +40,7 @@ fn signal_and_handshake_layout() {
             relay_us: Some(8_000),
             direct_us: Some(45_000),
         }),
-        "82181881840105191f4019afc8",
+        "82181d81840105191f4019afc8",
     );
     golden(
         ClientMsg::Register {
@@ -133,15 +133,15 @@ fn signal_and_handshake_layout() {
             width: 1080,
             height: 1920,
         }),
-        "8304190438190780",
+        "8306190438190780",
     );
     golden(
         SessionMode::DeviceAction(DeviceAction::LockScreen),
-        "820500",
+        "820700",
     );
-    golden(SessionMode::DeviceAction(DeviceAction::Restart), "820501");
-    golden(SessionMode::DeviceAction(DeviceAction::Shutdown), "820502");
-    golden(SessionMode::DeviceAction(DeviceAction::PowerMenu), "820503");
+    golden(SessionMode::DeviceAction(DeviceAction::Restart), "820701");
+    golden(SessionMode::DeviceAction(DeviceAction::Shutdown), "820702");
+    golden(SessionMode::DeviceAction(DeviceAction::PowerMenu), "820703");
     assert!(framing::decode_known::<SessionMode>(&[0x82, 5, 4]).is_err());
     assert!(framing::decode_known::<SessionMode>(&[0x83, 5, 0, 1]).is_err());
     // 防窥模式：开着才写，数组多一项
@@ -193,7 +193,7 @@ fn virtual_display_is_independent_of_stream_settings() {
     };
     golden(
         ControllerMsg::VirtualDisplay(settings),
-        "82138184190640190a001896f5",
+        "82181c8184190640190a001896f5",
     );
     golden(
         HostMsg::VirtualDisplay(Some(VirtualDisplayStatus {
@@ -203,9 +203,9 @@ fn virtual_display_is_independent_of_stream_settings() {
             height: 2560,
             scale: 150,
         })),
-        "8217818584190640190a001896f502190640190a001896",
+        "82181c818584190640190a001896f502190640190a001896",
     );
-    golden(HostMsg::VirtualDisplay(None), "821780");
+    golden(HostMsg::VirtualDisplay(None), "82181c80");
     assert!(settings.valid());
     assert!(VirtualDisplaySettings::default().valid());
     assert!(
@@ -250,7 +250,7 @@ fn session_messages_layout() {
     golden(HostMsg::Bye(ByeReason::Kicked), "82098100");
     golden(
         HostMsg::DeviceAction(DeviceActionStatus::Accepted),
-        "82158100",
+        "82181a8100",
     );
     golden(HostMsg::MediaPath { direct: true }, "821481f5");
     golden(
@@ -368,27 +368,27 @@ fn session_messages_layout() {
         "820e8106",
     );
     golden(ControllerMsg::Privacy { on: true }, "820d81f5");
-    golden(ControllerMsg::HostMute { on: true }, "821181f5");
-    golden(ControllerMsg::ViewOnly { on: false }, "821481f4");
+    golden(ControllerMsg::HostMute { on: true }, "82181a81f5");
+    golden(ControllerMsg::ViewOnly { on: false }, "82181d81f4");
     golden(
         HostMsg::ViewOnly {
             on: true,
             locked: true,
         },
-        "82181982f5f5",
+        "82181e82f5f5",
     );
     golden(
         HostMsg::HostMute {
             on: true,
             failed: false,
         },
-        "821682f5f4",
+        "82181b82f5f4",
     );
     golden(ControllerMsg::Extend { on: true }, "820f81f5");
     golden(ControllerMsg::Extend { on: false }, "820f81f4");
     golden(
         ControllerMsg::OrientExtension { landscape: true },
-        "821281f5",
+        "82181b81f5",
     );
     golden(
         HostMsg::Extension {
