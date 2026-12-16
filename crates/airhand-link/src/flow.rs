@@ -544,6 +544,8 @@ struct Rate {
     loss: Option<(f64, Instant)>,
     /// 上次因为丢包降码率的时刻
     loss_cut: Option<Instant>,
+    /// 刚才在传大块（文件互传 / 磁盘）：结束的那一下要复位
+    was_bulk: bool,
 }
 
 impl Rate {
@@ -558,6 +560,7 @@ impl Rate {
             capacity: None,
             loss: None,
             loss_cut: None,
+            was_bulk: false,
         }
     }
 
@@ -592,6 +595,23 @@ impl Rate {
     }
 
     fn update(&mut self, now: Instant, s: Signals) -> Verdict {
+        // 传文件刚结束：这段里攒下的"丢包/排队"都是自己挤出来的，不能带出来。
+        // 以前它一直压着码率，重连才好；现在直接拉回目标，发送窗口跟着恢复。
+        if self.was_bulk && !bulk_recent() {
+            self.was_bulk = false;
+            self.loss = None;
+            self.episode = None;
+            self.hold = None;
+            self.raised = None;
+            if self.estimate < self.target as f64 {
+                self.estimate = self.target as f64;
+                self.apply();
+                crate::trace::line("rate", format!("传文件结束：码率回到目标 {} kbps", self.applied));
+            }
+        }
+        if bulk_recent() {
+            self.was_bulk = true;
+        }
         let verdict = self.decide(now, s);
         if !matches!(verdict, Verdict::Keep) {
             crate::trace::line(
