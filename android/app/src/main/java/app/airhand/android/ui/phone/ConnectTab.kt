@@ -243,6 +243,12 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
         focus.clearFocus()
     }
 
+    fun showTerminal(t: TerminalSession) {
+        t.presented = true
+        app.selectTerminal(t)
+        ctx.startActivity(Intent(ctx, TerminalActivity::class.java))
+    }
+
     /** 双栏互传：连上这台电脑，会话页直接把文件互传打开（见 AirhandApp.pendingFiles） */
     fun connectFiles(c: String) {
         app.pendingFiles = true

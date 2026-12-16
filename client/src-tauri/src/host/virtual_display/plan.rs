@@ -69,10 +69,10 @@ pub(super) struct Wants {
     pub extend: bool,
     /// 有会话（或者最后一个会话刚结束不久）：要有显示器可看
     pub sessions: bool,
-    /// 总是使用虚拟显示器：桌面上只留它，没有会话也留着（见模块说明的"总是使用"）
-    pub always: bool,
     /// 只有活跃的普通桌面会话才能报告，不包括等重连的时间。
     pub capture: Capture,
+    /// 总是使用虚拟显示器：桌面上只留它，没有会话也留着（见模块说明的"总是使用"）
+    pub always: bool,
 }
 
 /// 下一步
@@ -173,199 +173,10 @@ impl Plan {
         }
     }
 
-    /// 总是使用虚拟显示器（设置里开着）：启用着、Windows 认出来了、桌面上只有它，就一直不动
-    fn always(&mut self, f: &Facts) -> Step {
-        self.headless = None;
-        self.probing = None;
-        self.plugged_since = None;
-        if !f.enabled {
-            self.retry_at = None;
-            self.isolated = false;
-            return Step::Enable;
-        }
-        if !f.virtual_connected {
-            return Step::Wait;
-        }
-        if !f.virtual_active || f.physical_active {
-            self.isolated = true;
-            return Step::Isolate;
-        }
-        if f.physical_stale {
-            return Step::Idle;
-        }
-        Step::Idle
-    }
-
-    pub fn step(&mut self, wants: Wants, f: &Facts, now: Instant) -> Step {
-        // 设置里"总是使用虚拟显示器"：开着就一直留着（不管有没有会话）
-        if wants.always && !wants.privacy {
-            return self.always(f);
-        }
-        if f.enabled {
-            self.enable_retry_at = None;
-        }
-        // CCD 还列着本机屏、DXGI 却持续无屏：允许补一块，但绝不据此撤下任何物理路径。
-        // 补上后若 DXGI 仍然只看得到它，也不能因为同一条残留路径马上又停用。
-        let fill = wants.sessions && !wants.privacy && !wants.extend && !self.isolated;
-        let empty = fill && wants.capture == Capture::Empty;
-        let only_virtual =
-            fill && f.enabled && f.virtual_active && wants.capture == Capture::VirtualOnly;
-        let physical = f.physical_active && !empty && !only_virtual;
-        let missing = empty && f.enabled && !f.virtual_active;
-        if !missing {
-            self.missing_since = None;
-        }
-        if f.physical_stale && !f.physical_active {
-            let since = *self.stale_since.get_or_insert(now);
-            // 刚看到拔掉：等它稳定下来（防窥、撤下过本机显示器的照常处理）
-            if !wants.privacy
-                && !self.isolated
-                && now.saturating_duration_since(since) < STALE_SETTLE
-            {
-                return Step::Idle;
-            }
-        } else {
-            self.stale_since = None;
-        }
-        if physical || (!f.enabled && f.physical_active) {
-            self.physical_since.get_or_insert(now);
-        } else {
-            self.physical_since = None;
-        }
-        if !f.physical_stale && !missing {
-            self.pruned_at = None;
-        }
-        if wants.privacy {
-            self.extending = false;
-            self.headless = None;
-            self.probing = None;
-            if !f.enabled {
-                return Step::Enable;
-            }
-            if !f.virtual_connected {
-                return Step::Wait;
-            }
-            if !self.isolated || !f.virtual_active || f.physical_active {
-                return Step::Isolate;
-            }
-            return Step::Idle;
-        }
-        if !f.enabled {
-            self.extending = false;
-            self.retry_at = None;
-            self.plugged_since = None;
-            self.probe_seen = None;
-        }
-        if self.isolated {
-            return if f.enabled {
-                self.disable(now)
-            } else {
-                Step::Restore
-            };
-        }
-        // 先结束防窥并恢复本机显示器，不能把防窥用的唯一显示器当成扩展屏。
-        // 没有本机屏时照常补屏；只有补屏不算扩展成功，会话自己有超时。
-        if wants.extend && f.physical_active {
-            self.extending = true;
-            self.headless = None;
-            self.probing = None;
-            return if !f.enabled {
-                Step::Enable
-            } else if !f.virtual_connected {
-                Step::Wait
-            } else if !f.extended {
-                Step::Extend
-            } else {
-                Step::Idle
-            };
-        }
-        if self.extending && !f.physical_active && !f.physical_connected.is_empty() {
-            // 虚拟屏出来后原来的显示器都被 Windows 撤下了（并没拔线）。停用一次让它恢复。
-            return self.disable(now);
-        }
-        if !f.enabled {
-            if let Some(until) = self.probing {
-                if now < until && !physical {
-                    return Step::Idle;
-                }
-                self.probing = None;
-            }
-            if wants.sessions && !physical {
-                // 恢复过程中刚接上本机屏时，DXGI 的空列表可能比这次 CCD 查询旧。先等它追上。
-                if f.physical_active
-                    && self
-                        .physical_since
-                        .is_some_and(|t| now.saturating_duration_since(t) < SETTLE)
-                {
-                    return Step::Idle;
-                }
-                self.headless = Some(f.physical_connected.clone());
-                return self.enable_fill(now);
-            }
-            self.headless = None;
-            return Step::Idle;
-        }
-        // 启用着（补屏，或者进程启动之前就启用着）
-        if !wants.sessions {
-            return self.disable(now);
-        }
-        if physical {
-            let since = self.physical_since.unwrap_or(now);
-            return if now.saturating_duration_since(since) >= SETTLE {
-                self.disable(now)
-            } else {
-                Step::Idle
-            };
-        }
-        if f.physical_stale && !f.physical_active && f.virtual_connected {
-            let due = self
-                .pruned_at
-                .is_none_or(|t| now.saturating_duration_since(t) >= PRUNE_RETRY);
-            if due {
-                self.pruned_at = Some(now);
-                return Step::Prune;
-            }
-        }
-        match &self.headless {
-            Some(seen) if f.physical_connected.iter().any(|t| !seen.contains(t)) => {
-                // 接上了新的显示器：等一会儿（Windows 可能自己就把它放回桌面了，它还在处理的时候停用也常常失败），
-                // 再停用虚拟显示器，让 Windows 把它放回桌面
-                let since = *self.plugged_since.get_or_insert(now);
-                if now.saturating_duration_since(since) < SETTLE {
-                    return Step::Idle;
-                }
-                let step = self.disable(now);
-                if step == Step::Disable {
-                    self.probing = Some(now + PROBE);
-                    self.probe_seen = self.headless.take();
-                }
-                return step;
-            }
-            Some(_) => {
-                self.plugged_since = None;
-            }
-            None => {
-                self.headless = Some(f.physical_connected.clone());
-            }
-        }
-        if missing {
-            let step = self.wait_for_fill(now);
-            // Windows 可能记着“断开此显示器”。能看到虚拟输出时，先尝试接上它，不急着重启驱动。
-            if step == Step::Wait
-                && f.virtual_connected
-                && !f.physical_active
-                && !f.physical_stale
-                && self.pruned_at.is_none()
-            {
-                self.pruned_at = Some(now);
-                return Step::Attach;
-            }
-            step
-        } else {
-            Step::Idle
-        }
-    }
-
+    /// 新尺寸不在驱动的模式表中时，只有确定没有物理屏的普通补屏才能重建。
+    /// 隔离时即使当前没有一条活动的物理路径，也绝不能靠停用设备来刷新模式。
+    /// 设置里打开了"总是使用虚拟显示器"：没有会话也要有虚拟屏，别的屏全撤掉。
+    #[allow(clippy::needless_return)]
     fn always(&mut self, f: &Facts) -> Step {
         self.headless = None;
         self.probing = None;
@@ -458,6 +269,10 @@ impl Plan {
     }
 
     pub fn step(&mut self, wants: Wants, f: &Facts, now: Instant) -> Step {
+        // 总是使用虚拟显示器：开着就一直留着（不管有没有会话）
+        if wants.always && !wants.privacy {
+            return self.always(f);
+        }
         if f.enabled {
             self.enable_retry_at = None;
         }
@@ -686,25 +501,22 @@ mod tests {
         privacy: false,
         extend: false,
         sessions: false,
-        always: true,
         capture: Capture::Other,
+        always: true,
     };
-
     const SESSION: Wants = Wants {
         privacy: false,
         extend: false,
         sessions: true,
-        always: false,
         capture: Capture::Other,
+        always: false,
     };
     const PRIVACY: Wants = Wants {
         privacy: true,
-        always: false,
         ..SESSION
     };
     const NOBODY: Wants = Wants {
         sessions: false,
-        always: false,
         ..SESSION
     };
     const EMPTY: Wants = Wants {
@@ -835,7 +647,6 @@ mod tests {
         );
     }
 
-    /// 总是使用虚拟显示器：没有会话也启用，桌面上有本机的显示器就撤下来
     #[test]
     fn always_keeps_the_virtual_display() {
         let mut p = Plan::default();

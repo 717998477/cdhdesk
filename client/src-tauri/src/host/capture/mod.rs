@@ -893,7 +893,7 @@ pub(super) fn try_displays() -> Option<Vec<DisplayInfo>> {
             if list.is_empty() {
                 list = gdi::displays();
             }
-            list
+            Some(list)
         })
     }
     #[cfg(target_os = "linux")]
