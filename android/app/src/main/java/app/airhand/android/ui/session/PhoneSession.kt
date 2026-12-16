@@ -855,7 +855,7 @@ fun FilesOnlyScreen(session: RemoteSession, onExit: () -> Unit) {
     }
 }
 
-/** 分类：文件互传：菜单一层、双栏互传 / 浏览电脑文件是它的子页（标题栏和返回都在这里统一管） */
+/** 分类：文件互传：菜单一层、双栏互传是它的子页（标题栏和返回都在这里统一管） */
 @Composable
 private fun FilesPage(
     session: RemoteSession,
@@ -865,37 +865,25 @@ private fun FilesPage(
     onlyPane: Boolean = false,
 ) {
     val key = session.lastFilesKey
-    // 浏览电脑文件（像文件管理器一样挑，选好了复制到手机）
-    var browsing by remember { mutableStateOf(false) }
     // 双栏互传：左边手机、右边电脑，勾好了点箭头（两个方向都行）
     var pane by remember { mutableStateOf(onlyPane) }
     SubPage(
-        when {
-            pane -> stringResource(R.string.files_pane)
-            browsing -> stringResource(R.string.files_browse)
-            else -> stringResource(R.string.cat_files)
-        },
-        when {
-            pane && !onlyPane -> ({ pane = false })
-            browsing -> ({ browsing = false })
-            else -> onBack
-        },
+        if (pane) stringResource(R.string.files_pane) else stringResource(R.string.cat_files),
+        if (pane && !onlyPane) ({ pane = false }) else onBack,
     ) {
         when {
             pane -> PaneTransfer(session)
-            browsing -> DiskBrowser(session) { browsing = false }
-            else -> FilesMenu(session, key, onClose, onBrowse = { browsing = true }, onPane = { pane = true })
+            else -> FilesMenu(session, key, onClose, onPane = { pane = true })
         }
     }
 }
 
-/** 文件互传那一层菜单：发送 / 浏览电脑文件 / 双栏互传 / 从电脑下载 */
+/** 文件互传那一层菜单：发送 / 双栏互传 / 从电脑下载 */
 @Composable
 private fun FilesMenu(
     session: RemoteSession,
     key: Long?,
     onClose: () -> Unit,
-    onBrowse: () -> Unit,
     onPane: () -> Unit,
 ) {
     val ctx = LocalContext.current
@@ -921,10 +909,6 @@ private fun FilesMenu(
             Toast.makeText(ctx, R.string.files_send_failed, Toast.LENGTH_SHORT).show()
             onClose()
         }
-    }
-    MenuRow(stringResource(R.string.files_browse), stringResource(R.string.files_browse_desc)) {
-        Trace.log("files", "点了浏览电脑文件（连着=${session.canOfferFiles()}）")
-        onBrowse()
     }
     MenuRow(stringResource(R.string.files_pane), stringResource(R.string.files_pane_desc)) {
         Trace.log("files", "点了双栏互传（连着=${session.canOfferFiles()}）")

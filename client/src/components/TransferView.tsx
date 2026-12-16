@@ -3,7 +3,7 @@
 // 或者远程会话的工具条上点它（直接用那个会话，sid 已经有了）。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type PaneEntry, type PaneListing, type TransferProgress } from "../lib/api";
-import { useT } from "../lib/i18n";
+import { useT, type MsgKey } from "../lib/i18n";
 import "./transfer.css";
 
 /** 主页那边打开它用的事件（见 DeviceList） */
@@ -26,12 +26,66 @@ function problemText(e: unknown): string {
   return p?.kind ? `${p.kind}${p.detail ? `：${p.detail}` : ""}` : "出错了";
 }
 
+/** 快捷入口（右栏停在盘符列表时顶上的那几行） */
+export type QuickFolder = { label: string; path: string };
+
+/** 用户目录里不算"用户"的那几个 */
+const NOT_USER = new Set(["public", "default", "default user", "all users", "defaultapppool"]);
+
+/** 常用文件夹要认的名字：中文系统、英文系统都算上 */
+const QUICK_DIRS: { key: MsgKey; names: string[] }[] = [
+  { key: "files.qDownloads", names: ["下载", "Downloads", "Downloads ", "下载文件夹"] },
+  { key: "files.qDesktop", names: ["桌面", "Desktop"] },
+  { key: "files.qPictures", names: ["图片", "Pictures"] },
+  { key: "files.qDocuments", names: ["文档", "Documents"] },
+  { key: "files.qVideos", names: ["视频", "Videos"] },
+  { key: "files.qMusic", names: ["音乐", "Music"] },
+];
+
+/**
+ * 右栏停在盘符列表时要多列的常用文件夹（跟安卓那版一个路子）：
+ * 先找第一个盘（一般是 `C:`），从它的 `Users` 里挑第一个不是 Public/Default 的用户目录，
+ * 再看这个目录下有哪些常用文件夹，有哪个列哪个。
+ */
+async function quickFolders(
+  p: NonNullable<typeof api.pane>,
+  sid: number,
+  roots: PaneEntry[],
+  t: (k: MsgKey) => string,
+): Promise<QuickFolder[]> {
+  const drive = roots.find((e) => /^[A-Za-z]:$/.test(e.path));
+  if (!drive) return [];
+  let users: PaneListing;
+  try {
+    users = await p.remote(sid, `${drive.path}/Users`);
+  } catch {
+    return [];
+  }
+  const user = users.entries.find((e) => e.dir && !NOT_USER.has(e.name.trim().toLowerCase()));
+  if (!user) return [];
+  const home = `${drive.path}/Users/${user.name}`;
+  const out: QuickFolder[] = [{ label: t("files.qHome"), path: home }];
+  let inside: PaneListing;
+  try {
+    inside = await p.remote(sid, home);
+  } catch {
+    return out;
+  }
+  const dirs = inside.entries.filter((e) => e.dir);
+  for (const q of QUICK_DIRS) {
+    const hit = dirs.find((e) => q.names.includes(e.name));
+    if (hit) out.push({ label: t(q.key), path: `${home}/${hit.name}` });
+  }
+  return out;
+}
+
 /** 一栏 */
 function Pane(props: {
   title: string;
   listing: PaneListing | null;
   error: string | null;
   selected: Set<string>;
+  quick?: QuickFolder[];
   onSelect: (path: string, on: boolean) => void;
   onEnter: (path: string) => void;
   onUp: () => void;
@@ -59,6 +113,17 @@ function Pane(props: {
         <div className="pane-empty">{t("files.empty")}</div>
       ) : (
         <ul className="pane-list" role="list">
+          {props.quick?.map((q) => (
+            <li key={`quick:${q.path}`} className="pane-row quick">
+              <span className="pane-check" />
+              <button className="pane-name dir" onClick={() => props.onEnter(q.path)} title={q.path}
+                onDoubleClick={() => props.onEnter(q.path)}>
+                <span className="ellipsis">📁 {q.label}</span>
+              </button>
+              <button className="icon-btn" title={t("files.enter")} onClick={() => props.onEnter(q.path)}>→</button>
+            </li>
+          ))}
+          {props.quick && props.quick.length > 0 && <li className="pane-sep" aria-hidden="true" />}
           {listing.entries.map((e: PaneEntry) => (
             <li key={e.path} className={`pane-row ${selected.has(e.path) ? "on" : ""}`}>
               <input type="checkbox" checked={selected.has(e.path)} onClick={(ev) => ev.stopPropagation()}
@@ -228,6 +293,23 @@ export function TransferDialog({ code, sid, onClose }: {
     if (session != null) void loadRight("");
   }, [session, loadRight]);
 
+  // 右栏停在盘符列表时补上常用文件夹（进了具体目录就不显示）
+  const [quick, setQuick] = useState<QuickFolder[]>([]);
+  useEffect(() => {
+    if (!pane || session == null || !right || right.path) {
+      setQuick([]);
+      return;
+    }
+    let live = true;
+    void quickFolders(pane, session, right.entries, t).then(
+      (q) => live && setQuick(q),
+      () => live && setQuick([]),
+    );
+    return () => {
+      live = false;
+    };
+  }, [pane, session, right, t]);
+
   const pick = (set: Set<string>, path: string, on: boolean) => {
     const next = new Set(set);
     if (on) next.add(path);
@@ -301,6 +383,7 @@ export function TransferDialog({ code, sid, onClose }: {
             listing={right}
             error={rightError}
             selected={selRight}
+            quick={quick}
             onSelect={(p, on) => setSelRight((s) => pick(s, p, on))}
             onEnter={(p) => void loadRight(p)}
             onUp={() => up(right, (p) => void loadRight(p))}

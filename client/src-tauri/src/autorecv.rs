@@ -157,6 +157,9 @@ async fn save_file_to(
         match file.read(&mut buf).await {
             Ok(0) => break,
             Ok(n) => {
+                // 收大块的时候画面排的队、掉的帧是我们自己灌满链路造成的，不是网络变差：
+                // 不告诉码率控制，它会把码率按到地板（目标/6），传完还要十几秒才爬回来（见 flow::note_bulk）
+                airhand_link::flow::note_bulk();
                 use tokio::io::AsyncWriteExt;
                 if let Err(e) = out.write_all(&buf[..n]).await {
                     let _ = tokio::fs::remove_file(&part).await;
@@ -279,6 +282,8 @@ async fn save_file(offer: &RemoteOffer, entry: &FileEntry, rel: &str) -> anyhow:
         match file.read(&mut buf).await {
             Ok(0) => break,
             Ok(n) => {
+                // 同上：收文件的这段时间，画面掉帧是这条链路被自己占满的，别让码率控制当网络丢包
+                airhand_link::flow::note_bulk();
                 if let Err(e) = crate::recv::write(id, &buf[..n]) {
                     crate::recv::abort(id);
                     return Err(io(e));
