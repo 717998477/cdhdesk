@@ -552,6 +552,13 @@ impl Rate {
 
     /// 报告了最近的丢包率（见模块说明的"丢包"）：太多了就降
     fn on_loss(&mut self, loss: f64, now: Instant) {
+        // 大块数据（文件互传 / 磁盘）正占着链路：这时报上来的"没收到"是我们自己挤出来的，
+        // 不是网络变差。update() 里早有这个保护，这条漏了——所以一传文件码率照样被按到地板
+        // （目标/6），传完还要爬很久，用户看到的就是"1KB 的文本发过去画面也能卡住，只有重连才好"。
+        // 连着 loss 也不记：记下来会让 lossy() 一直挡住往上抬。
+        if bulk_recent() {
+            return;
+        }
         self.loss = Some((loss, now));
         if loss <= LOSS_HIGH || self.loss_cut.is_some_and(|t| now < t + LOSS_CUT_EVERY) {
             return;
