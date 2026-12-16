@@ -637,6 +637,7 @@ async fn send_file(
         served.fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
     }
     s.finish().map_err(|_| Stop::Broken)?;
+    crate::trace::line("lane", format!("发文件的那条流收尾：{} 字节", req.size));
     Ok(())
 }
 

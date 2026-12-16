@@ -64,6 +64,7 @@ pub mod secure;
 #[cfg(feature = "client")]
 pub mod tasks;
 #[cfg(feature = "client")]
+pub mod trace;
 pub mod transport;
 pub mod udp;
 pub mod wire;

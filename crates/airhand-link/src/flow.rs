@@ -395,8 +395,19 @@ impl FlowState {
         if frames >= 20 {
             let stalled = u64::from(report.stalled) + u64::from(prior.stalled);
             let clean = 1.0 - stalled as f64 / frames as f64;
-            self.rate
-                .on_loss(1.0 - clean.powf(1.0 / self.packets_per_frame), now);
+            let loss = 1.0 - clean.powf(1.0 / self.packets_per_frame);
+            crate::trace::line(
+                "loss",
+                format!(
+                    "报告 帧 {frames} 停 {stalled} | 折算丢包 {:.1}% | 估计 {} 应用 {} 目标 {}{}",
+                    loss * 100.0,
+                    self.rate.estimate as u32,
+                    self.rate.applied,
+                    self.rate.target,
+                    if bulk_recent() { " [传文件中]" } else { "" }
+                ),
+            );
+            self.rate.on_loss(loss, now);
         }
     }
 
@@ -581,6 +592,27 @@ impl Rate {
     }
 
     fn update(&mut self, now: Instant, s: Signals) -> Verdict {
+        let verdict = self.decide(now, s);
+        if !matches!(verdict, Verdict::Keep) {
+            crate::trace::line(
+                "rate",
+                format!(
+                    "判决 {verdict:?} | 排队 {:.0}ms 挡过 {:?} 带宽 {:?} 实用 {:?} srtt {:.0}ms | 估计 {} 应用 {} 目标 {}",
+                    s.standing,
+                    s.blocked,
+                    s.busy.map(|v| v as u32),
+                    s.used.map(|v| v as u32),
+                    s.srtt,
+                    self.estimate as u32,
+                    self.applied,
+                    self.target
+                ),
+            );
+        }
+        verdict
+    }
+
+    fn decide(&mut self, now: Instant, s: Signals) -> Verdict {
         // 大块数据（磁盘 / 文件互传）正在占着链路：这段的排队和停顿都是它造成的，不是网络变差。
         // 以前这里照降不误，码率被按到地板（目标/6）之后要十几秒才爬回来，用户看到的就是
         // "传完文件画面还是几帧、断开重连才好"

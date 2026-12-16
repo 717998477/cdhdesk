@@ -123,6 +123,10 @@ impl Feedback {
 
     /// 告诉被控端该路视频收完和等待重传的帧数。
     fn report(&self, stream: u8, report: VideoReport) {
+        crate::trace::line(
+            "report",
+            format!("上报 第 {stream} 路 帧 {} 停 {}", report.frames, report.stalled),
+        );
         self.out
             .send(&ControllerDatagram::Report { report, stream });
     }
