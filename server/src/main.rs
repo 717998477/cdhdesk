@@ -1,7 +1,7 @@
 //! Airhand 中转服务器。
 //!
 //! 环境变量：
-//! * `AIRHAND_LISTEN`        监听地址，默认 `0.0.0.0:4433`（UDP）
+//! * `AIRHAND_LISTEN`        监听地址，默认 `[::]:4433`（UDP 双栈，不可用时回退 IPv4）
 //! * `AIRHAND_CERT`          证书路径，默认 `data/cert.pem`，`data` 是服务端程序旁边的文件夹（不存在则自动创建，证书不存在则自动生成）
 //! * `AIRHAND_KEY`           私钥路径，默认 `data/key.pem`（同上）
 //! * `AIRHAND_DB`            SQLite 数据库（固定控制码的绑定表、作废了的控制码，见 [`codes`]），默认和证书放在同一个目录（默认 `data/airhand.db`）
@@ -30,7 +30,7 @@ mod broker;
 mod codes;
 mod tls;
 
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -115,6 +115,22 @@ pub fn server_config(
     Ok(cfg)
 }
 
+/// 两个地址族共用一个 QUIC 端点和一份控制码登记。显式指定的地址绝不改绑到别处。
+fn bind_relay(configured: &str, default_port: u16) -> Result<UdpSocket> {
+    use airhand_link::udp::bind;
+    if !configured.is_empty() {
+        let addr: SocketAddr = configured.parse().context("invalid AIRHAND_LISTEN")?;
+        return bind(addr, addr.is_ipv6() && addr.ip().is_unspecified())
+            .with_context(|| format!("can't listen on {addr}"));
+    }
+    bind((Ipv6Addr::UNSPECIFIED, default_port).into(), true)
+        .or_else(|e| {
+            tracing::warn!("dual-stack UDP is unavailable ({e}), trying IPv4");
+            bind((Ipv4Addr::UNSPECIFIED, default_port).into(), false)
+        })
+        .with_context(|| format!("can't listen on UDP port {default_port}"))
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
@@ -123,9 +139,6 @@ async fn main() -> Result<()> {
         )
         .init();
 
-    let listen: SocketAddr = env_or("AIRHAND_LISTEN", "0.0.0.0:4433")
-        .parse()
-        .context("invalid AIRHAND_LISTEN")?;
     let data_dir = default_data_dir();
     let cert_path = env_path("AIRHAND_CERT", data_dir.join("cert.pem"));
     let key_path = env_path("AIRHAND_KEY", data_dir.join("key.pem"));
@@ -179,8 +192,8 @@ async fn main() -> Result<()> {
     );
 
     // 收发缓冲区调大了的 socket（见 airhand_link::udp；Linux 上还要在宿主机上调大 net.core.rmem_max / wmem_max）
-    let socket = airhand_link::udp::bind(listen, false)
-        .with_context(|| format!("can't listen on {listen}"))?;
+    let socket = bind_relay(&env_or("AIRHAND_LISTEN", ""), 4433)?;
+    let listen = socket.local_addr()?;
     let runtime = quinn::default_runtime().context("no async runtime")?;
     let endpoint = Endpoint::new(
         EndpointConfig::default(),
@@ -344,8 +357,17 @@ async fn shutdown_signal() {
 }
 
 #[cfg(test)]
-mod size_tests {
+mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_relay_bindings_are_respected() {
+        let socket = bind_relay("127.0.0.1:0", 4433).unwrap();
+        assert_eq!(socket.local_addr().unwrap().ip(), Ipv4Addr::LOCALHOST);
+        assert!(bind_relay("not an address", 0).is_err());
+        let socket = bind_relay("", 0).unwrap();
+        assert!(socket.local_addr().unwrap().ip().is_unspecified());
+    }
 
     #[test]
     fn sizes() {

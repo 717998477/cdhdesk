@@ -113,6 +113,9 @@ const MAX_PENDING = 128;
 export class ConsoleLink {
   private readonly url: () => Promise<string>;
   private readonly worker: Worker;
+  private readonly pingTimer: ReturnType<typeof setInterval>;
+  private retryTimer?: ReturnType<typeof setTimeout>;
+  private disposed = false;
   private connected = false;
   private retries = 0;
   private nextId = 1;
@@ -141,14 +144,27 @@ export class ConsoleLink {
     this.worker = new ConsoleWorker();
     this.worker.onmessage = (e: MessageEvent<FromWorker>) => this.onWorker(e.data);
     void this.open();
-    setInterval(() => void this.ping(), PING_MS);
+    this.pingTimer = setInterval(() => void this.ping(), PING_MS);
+  }
+
+  /** 不再使用的附加服务器：停止重试，释放 Worker 和它的 WebSocket。 */
+  dispose() {
+    if (this.disposed) return;
+    this.disposed = true;
+    clearInterval(this.pingTimer);
+    clearTimeout(this.retryTimer);
+    this.statusListeners.clear();
+    this.onlineListeners.clear();
+    this.worker.terminate();
+    this.onClose();
   }
 
   // ───────────────────────── 连接 ─────────────────────────
 
   private async open() {
     try {
-      this.post({ t: "open", url: await this.url() });
+      const url = await this.url();
+      if (!this.disposed) this.post({ t: "open", url });
     } catch (e) {
       console.warn("can't get the console's address", e);
       this.reopen();
@@ -156,9 +172,10 @@ export class ConsoleLink {
   }
 
   private reopen() {
+    if (this.disposed) return;
     const delay = Math.min(500 * 2 ** this.retries, RECONNECT_MAX_MS);
     this.retries++;
-    setTimeout(() => void this.open(), delay);
+    this.retryTimer = setTimeout(() => void this.open(), delay);
   }
 
   private onClose() {
@@ -237,6 +254,7 @@ export class ConsoleLink {
   // ───────────────────────── 收到的 ─────────────────────────
 
   private onWorker(m: FromWorker) {
+    if (this.disposed) return;
     switch (m.t) {
       case "open": {
         this.connected = true;

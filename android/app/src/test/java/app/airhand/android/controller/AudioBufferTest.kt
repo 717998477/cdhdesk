@@ -68,6 +68,19 @@ class AudioBufferTest {
     }
 
     @Test
+    fun stereoBlocksCrossTheRingBoundaryWithoutRepeatingSamples() {
+        val buffer = AudioBuffer(rate = 1000)
+        // 每包 63 帧，环形缓冲 2000 帧，读写都会跨过末尾。首包有渐入，从第二包开始逐个比对。
+        val out = ShortArray(126)
+        repeat(70) { i ->
+            val pcm = ShortArray(126) { (i * 126 + it).toShort() }
+            buffer.push(pcm, pcm.size, i == 0, i * 63_000L)
+            assertEquals(i * 63_000L, buffer.pull(out, finishBurst = true)!!.hostUs)
+            if (i > 0) assertArrayEquals(pcm, out)
+        }
+    }
+
+    @Test
     fun extraDelayRebuffersAndReportsOnlyAppliedDelay() {
         val buffer = AudioBuffer()
         repeat(3) { buffer.push(packet(), 1920, it == 0, it * 20_000L) }

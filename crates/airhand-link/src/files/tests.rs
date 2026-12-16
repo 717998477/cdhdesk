@@ -142,6 +142,27 @@ async fn next_offer(pair: &mut Pair) -> RemoteOffer {
         .unwrap()
 }
 
+#[tokio::test]
+async fn view_only_revokes_offers_and_resume_requires_a_new_copy() {
+    let mut pair = pair(None).await;
+    let data = bytes::Bytes::from_static(b"clipboard");
+    let first = pair.giver.offer_image(data.clone()).unwrap();
+    let old = next_offer(&mut pair).await;
+    pair.giver.set_paused(true);
+    pair.taker.set_paused(true);
+    assert!(!pair.giver.awaiting_ready());
+    assert!(pair.giver.offer_image(data.clone()).is_none());
+    assert!(!old.is_current());
+    assert!(read_all(&mut old.image().unwrap()).await.is_err());
+    pair.giver.set_paused(false);
+    pair.taker.set_paused(false);
+    assert!(read_all(&mut old.image().unwrap()).await.is_err());
+    let second = pair.giver.offer_image(data.clone()).unwrap();
+    assert!(second > first);
+    let new = next_offer(&mut pair).await;
+    assert_eq!(read_all(&mut new.image().unwrap()).await.unwrap(), data);
+}
+
 /// 图片内容走文件流（可以比大块帧还大）；同名的普通 PNG 文件没有图片标记，不会被自动取回。
 #[tokio::test]
 async fn clipboard_bitmap_and_copied_png_file_are_distinct() {

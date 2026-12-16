@@ -34,6 +34,7 @@ function Tile({ s }: { s: RemoteSession }) {
   const t = useT();
   useSession(s);
   const name = useSessionTitle(s);
+  const relay = useStore((st) => st.servers.length > 1 && (st.servers.find((r) => r.server === s.server)?.name || s.server));
   return (
     <article className={`tile ${s.state}`}>
       <div className="tile-screen">
@@ -53,14 +54,16 @@ function Tile({ s }: { s: RemoteSession }) {
       <div className="tile-bar">
         <span className={`dot ${s.state}`} aria-hidden="true" />
         <span className="tile-name">{s.appWindow?.title ?? name}</span>
+        {relay && <span className="muted small ellipsis relay-name">{relay}</span>}
         {s.viewOnly && <span className="badge">{t("connect.viewOnly")}</span>}
+        {s.extension && <span className="badge">{t("connect.extension")}</span>}
         <span className="muted small tile-stats">{s.state === "live" ? sessionStateText(s) : fmtCode(s.code)}</span>
       </div>
       <button
         type="button"
         className="tile-open"
-        aria-label={`${t("grid.open")} ${name} ${fmtCode(s.code)}`}
-        title={t("grid.open")}
+        aria-label={`${t("grid.open")} ${name} ${fmtCode(s.code)}${relay ? ` · ${s.server}` : ""}`}
+        title={relay ? `${t("grid.open")} · ${s.server}` : t("grid.open")}
         onClick={() => store.setView(s.id)}
       />
       <button

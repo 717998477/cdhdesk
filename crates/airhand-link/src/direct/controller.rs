@@ -7,16 +7,19 @@
 //! 用哪一条由这边决定，选中之后马上在上面开控制通道、其余的关掉，被控端认的是先开了流的那一条（见 [`super::host`]）。
 
 use std::net::SocketAddr;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use airhand_proto::SessionLane;
-use airhand_proto::session::DirectOffer;
-use anyhow::Result;
+use airhand_proto::handshake::RoutePolicy;
+use airhand_proto::session::{DirectOffer, PathReport, PathState};
 use quinn::{Connection, Endpoint};
+use serde::Serialize;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tracing::{debug, info, warn};
 
+use super::socket::Listening;
 use super::tls::{Cert, SERVER_NAME, client_config};
 use super::{Paths, Punch, candidates, usable};
 use crate::lanes::{Feed, accept_direct, open_lane};
@@ -24,8 +27,129 @@ use crate::lanes::{Feed, accept_direct, open_lane};
 /// 最多花这么久连被控端的直连（被控端那边也在等这么久）
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 
+/// UI 只拿到地址族和测量结果，不能从诊断里取出 IP、打洞标记或证书。
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RouteStats {
+    pub policy: RoutePolicy,
+    pub state: PathState,
+    pub round: u32,
+    pub local_observed: Option<u8>,
+    pub peer_observed: Option<u8>,
+    pub family: Option<u8>,
+    pub relay_ms: Option<f32>,
+    pub direct_ms: Option<f32>,
+}
+
+#[derive(Clone)]
+pub(crate) struct Diagnostics {
+    policy: RoutePolicy,
+    started: Instant,
+    current: Arc<Mutex<RouteStats>>,
+}
+
+impl Diagnostics {
+    pub fn new(policy: RoutePolicy) -> Self {
+        let state = if policy == RoutePolicy::RelayOnly {
+            PathState::RelayOnly
+        } else {
+            PathState::Waiting
+        };
+        Self {
+            policy,
+            started: Instant::now(),
+            current: Arc::new(Mutex::new(RouteStats {
+                policy,
+                state,
+                round: 0,
+                family: None,
+                local_observed: None,
+                peer_observed: None,
+                relay_ms: None,
+                direct_ms: None,
+            })),
+        }
+    }
+
+    fn begin(&self, offer: &DirectOffer, local: u8) {
+        *self.current.lock().unwrap() = RouteStats {
+            policy: self.policy,
+            state: PathState::Punching,
+            round: offer.round,
+            local_observed: Some(local),
+            peer_observed: offer.observed.filter(|v| (1..=3).contains(v)),
+            family: None,
+            relay_ms: None,
+            direct_ms: None,
+        };
+    }
+
+    fn failed(&self, state: PathState) {
+        let mut s = self.current.lock().unwrap();
+        // 任一方向有带本轮标记的包到达，就不能报成两边都没收到。
+        if state != PathState::PunchFailed
+            || !matches!(
+                s.state,
+                PathState::HandshakeFailed | PathState::NoAnswer | PathState::Unavailable
+            )
+        {
+            s.state = state;
+        }
+        s.family = None;
+        s.relay_ms = None;
+        s.direct_ms = None;
+    }
+
+    pub fn report(&self, report: PathReport) {
+        let mut s = self.current.lock().unwrap();
+        if s.policy == RoutePolicy::RelayOnly
+            || report.round != s.round
+            || (s.state == PathState::Lost && s.family.is_none())
+        {
+            return;
+        }
+        match report.state {
+            PathState::PunchFailed
+                if matches!(s.state, PathState::HandshakeFailed | PathState::Unavailable) =>
+            {
+                return;
+            }
+            PathState::NoAnswer
+            | PathState::Unavailable
+            | PathState::PunchFailed
+            | PathState::HandshakeFailed
+                if s.family.is_none() => {}
+            PathState::Direct
+            | PathState::Measuring
+            | PathState::RelayFaster
+            | PathState::Standby
+            | PathState::Lost
+                if s.family.is_some() => {}
+            _ => return,
+        }
+        s.state = report.state;
+        s.relay_ms = report.relay_us.map(|us| us as f32 / 1000.);
+        s.direct_ms = report.direct_us.map(|us| us as f32 / 1000.);
+    }
+
+    pub fn snapshot(&self, direct: bool) -> RouteStats {
+        let mut s = *self.current.lock().unwrap();
+        // 诊断可能比媒体选路通知先到或后到，不能把它当作已经换路的依据。
+        if direct {
+            s.state = PathState::Direct;
+        } else if s.state == PathState::Direct {
+            s.state = PathState::Standby;
+        } else if s.state == PathState::Waiting && self.started.elapsed() > Duration::from_secs(12)
+        {
+            s.state = PathState::Unavailable;
+        }
+        s
+    }
+}
+
 /// 控制端会话的直连任务要的东西
 pub(crate) struct Session {
+    pub diagnostics: Diagnostics,
     pub endpoint: Endpoint,
     pub punch: Punch,
     pub session_id: u64,
@@ -44,6 +168,7 @@ pub(crate) struct Session {
 /// 会话的直连任务（见模块说明）。被控端不再发候选地址（会话结束）时返回
 pub(crate) async fn run(s: Session) {
     let Session {
+        diagnostics,
         endpoint,
         punch,
         session_id,
@@ -53,14 +178,21 @@ pub(crate) async fn run(s: Session) {
         mut offers,
         answer,
     } = s;
+    // 即使旧被控端仍发来提议，也不枚举地址、不回答、不打洞。
+    if diagnostics.policy == RoutePolicy::RelayOnly {
+        return;
+    }
     let cert = match Cert::generate() {
         Ok(c) => c,
         Err(e) => {
+            diagnostics.failed(PathState::Unavailable);
             warn!(session_id, "direct paths are unavailable: {e:#}");
             return;
         }
     };
-    let mut next: Option<DirectOffer> = None;
+    // 与被控端并行观察另一地址族，避免不可达时双方各等一次超时。
+    // candidates 会复用短期缓存。仅中转已在上面返回。
+    let (_, mut next) = tokio::join!(punch.mapped(&endpoint), offers.recv());
     loop {
         let offer = match next.take() {
             Some(o) => o,
@@ -69,7 +201,9 @@ pub(crate) async fn run(s: Session) {
                 None => return,
             },
         };
-        let ours = candidates(&endpoint, paths.relay(), observed, offer.round).await;
+        let (ours, families) =
+            candidates(&endpoint, &punch, paths.relay(), observed, offer.round).await;
+        diagnostics.begin(&offer, families);
         debug!(session_id, round = offer.round, ?ours, theirs = ?offer.addrs, "the host offers a direct path");
         let addrs = usable(&offer.addrs, &endpoint);
         let conn = {
@@ -79,9 +213,10 @@ pub(crate) async fn run(s: Session) {
                 addrs: ours,
                 cert: cert.fingerprint,
                 punch: Some(listening.token),
+                observed: Some(families),
             });
             tokio::select! {
-                c = connect(&endpoint, &cert, offer.cert, &addrs, &mut listening.learned) => c,
+                c = connect(&endpoint, &cert, &offer, &addrs, &punch, &mut listening) => c,
                 // 被控端已经开始下一轮了
                 o = offers.recv() => {
                     next = o;
@@ -92,8 +227,14 @@ pub(crate) async fn run(s: Session) {
         };
         let conn = match conn {
             Ok(c) => c,
-            Err(e) => {
-                debug!(session_id, "no direct path this round: {e:#}");
+            Err(state) => {
+                diagnostics.failed(state);
+                info!(
+                    session_id,
+                    round = offer.round,
+                    ?state,
+                    "no direct path this round"
+                );
                 continue;
             }
         };
@@ -101,6 +242,7 @@ pub(crate) async fn run(s: Session) {
         let send = match open_lane(&conn, session_id, SessionLane::Control).await {
             Ok(s) => s,
             Err(e) => {
+                diagnostics.failed(PathState::HandshakeFailed);
                 debug!(session_id, "can't open the direct lanes: {e:#}");
                 conn.close(0u32.into(), b"lanes");
                 continue;
@@ -112,10 +254,21 @@ pub(crate) async fn run(s: Session) {
         let mut tasks = JoinSet::new();
         tasks.spawn(accept_direct(conn.clone(), session_id, feed.clone(), None));
         tasks.spawn(paths.attach(conn.clone(), send));
+        {
+            let mut s = diagnostics.current.lock().unwrap();
+            // 新被控端还会发测量进度。旧端没有诊断时也能准确显示“已建立，未选用”。
+            s.state = PathState::Standby;
+            s.family = Some(if super::canonical(conn.remote_address()).is_ipv4() {
+                4
+            } else {
+                6
+            });
+        }
         tokio::select! {
             e = conn.closed() => info!(session_id, "direct path closed: {e}"),
             o = offers.recv() => next = o,
         }
+        diagnostics.failed(PathState::Lost);
         paths.detach();
         drop(tasks);
         conn.close(0u32.into(), b"closed");
@@ -131,12 +284,17 @@ pub(crate) async fn run(s: Session) {
 async fn connect(
     endpoint: &Endpoint,
     cert: &Cert,
-    host: [u8; 32],
+    host: &DirectOffer,
     addrs: &[SocketAddr],
-    learned: &mut mpsc::Receiver<SocketAddr>,
-) -> Result<Connection> {
-    anyhow::ensure!(!addrs.is_empty(), "the host has no usable address");
-    let config = client_config(cert, host)?;
+    punch: &Punch,
+    listening: &mut Listening<'_>,
+) -> Result<Connection, PathState> {
+    if addrs.is_empty() {
+        return Err(PathState::Unavailable);
+    }
+    let config = client_config(cert, host.cert).map_err(|_| PathState::Unavailable)?;
+    let mut shots = punch.shots(addrs, host.punch);
+    let mut handshake = false;
     let mut attempts = JoinSet::new();
     let dial = |addr| {
         let connecting = endpoint.connect_with(config.clone(), addr, SERVER_NAME);
@@ -150,16 +308,25 @@ async fn connect(
     loop {
         tokio::select! {
             // 原候选都已失败也继续等打洞包，不能因某个地址立即报错就取消其他尝试。
-            Some(addr) = learned.recv() => {
+            addr = shots.next(&mut listening.learned) => {
                 debug!(%addr, "trying the observed direct peer port");
                 attempts.spawn(dial(addr));
             }
             Some(done) = attempts.join_next() => match done {
                 Ok(Ok(conn)) => return Ok(conn),
-                Ok(Err(e)) => debug!("direct candidate failed: {e:#}"),
+                Ok(Err(e)) => {
+                    handshake |= matches!(e.downcast_ref::<quinn::ConnectionError>(),
+                        Some(quinn::ConnectionError::TransportError(_) | quinn::ConnectionError::ConnectionClosed(_)
+                            | quinn::ConnectionError::ApplicationClosed(_) | quinn::ConnectionError::VersionMismatch));
+                    debug!("direct candidate failed: {e:#}");
+                }
                 Err(e) => debug!("direct candidate task failed: {e}"),
             },
-            _ = &mut deadline => anyhow::bail!("timed out connecting the direct path"),
+            _ = &mut deadline => return Err(if handshake || listening.heard() {
+                PathState::HandshakeFailed
+            } else {
+                PathState::PunchFailed
+            }),
         }
     }
 }
@@ -169,6 +336,103 @@ mod tests {
     use super::*;
     use crate::direct::{bind, canonical, tls};
     use quinn::EndpointConfig;
+
+    #[test]
+    fn diagnostics_use_evidence_from_both_ends_and_ignore_stale_reports() {
+        let diag = Diagnostics::new(RoutePolicy::Auto);
+        let mut offer = DirectOffer {
+            round: 1,
+            addrs: vec![],
+            cert: [0; 32],
+            punch: None,
+            observed: Some(3),
+        };
+        let mut report = PathReport {
+            round: 1,
+            state: PathState::HandshakeFailed,
+            relay_us: None,
+            direct_us: None,
+        };
+        diag.begin(&offer, 1);
+        diag.failed(PathState::PunchFailed);
+        assert_eq!(diag.snapshot(false).state, PathState::PunchFailed);
+        diag.report(report);
+        diag.failed(PathState::PunchFailed);
+        assert_eq!(diag.snapshot(false).state, PathState::HandshakeFailed);
+        offer.round += 1;
+        diag.begin(&offer, 3);
+        diag.report(report);
+        assert_eq!(diag.snapshot(false).state, PathState::Punching);
+        diag.current.lock().unwrap().family = Some(6);
+        report.round = 2;
+        report.state = PathState::RelayFaster;
+        report.relay_us = Some(9_500);
+        diag.report(report);
+        assert_eq!(diag.snapshot(false).state, PathState::RelayFaster);
+        assert_eq!(diag.snapshot(false).relay_ms, Some(9.5));
+        assert_eq!(diag.snapshot(true).state, PathState::Direct);
+        diag.failed(PathState::Lost);
+        diag.report(report);
+        assert_eq!(diag.snapshot(false).state, PathState::Lost);
+        assert_eq!(diag.snapshot(false).relay_ms, None);
+    }
+
+    /// 一个沉默的 UDP 端口和一个只回打洞包、不能完成 QUIC 的端口应得到不同的诊断。
+    #[tokio::test]
+    async fn silent_and_punch_only_peers_are_not_the_same_failure() {
+        let local = SocketAddr::from(([127, 0, 0, 1], 0));
+        let (socket, punch, runtime) = bind(local).unwrap();
+        let ep =
+            Endpoint::new_with_abstract_socket(Default::default(), None, socket, runtime).unwrap();
+        let cert = Cert::generate().unwrap();
+        for reply in [false, true] {
+            let peer = tokio::net::UdpSocket::bind(local).await.unwrap();
+            let addrs = [peer.local_addr().unwrap()];
+            let mut listener = punch.listen(&addrs);
+            let token = listener.token;
+            let offer = DirectOffer {
+                round: 1,
+                addrs: addrs.to_vec(),
+                cert: [1; 32],
+                punch: Some([3; 16]),
+                observed: None,
+            };
+            let dial = connect(&ep, &cert, &offer, &addrs, &punch, &mut listener);
+            tokio::pin!(dial);
+            let receive = async {
+                let mut packet = [0; 1500];
+                loop {
+                    let (n, from) = peer.recv_from(&mut packet).await.unwrap();
+                    if n != 20 {
+                        continue;
+                    }
+                    assert_eq!(&packet[4..n], &[3; 16]);
+                    if reply {
+                        packet[4..n].copy_from_slice(&token);
+                        peer.send_to(&packet[..n], from).await.unwrap();
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                    break;
+                }
+            };
+            tokio::select! {
+                _ = &mut dial => panic!("missing controller punch"),
+                _ = receive => {}
+            }
+            tokio::time::pause();
+            tokio::time::advance(CONNECT_TIMEOUT).await;
+            let failure = dial.await.unwrap_err();
+            tokio::time::resume();
+            assert_eq!(
+                failure,
+                if reply {
+                    PathState::HandshakeFailed
+                } else {
+                    PathState::PunchFailed
+                }
+            );
+        }
+    }
 
     /// 模拟被控端连中转和连控制端时 NAT 映射到不同端口：唯一公告的端口不应答，
     /// 必须从同一个 UDP socket 读出打洞包的来源，才能用真正的 QUIC 双向认证连上。
@@ -195,17 +459,30 @@ mod tests {
         let advertised = [stale.local_addr().unwrap()];
         let mut listening = punch.listen(&advertised);
         let token = listening.token;
+        let offer = DirectOffer {
+            round: 1,
+            addrs: advertised.to_vec(),
+            cert: host_cert.fingerprint,
+            punch: Some(rand::random()),
+            observed: Some(1),
+        };
+        // 被控端拿到的控制端端口也过期了。必须能从控制端回打的同一 socket 学到真实端口。
+        let mut host_listener = sender.listen_with(offer.punch.unwrap(), &advertised);
+        let mut shots = sender.shots(&advertised, Some(token));
         let dial = connect(
             &controller,
             &cert,
-            host_cert.fingerprint,
+            &offer,
             &advertised,
-            &mut listening.learned,
+            &punch,
+            &mut listening,
         );
         let accept = async {
             let mut buf = [0; 1500];
             stale.recv_from(&mut buf).await.unwrap();
             sender.send(to, Some(token));
+            let learned = shots.next(&mut host_listener.learned).await;
+            assert_eq!(learned, to);
             host.accept().await.unwrap().await.unwrap()
         };
         let (conn, peer) =

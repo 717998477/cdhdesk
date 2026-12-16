@@ -9,6 +9,7 @@ import app.airhand.android.BuildConfig
 import app.airhand.android.core.Codec
 import app.airhand.android.core.Preset
 import app.airhand.android.core.Quality
+import app.airhand.android.core.RoutePolicy
 import app.airhand.android.core.UpdateChannel
 import app.airhand.android.core.optStringOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -43,6 +44,19 @@ internal object JsonFile {
     }
 }
 
+/** 与 res/xml/locales_config.xml 一致。空标签表示跟随系统，不是固定用系统当前的语言。 */
+enum class AppLanguage(val tag: String) {
+    SYSTEM(""), ENGLISH("en"), CHINESE("zh-CN");
+
+    companion object {
+        fun of(tag: String?) = when (tag?.substringBefore('-')) {
+            "en" -> ENGLISH
+            "zh" -> CHINESE
+            else -> SYSTEM
+        }
+    }
+}
+
 /** 操作方式：自动（电脑用触控板，手机用触屏）/ 触控板 / 触屏 */
 enum class TouchMode(val id: String) {
     AUTO("auto"), TRACKPAD("trackpad"), TOUCH("touch");
@@ -52,12 +66,12 @@ enum class TouchMode(val id: String) {
     }
 }
 
-/** 电视上画面怎样放进屏幕：完整显示（比例不同时有黑边）/ 铺满（保持比例，裁掉超出的部分）/ 拉伸（填满，不保持比例） */
+/** 电视上画面怎样放进屏幕：自动裁黑边 / 完整显示 / 铺满（保持比例，裁掉超出的部分）/ 拉伸 */
 enum class ScaleMode(val id: String) {
-    FIT("fit"), FILL("fill"), STRETCH("stretch");
+    AUTO("auto"), FIT("fit"), FILL("fill"), STRETCH("stretch");
 
     companion object {
-        fun of(id: String?) = entries.firstOrNull { it.id == id } ?: FIT
+        fun of(id: String?) = entries.firstOrNull { it.id == id } ?: AUTO
     }
 }
 
@@ -73,6 +87,7 @@ enum class WheelMode(val id: String) {
 data class Settings(
     /** 中转服务器 host:port */
     val server: String = BuildConfig.DEFAULT_SERVER,
+    val route: RoutePolicy = RoutePolicy.AUTO,
     /** 服务器证书指纹，空字符串表示第一次连上时记下服务器的证书（[trustedFp]），之后只认它 */
     val fingerprint: String = BuildConfig.DEFAULT_SERVER_FP,
     /** 没有填指纹时，第一次连上服务器时记下的指纹（Rust 的 serverTrust 事件），和记下它时的服务器地址 */
@@ -80,6 +95,8 @@ data class Settings(
     val trustedFp: String = "",
     /** 告诉对方的本机名称，空字符串表示用系统里的设备名称 */
     val deviceName: String = "",
+    /** Android 12 及以下的界面语言；Android 13 起由系统保存。 */
+    val language: AppLanguage = AppLanguage.SYSTEM,
     val fps: Int = Preset.DEFAULT.fps,
     val kbps: Int = Preset.DEFAULT.kbps,
     val maxShort: Int = Preset.DEFAULT.maxShort,
@@ -92,14 +109,14 @@ data class Settings(
     /** 视频编码格式：空字符串表示自动（双方都支持的压缩率最高的格式），否则是 `Codec.wire` */
     val codec: String = "",
     /** 电视上画面的缩放方式 */
-    val tvScale: ScaleMode = ScaleMode.FIT,
+    val tvScale: ScaleMode = ScaleMode.AUTO,
     /** 控制手机时显示返回 / 主页 / 最近任务按钮 */
     val navKeys: Boolean = true,
     /** 远程画面上方显示状态信息（走的路、编码格式、帧率、分辨率、码率、解码器、解码耗时、延迟、抖动、卡顿帧） */
     val showStats: Boolean = false,
     /** 手机上的远程画面跟着手机的方向（重力感应）横 / 竖；关掉时跟着对方的画面走。菜单里都可以手动换 */
     val autoRotate: Boolean = true,
-    /** 双击悬浮圆钮直接呼出或收起虚拟键盘（单击仍打开菜单） */
+    /** 双击侧边线直接呼出或收起虚拟键盘（单击仍打开菜单） */
     val doubleTapKeyboard: Boolean = false,
     /**
      * 对方把光标画进了画面里时（拖动、缩放窗口等）也画本机的光标：跟手，只是和画面里的那个一起有两个。
@@ -143,6 +160,9 @@ data class Settings(
     val preferTerminal: Boolean = false,
     /** 首页选择了仅观看，输入控制码和点设备都按这个方式连接。 */
     val preferViewOnly: Boolean = false,
+    /** 共享本机时只允许观看，与作为控制端时的连接偏好无关。 */
+    val hostViewOnly: Boolean = false,
+    val preferExtension: Boolean = false,
 ) {
     fun quality(effective: Codec = Codec.fromWire(codec) ?: Codec.H264) =
         Quality(fps, kbps, maxShort, adaptive, effective)
@@ -159,10 +179,12 @@ data class Settings(
 
     fun toJson(): JSONObject = JSONObject()
         .put("server", server)
+        .put("route", route.wire)
         .put("fingerprint", fingerprint)
         .put("trustedServer", trustedServer)
         .put("trustedFp", trustedFp)
         .put("deviceName", deviceName)
+        .put("language", language.tag.ifEmpty { null })
         .put("preset", (Preset.match(quality()) ?: Preset.DEFAULT).id)
         .put("fps", fps)
         .put("bitrateKbps", kbps)
@@ -193,6 +215,8 @@ data class Settings(
         .put("terminalHaptics", terminalHaptics)
         .put("preferTerminal", preferTerminal)
         .put("preferViewOnly", preferViewOnly)
+        .put("hostViewOnly", hostViewOnly)
+        .put("preferExtension", preferExtension)
 
     companion object {
         const val WHEEL_SPEED_MIN = 5
@@ -204,7 +228,7 @@ data class Settings(
         /** 存着的双指滑动速度认到多少（屏幕密度 5 的上限）；这台能设到多少见 Gestures.maxScrollPercent */
         const val TOUCH_SCROLL_MAX = 1000
 
-        /** 远程终端的字号（和终端页面 client/mobile-terminal/terminal.js 的 FONT_MIN / FONT_MAX 一样） */
+        /** 远程终端的字号（dp） */
         const val TERMINAL_FONT_MIN = 8
         const val TERMINAL_FONT_MAX = 28
         const val TERMINAL_FONT_DEFAULT = 13
@@ -215,10 +239,12 @@ data class Settings(
             val tips = o.optJSONArray("tipsSeen")
             return Settings(
                 server = o.optString("server", d.server).ifBlank { d.server },
+                route = RoutePolicy.of(o.optStringOrNull("route")),
                 fingerprint = o.optString("fingerprint", d.fingerprint),
                 trustedServer = o.optString("trustedServer", ""),
                 trustedFp = o.optString("trustedFp", ""),
                 deviceName = o.optString("deviceName", ""),
+                language = AppLanguage.of(o.optStringOrNull("language")),
                 fps = o.optInt("fps", preset.fps).takeIf { it in Quality.FPS } ?: preset.fps,
                 kbps = o.optInt("bitrateKbps", preset.kbps).takeIf { it in Quality.KBPS } ?: preset.kbps,
                 maxShort = o.optInt("maxShort", preset.maxShort).takeIf(Quality::validShort) ?: preset.maxShort,
@@ -249,6 +275,8 @@ data class Settings(
                 terminalHaptics = o.optBoolean("terminalHaptics", d.terminalHaptics),
                 preferTerminal = o.optBoolean("preferTerminal", d.preferTerminal),
                 preferViewOnly = o.optBoolean("preferViewOnly", d.preferViewOnly),
+                hostViewOnly = o.optBoolean("hostViewOnly", d.hostViewOnly),
+                preferExtension = o.optBoolean("preferExtension", d.preferExtension),
             )
         }
     }

@@ -440,7 +440,7 @@ async fn e2e_roundtrip() {
             }
             HostMsg::Bye(reason) => panic!("意外的 Bye: {reason:?}"),
             // 这个协议级的控制端不建直连（不回答，被控端就一直走中转）
-            HostMsg::Direct(_) | HostMsg::MediaPath { .. } => {}
+            HostMsg::Direct(_) | HostMsg::MediaPath { .. } | HostMsg::PathReport(_) => {}
             // 剪贴板里的文件：这个测试不管（见 airhand_link::files 的测试、服务器的测试）
             HostMsg::Files(_) => {}
             HostMsg::Displays { displays, .. } => {
@@ -455,7 +455,10 @@ async fn e2e_roundtrip() {
             }
             // 防窥模式（装了虚拟显示器驱动的 Windows、有辅助功能权限的 macOS 被控端能开）：这个测试不开
             HostMsg::Privacy { state, detail } => println!("防窥模式: {state:?} {detail:?}"),
-            HostMsg::Extension { state } => println!("无线扩展屏: {state:?}"),
+            HostMsg::HostMute { on, failed } => println!("被控端静音: {on}, 失败: {failed}"),
+            HostMsg::ViewOnly { on, locked } => println!("仅观看: {on}, 被控端限制: {locked}"),
+            HostMsg::Extension { state, .. } => println!("无线扩展屏: {state:?}"),
+            HostMsg::VirtualDisplay(status) => println!("虚拟屏: {status:?}"),
             HostMsg::Gamepad { state, detail } => {
                 println!("手柄: {state:?} {detail:?}");
                 rep.gamepad = Some(state);
@@ -465,6 +468,7 @@ async fn e2e_roundtrip() {
             // 桌面会话里不开终端
             HostMsg::Terminal(_) => panic!("a terminal message in a desktop session"),
             HostMsg::Applications { .. } => panic!("an app list in a desktop session"),
+            HostMsg::DeviceAction(_) => panic!("a device action reply in a desktop session"),
             HostMsg::Notice(notice) => {
                 println!("提示: {notice:?}");
                 match notice.expect("同一个版本的提示都认识") {
@@ -1025,7 +1029,7 @@ async fn e2e_reconnect_keeps_code() {
 }
 
 /// 远程终端：真实服务器 + 真实被控端 + 控制端服务（和控制台用的同一套）。被控端关掉"允许远程终端"时终端会话在握手里
-/// 就被拒绝；开着时：不发画面，开一个终端、输入一条命令，输出里有它的结果，确认了输出接着发，`exit` 之后报告退出。
+/// 就被拒绝；开着时：运行命令，主动断开，本机能看到它完成，新页面靠列表接回同一个终端，再输入 `exit`。
 /// `cargo test --lib e2e_terminal -- --ignored --nocapture`（先启动服务器，见模块说明）
 #[tokio::test(flavor = "multi_thread")]
 #[ignore]
@@ -1060,9 +1064,8 @@ async fn e2e_terminal() {
         Arc::new(|_| {}),
         Identity::generate(),
     );
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let code = code.to_string();
-    let connect = |pairing: Option<String>| {
+    let connect = |pairing: Option<String>, tx| {
         svc.connect(
             &code,
             ConnectOptions {
@@ -1070,36 +1073,42 @@ async fn e2e_terminal() {
                 terminal: true,
                 ..Default::default()
             },
-            Arc::new(Ui(tx.clone())),
+            Arc::new(Ui(tx)),
             Frontend::Browser,
         )
     };
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     // 不允许：握手里就拒绝（配对照样记下，之后不用再输配对码）
     crate::host::terminal::set_allowed(false);
     let refused = loop {
-        match connect(pairing.clone()).await {
+        match connect(pairing.clone(), tx.clone()).await {
             Err(Problem::NotConnected) => tokio::time::sleep(Duration::from_millis(50)).await,
             r => break r,
         }
     };
     assert_eq!(refused.err(), Some(Problem::TerminalUnavailable));
     crate::host::terminal::set_allowed(true);
-    let info = connect(None).await.expect("终端会话");
+    let info = connect(None, tx).await.expect("终端会话");
     println!("终端会话已连上：{} {}", info.host_name, info.host_os);
-    let sid = info.sid;
-    svc.command(Command::TerminalOpen {
-        sid,
-        term: 1,
-        size: TermSize {
-            cols: 100,
-            rows: 30,
-        },
-        resume: None,
-    })
-    .unwrap();
+    let mut sid = info.sid;
+    let open = |sid, resume| {
+        svc.command(Command::TerminalOpen {
+            sid,
+            term: 1,
+            size: TermSize {
+                cols: 100,
+                rows: 30,
+            },
+            resume,
+        })
+        .unwrap()
+    };
+    open(sid, None);
     let mut text = String::new();
     let mut offset = 0u64;
     let mut sent = false;
+    let mut detached = false;
+    let mut number = None;
     let deadline = Instant::now() + Duration::from_secs(30);
     let code = loop {
         let left = deadline.saturating_duration_since(Instant::now());
@@ -1112,14 +1121,17 @@ async fn e2e_terminal() {
                 term: 1,
                 offset: o,
                 resumed: false,
+                number: n,
                 ..
             } => {
+                assert!(!detached, "不应该新开终端");
+                number = n;
                 offset = o;
-                // Unix 的 shell 算出 42（输入的回显里没有它）；Windows 的 PowerShell、cmd 都认 echo
+                // 两个标记都不在输入的回显里。
                 let line = if cfg!(windows) {
-                    "echo airhand-e2e-42\r"
+                    "powershell -NoProfile -Command \"echo ('airhand-'+'begin'); Start-Sleep 1; echo ('airhand-'+'done')\"\r"
                 } else {
-                    "echo airhand-e2e-$((6*7))\r"
+                    "printf 'airhand-%s\\n' begin; sleep 1; printf 'airhand-%s\\n' done\r"
                 };
                 svc.command(Command::TerminalInput {
                     sid,
@@ -1127,6 +1139,28 @@ async fn e2e_terminal() {
                     data: line.into(),
                 })
                 .unwrap();
+            }
+            SessionEvent::TerminalAvailable { terminals } if detached => {
+                assert_eq!(terminals.len(), 1);
+                let t = &terminals[0];
+                assert_eq!(Some(t.number), number);
+                open(
+                    sid,
+                    Some(airhand_link::controller::TerminalResume {
+                        token: t.token.clone(),
+                        offset: 0,
+                    }),
+                );
+            }
+            SessionEvent::TerminalOpened {
+                resumed: true,
+                number: n,
+                offset: o,
+                ..
+            } => {
+                assert_eq!(n, number);
+                assert_eq!(o, 0);
+                offset = o;
             }
             SessionEvent::TerminalOutput {
                 term: 1,
@@ -1141,10 +1175,37 @@ async fn e2e_terminal() {
                     offset,
                 })
                 .unwrap();
-                if !sent
-                    && text.contains("airhand-e2e-42")
-                    && text.matches("airhand-e2e").count() >= 2
-                {
+                if !detached && text.contains("airhand-begin") {
+                    assert!(!text.contains("airhand-done"));
+                    svc.disconnect(sid);
+                    let host = crate::host::terminal::host();
+                    let n = number.unwrap();
+                    tokio::time::timeout(Duration::from_secs(10), async {
+                        loop {
+                            let ready = hub
+                                .borrow()
+                                .host
+                                .terminals
+                                .iter()
+                                .any(|t| t.number == n && !t.attached);
+                            let output = host.read(n, 0).expect("断开不应结束终端");
+                            if ready
+                                && String::from_utf8_lossy(&output.data).contains("airhand-done")
+                            {
+                                break;
+                            }
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
+                    })
+                    .await
+                    .expect("本机应该能看到断开期间的输出");
+                    detached = true;
+                    text.clear();
+                    let (tx, fresh) = tokio::sync::mpsc::unbounded_channel();
+                    rx = fresh;
+                    sid = connect(None, tx).await.expect("重新打开终端会话").sid;
+                } else if detached && !sent && text.contains("airhand-done") {
+                    assert!(text.contains("airhand-begin"), "已确认过的历史也应该重放");
                     sent = true;
                     svc.command(Command::TerminalInput {
                         sid,

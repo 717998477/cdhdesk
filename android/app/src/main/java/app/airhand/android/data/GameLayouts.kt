@@ -313,7 +313,7 @@ private fun JSONArray?.strings(): List<String> =
 
 /**
  * 新建方案时的模板。位置按横屏手机（约 840×390 dp）排好：左手摇杆、右手一圈按钮，
- * 右边中间留给转视角的手指，右边缘偏上留给菜单圆钮
+ * 右边中间留给转视角的手指，右边缘偏上留给菜单细线
  */
 enum class GameTemplate(@StringRes val title: Int, @StringRes val desc: Int) {
     SHOOTER(R.string.game_tpl_shooter, R.string.game_tpl_shooter_desc),

@@ -19,12 +19,12 @@ Debian / Ubuntu：
 
 ```bash
 sudo apt install build-essential cmake pkg-config libssl-dev libwebkit2gtk-4.1-dev \
-  libayatana-appindicator3-dev librsvg2-dev libxdo-dev libpulse-dev libpipewire-0.3-dev \
+  libayatana-appindicator3-dev librsvg2-dev libxdo-dev libxkbcommon-dev libpulse-dev libpipewire-0.3-dev \
   libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
   gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
 ```
 
-Wayland 被控端运行时还需要 `sudo apt install pipewire gstreamer1.0-pipewire xdg-desktop-portal`，以及与桌面匹配的门户后端（如 `xdg-desktop-portal-gnome` 或 `xdg-desktop-portal-kde`）。装了 `gstreamer1.0-tools` 后可用 `gst-inspect-1.0 pipewiresrc` 检查采集插件。X11 不需要这个插件。
+Wayland 被控端走桌面门户时还需要 `sudo apt install pipewire gstreamer1.0-pipewire xdg-desktop-portal`，以及与桌面匹配的门户后端（如 `xdg-desktop-portal-gnome` 或 `xdg-desktop-portal-kde`）。装了 `gstreamer1.0-tools` 后可用 `gst-inspect-1.0 pipewiresrc` 检查采集插件。X11 和原生 wlr 采集不需要这个插件。原生键盘使用 `libxkbcommon0` 和 `xkb-data`。
 
 ### 服务器地址和证书指纹
 
@@ -100,13 +100,7 @@ rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-and
 cargo install cargo-ndk
 ```
 
-远程终端的页面用桌面控制台的 xterm.js，所以先装一次客户端的依赖（`client/node_modules`，这里只要 `--omit=dev` 的就够了）：
-
-```bash
-cd client && npm ci --omit=dev --ignore-scripts && cd ..
-```
-
-然后在 `android/` 里构建（Gradle 会先用 cargo-ndk 编译 `android/native` 里的 Rust 核心，再把 `client/mobile-terminal` 和 xterm.js 一起拷进应用的 assets）。服务器地址和指纹和桌面版一样是编译进去的默认值，装好后可以在应用的“设置”里改。
+在 `android/` 里构建。Gradle 会用 cargo-ndk 编译 `android/native` 里的 Rust 核心（包括原生终端模拟器），无需安装桌面客户端的依赖。服务器地址和指纹和桌面版一样是编译进去的默认值，装好后可以在应用的“设置”里改。
 
 Windows（PowerShell）：
 

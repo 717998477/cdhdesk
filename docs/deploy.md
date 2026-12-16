@@ -8,13 +8,15 @@ The server listens on **UDP 4433**. On first start it generates a self-signed ce
 
 Upgrade the clients, web console service and relay together. All use signaling v10 and send video on one QUIC stream per frame. [Frame streams and reference invalidation](architecture.md#frame-streams-and-reference-invalidation)
 
+**Dual-stack candidates**: the relay now listens on both IPv4 and IPv6 by default. Check firewall rules for both, or set `AIRHAND_LISTEN=0.0.0.0:4433` for IPv4 only. To discover both public mappings, configure clients with a relay hostname that has A and AAAA records. UDP on both families must reach the same relay with the same certificate. Check that Docker networking or UDP proxies preserve source IPs and ports; publishing a port alone may not preserve IPv6 sources. With an IP literal, a single-stack network or an unreachable second family, clients keep the original mapping and local interface candidates. No third-party STUN service is contacted.
+
 On its first start a newer server upgrades `airhand.db` to a new format (a table of retired control codes was added); older servers then refuse to open it and won't start. Back up the `data/` directory before upgrading, and restore the backup if you need to go back (and pin the old version with `AIRHAND_VERSION`, see [Images and upgrades](#images-and-upgrades)).
 
 Environment variables (see `docker-compose.yml`):
 
 | Variable | Default | Description |
 |---|---|---|
-| `AIRHAND_LISTEN` | `0.0.0.0:4433` | Listen address (UDP) |
+| `AIRHAND_LISTEN` | `[::]:4433` | Dual-stack UDP. If unset and dual stack is unavailable, falls back to `0.0.0.0:4433` |
 | `AIRHAND_CERT` / `AIRHAND_KEY` | `data/cert.pem` / `data/key.pem` next to the server binary (`/data/cert.pem` / `/data/key.pem` in the Docker image) | Certificate paths; generated automatically if missing; the `data/` folder is created if it doesn't exist |
 | `AIRHAND_CERT_NAMES` | `airhand,localhost` | SANs written into an auto-generated certificate |
 | `AIRHAND_DB` | `airhand.db` next to the certificate (by default `data/airhand.db` next to the server binary) | SQLite database with the fixed control codes (code, hash of the host's secret, last seen) and the retired ones (codes their hosts changed: code, when it was retired). Without it, codes of hosts that are offline could go to other hosts (a host still gets its code back if nobody took it), and changed codes could be taken back. If it can't be opened, or was written by a newer server, the server doesn't start and logs an error (rather than handing codes out again from an empty table) |

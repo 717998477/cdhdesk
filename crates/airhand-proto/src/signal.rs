@@ -121,6 +121,9 @@ pub struct ServerHello {
     /// 单次粘贴经中转的字节上限（见 [`crate::files`]）。`None` 不限，`Some(0)` 只允许直连。
     #[n(1)]
     pub file_limit: Option<u64>,
+    /// 仅回答 Role::Observe：这个 QUIC 连接自己的来源地址。
+    #[n(2)]
+    pub observed: Option<SocketAddr>,
 }
 
 impl ServerHello {
@@ -128,6 +131,7 @@ impl ServerHello {
         Self {
             version: SIGNAL_VERSION,
             file_limit,
+            observed: None,
         }
     }
 }

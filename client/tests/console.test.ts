@@ -27,11 +27,12 @@ function linkHarness() {
   let worker: any;
   const sandbox: any = {
     console, JSON, performance, setTimeout, clearTimeout,
-    setInterval: () => 0,
+    setInterval: () => 0, clearInterval,
     ConsoleWorker: class {
       onmessage: ((e: { data: unknown }) => void) | null = null;
       constructor() { worker = this; }
       postMessage(m: any) { posted.push(m); }
+      terminate() { posted.push({ t: "terminated" }); }
     },
   };
   load("console.ts", sandbox, ["ConsoleLink", "LOST"]);
@@ -44,6 +45,15 @@ function linkHarness() {
 
 const settings = { fps: 30, bitrateKbps: 4000, maxShort: 1080, adaptive: true, codec: "h264" };
 const opts = { resume: null, hostKey: "ab".repeat(32), pairing: "482913", settings, audio: true };
+
+test("快速切换服务器：释放 Worker 后不使用迟到的 URL，也不再重连", async () => {
+  const h = linkHarness();
+  h.link.dispose();
+  h.link.dispose();
+  h.fromWorker({ t: "closed" });
+  await tick();
+  assert.deepEqual(h.posted.map((m) => m.t), ["terminated"]);
+});
 
 test("连接：先把 ch 绑到画面上再发 connect，回复之后告诉 Worker sid；事件按 ch 交给会话，结束时解绑", async () => {
   const h = linkHarness();

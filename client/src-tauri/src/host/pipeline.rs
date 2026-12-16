@@ -74,6 +74,7 @@ pub struct Config {
 
 impl Pipeline {
     pub fn start(config: Config) -> Self {
+        debug_assert!(!config.settings.video_paused);
         let Config {
             stream,
             display,
@@ -104,6 +105,7 @@ impl Pipeline {
     }
 
     pub fn update_settings(&self, s: QualitySettings) {
+        debug_assert!(!s.video_paused);
         *self.ctrl.settings.lock().unwrap() = s;
         self.ctrl.settings_ver.fetch_add(1, Ordering::Release);
     }
@@ -128,6 +130,16 @@ impl Pipeline {
         self.ctrl.flow.wake();
         if let Some(thread) = self.thread.take() {
             let _ = tokio::task::spawn_blocking(move || thread.join()).await;
+        }
+    }
+
+    /// 暂停或不再看这一路：先等编码线程退出（释放采集订阅），再清在途帧，
+    /// 否则最后一帧可能在清空后才记账，触发确认超时。保留序号，恢复时新管线从关键帧开始。
+    pub async fn suspend(slot: &mut Option<Self>) {
+        if let Some(p) = slot.take() {
+            let flow = p.ctrl.flow.clone();
+            p.stop().await;
+            flow.stopped();
         }
     }
 }
@@ -193,8 +205,9 @@ fn run(
     out: Outbox,
 ) {
     capture::raise_priority();
-    let mut settings = *ctrl.settings.lock().unwrap();
+    // 先读版本，避免恢复时紧跟着的画质更新落在读设置和读版本之间而被漏掉。
     let mut ver = ctrl.settings_ver.load(Ordering::Acquire);
+    let mut settings = *ctrl.settings.lock().unwrap();
     // 控制端的游戏模式要光标画进画面：读带光标的那一路（见 capture 的"带光标的画面"）
     let mut draw = settings.draw_cursor;
     let mut sub = screen.subscribe(settings.fps, settings.max_short, draw);

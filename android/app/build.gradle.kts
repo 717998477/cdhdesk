@@ -4,7 +4,7 @@ plugins {
 }
 
 // 产品版本与桌面客户端一致（client/src-tauri/tauri.conf.json）；发布时 CI 按 tag 改写（.github/scripts/set-version.mjs）
-val appVersion = "0.6.1"
+val appVersion = "0.6.2"
 
 /**
  * versionCode 由版本号算出：主版本 × 1000000 + 次版本 × 10000 + 修订号 × 100 + 后缀（rc.N → N，正式版 → 99）。
@@ -104,6 +104,10 @@ android {
         compose = true
         buildConfig = true
     }
+    // 应用内可以离线切换语言，即使从 App Bundle 安装也要带上完整的中英文资源。
+    bundle {
+        language { enableSplit = false }
+    }
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
     }
@@ -129,6 +133,8 @@ android {
                 .withPropertyName("protocolFixture").withPathSensitivity(PathSensitivity.RELATIVE)
             test.inputs.files(fileTree("src/main/res") { include("values*/strings.xml") })
                 .withPropertyName("strings").withPathSensitivity(PathSensitivity.RELATIVE)
+            test.inputs.file("src/main/res/xml/locales_config.xml")
+                .withPropertyName("localesConfig").withPathSensitivity(PathSensitivity.RELATIVE)
         }
     }
 }
@@ -166,44 +172,9 @@ val cargoBuild = tasks.register<CargoNdk>("cargoBuild") {
     commandLine(args)
 }
 
-// ───────────── 远程终端的页面：client/mobile-terminal 加上 xterm.js，拷到 build/generated/terminalAssets/terminal/ ─────────────
-// xterm.js 从 client/node_modules 拷（和桌面控制台同一个版本）：先在 client 里 npm ci
-abstract class SyncTerminalAssets : Sync() {
-    @get:OutputDirectory abstract val assetsDir: DirectoryProperty
-}
-
-val terminalAssets = tasks.register<SyncTerminalAssets>("terminalAssets") {
-    description = "Copies the remote terminal page (client/mobile-terminal) and xterm.js into the app's assets"
-    group = "build"
-    val client = rootProject.file("../client")
-    val xterm = client.resolve("node_modules/@xterm")
-    val required = listOf(
-        xterm.resolve("xterm/lib/xterm.js"),
-        xterm.resolve("xterm/css/xterm.css"),
-        xterm.resolve("addon-unicode11/lib/addon-unicode11.js"),
-    )
-    assetsDir.set(layout.buildDirectory.dir("generated/terminalAssets"))
-    into(assetsDir)
-    into("terminal") {
-        from(client.resolve("mobile-terminal")) { include("*.html", "*.js") }
-        from(required)
-    }
-    // 没有拷 .map：去掉指向它的注释
-    filesMatching("**/*.js") { filter { line -> if (line.startsWith("//# sourceMappingURL=")) "" else line } }
-    doFirst {
-        val missing = required.filter { !it.isFile }
-        if (missing.isNotEmpty()) {
-            throw GradleException(
-                "The remote terminal page needs xterm.js from client/node_modules: run `npm ci` in client/ first (missing ${missing.joinToString()})",
-            )
-        }
-    }
-}
-
-// debug 和 release 共用同一份 Rust 库和终端页面；AGP 从生成任务推导依赖，不用挂到 preBuild。
+// debug 和 release 共用同一份 Rust 库；AGP 从生成任务推导依赖，不用挂到 preBuild。
 androidComponents.onVariants { variant ->
     variant.sources.jniLibs?.addGeneratedSourceDirectory(cargoBuild, CargoNdk::jniLibs)
-    variant.sources.assets?.addGeneratedSourceDirectory(terminalAssets, SyncTerminalAssets::assetsDir)
 }
 
 dependencies {

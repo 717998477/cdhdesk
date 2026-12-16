@@ -5,7 +5,8 @@
 //!   [`airhand_link::host::pairing`]；这里只管保存到哪里、托盘里显示什么；
 //! * 更换控制码时配对码也换一个、配对过的控制端全部忘掉（见 [`DesktopGate::reset`]）。
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
+use tokio::sync::watch;
 
 use airhand_link::host::{Admitted, Gate, Pairing, PairingState, PairingStore};
 use airhand_link::secure::{Identity, PairingAttempt, hex};
@@ -14,6 +15,9 @@ use tracing::{info, warn};
 
 use crate::config;
 use crate::status::StatusHub;
+
+static VIEW_ONLY: LazyLock<watch::Sender<bool>> =
+    LazyLock::new(|| watch::Sender::new(config::settings().host_view_only));
 
 pub struct DesktopGate {
     identity: Identity,
@@ -49,6 +53,7 @@ fn publish(hub: &StatusHub, state: &PairingState) {
 impl DesktopGate {
     /// 读出 config.toml 里的身份、配对码、配对过的控制端；没有的生成并保存（写不进去的只在这次运行里有效）
     pub fn load(hub: StatusHub) -> Arc<Self> {
+        hub.send_modify(|s| s.host.view_only = Some(*VIEW_ONLY.borrow()));
         let saved = config::host_security();
         let identity = match saved.key {
             Some(k) => Identity::from_private(k),
@@ -95,6 +100,34 @@ impl DesktopGate {
         self.pairing.reset();
     }
 
+    pub fn set_view_only(&self, on: bool) {
+        match config::save_host_view_only(on) {
+            Ok(()) => {
+                VIEW_ONLY.send_replace(on);
+                if on {
+                    // 也结束断线后保留、没有活动会话的终端。
+                    super::terminal::kill_all();
+                }
+            }
+            Err(e) => warn!("can't change view-only access: {e:#}"),
+        }
+        self.hub
+            .send_modify(|s| s.host.view_only = Some(*VIEW_ONLY.borrow()));
+    }
+
+    pub fn mode_changed(&self, session_id: u64, view_only: bool) {
+        self.hub.send_modify(|s| {
+            if let Some(c) = s
+                .host
+                .controllers
+                .iter_mut()
+                .find(|c| c.session_id == session_id)
+            {
+                c.view_only = view_only;
+            }
+        });
+    }
+
     /// 会话已经通过认证并开始：只显示加密握手中确认过的名称。服务器的 Incoming 不发布到列表。
     pub fn admitted(&self, session_id: u64, ip: std::net::IpAddr, a: &Admitted) {
         self.hub.send_modify(|s| {
@@ -107,6 +140,7 @@ impl DesktopGate {
                 safety: Some(a.safety.clone()),
                 terminal: a.mode == airhand_proto::handshake::SessionMode::Terminal,
                 application: a.mode == airhand_proto::handshake::SessionMode::Application,
+                extension: matches!(a.mode, airhand_proto::handshake::SessionMode::Extension(_)),
                 view_only: a.mode == airhand_proto::handshake::SessionMode::ViewOnly,
                 files: a.mode == airhand_proto::handshake::SessionMode::Files,
             });
@@ -115,6 +149,10 @@ impl DesktopGate {
 }
 
 impl Gate for DesktopGate {
+    fn view_only(&self) -> watch::Receiver<bool> {
+        VIEW_ONLY.subscribe()
+    }
+
     fn identity(&self) -> Identity {
         self.identity.clone()
     }
@@ -130,6 +168,10 @@ impl Gate for DesktopGate {
     /// 远程终端：本机用户没关掉就提供（见 `host::terminal`）
     fn terminal(&self) -> bool {
         super::terminal::allowed()
+    }
+
+    fn extension(&self) -> bool {
+        super::virtual_display::available()
     }
 
     #[cfg(windows)]

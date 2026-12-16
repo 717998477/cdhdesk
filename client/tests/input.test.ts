@@ -115,6 +115,76 @@ test("mouse moves coalesce, ordered key edges stay in bounded batches", async ()
   input.dispose();
 });
 
+test("软件光标跟随本机绝对坐标，点击后继续移动；切回系统光标和隐藏都不改变发送的输入", async () => {
+  const { canvas, fire, locks } = fakeCanvas();
+  const images: any[] = [];
+  const win = new EventTarget();
+  canvas.style = {};
+  canvas.ownerDocument = Object.assign(new EventTarget(), {
+    defaultView: win,
+    createElement(tag: string) {
+      assert.equal(tag, "img");
+      return { style: {}, remove() { images.splice(images.indexOf(this), 1); } };
+    },
+  });
+  canvas.appendChild = (img: any) => images.push(img);
+  const sent: any[] = [];
+  const input = new RemoteInput(canvas, () => true, events => sent.push(...events));
+  input.interactive = true;
+  const at = { pointerType: "mouse", pointerId: 1, clientX: 25, clientY: 40, buttons: 0 };
+  input.cursor.set("default", true);
+  fire("pointerenter", { ...at, pointerType: "touch" });
+  assert.equal(images.length, 0);
+  fire("pointerenter", at);
+  assert.match(images[0].src, /^data:image\/svg/);
+  assert.equal(canvas.style.cursor, "none");
+  const shape = { url: "data:image/png;base64,AAAA", hx: 6, hy: 4 };
+  input.cursor.set(shape, true);
+  const img = images[0];
+  assert.equal(img.src, shape.url);
+  assert.deepEqual([img.style.left, img.style.top], ["-6px", "-4px"]);
+  assert.equal(img.style.transform, "translate3d(25px, 40px, 0)");
+  fire("pointerdown", { ...at, buttons: 1 });
+  fire("pointerup", at);
+  fire("pointermove", { ...at, clientX: 62.5 });
+  assert.equal(img.style.transform, "translate3d(62.5px, 40px, 0)");
+  assert.deepEqual(images, [img]);
+  assert.equal(input.relative, false);
+  assert.equal(locks.length, 0);
+  await Promise.resolve();
+  assert.deepEqual(sent, [
+    { type: "mouseMove", x: 0.25, y: 0.4 }, { type: "mouseButton", button: "left", down: true },
+    { type: "mouseMove", x: 0.25, y: 0.4 }, { type: "mouseButton", button: "left", down: false },
+    { type: "mouseMove", x: 0.625, y: 0.4 },
+  ]);
+  input.repoint({ clientX: 65, clientY: 55 });
+  assert.equal(img.style.transform, "translate3d(65px, 55px, 0)");
+  input.cursor.set("none", true);
+  assert.equal(images.length, 0);
+  assert.equal(canvas.style.cursor, "none");
+  input.cursor.set(shape, true);
+  assert.equal(images[0].style.transform, "translate3d(65px, 55px, 0)");
+  input.cursor.set(shape, false);
+  assert.equal(images.length, 0);
+  assert.equal(canvas.style.cursor, `url(${shape.url}) 6 4, default`);
+  input.cursor.set(shape, true);
+  input.interactive = false;
+  assert.equal(images.length, 0);
+  input.interactive = true;
+  input.repoint({ clientX: 75, clientY: 50 });
+  assert.equal(images.length, 0, "晚到的边缘滚动不能让光标重新出现");
+  for (const leave of [
+    () => fire("pointerleave", at), () => fire("pointercancel", at),
+    () => win.dispatchEvent(new Event("blur")), () => input.reset(), () => input.dispose(),
+  ]) {
+    fire("pointerenter", at);
+    assert.equal(images.length, 1);
+    leave();
+    assert.equal(images.length, 0);
+    assert.equal(canvas.style.cursor, "default");
+  }
+});
+
 test("鼠标移动前沿节流：闲着之后的第一下马上发，紧跟着的合并到间隔到了再发", async () => {
   const batches: any[][] = [];
   const input = new RemoteInput({ addEventListener() {} } as any, () => true, events => batches.push(events));

@@ -1,5 +1,5 @@
 //! 连中转用的 UDP socket：quinn 照常用它收发；打洞也用**同一个** socket。即使本地端口不变，
-//! NAT 分给直连的公网端口也可能不同于中转看到的端口。控制端在这里认出本轮的打洞包，学习实际来源。
+//! NAT 分给直连的公网端口也可能不同于中转看到的端口。两端在这里认出本轮的打洞包，学习实际来源。
 //!
 //! socket 是双栈的（IPv6，同时收发 IPv4）：中转走哪种地址都行，直连也能两种地址都试（见 [`super::candidates`]）。
 //! 系统不让开双栈的（关掉了 IPv6）退回按中转的地址族开。收发缓冲区调大了（见 [`crate::udp`]）。
@@ -8,8 +8,9 @@ use std::collections::HashMap;
 use std::io::{self, IoSliceMut};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Poll, ready};
+use std::time::Duration;
 
 use quinn::udp::{RecvMeta, Transmit};
 use quinn::{AsyncUdpSocket, Runtime, UdpPoller};
@@ -27,6 +28,7 @@ const MAX_LEARNED: usize = 2;
 #[derive(Debug)]
 struct Listener {
     known: Vec<SocketAddr>,
+    heard: bool,
     remaining: usize,
     tx: mpsc::Sender<SocketAddr>,
 }
@@ -34,11 +36,12 @@ struct Listener {
 impl Listener {
     fn observe(&mut self, from: SocketAddr) {
         let from = super::canonical(from);
-        if self.remaining == 0
-            || from.port() == 0
-            || self.known.contains(&from)
-            || !self.known.iter().any(|a| a.ip() == from.ip())
-        {
+        if from.port() == 0 || !self.known.iter().any(|a| a.ip() == from.ip()) {
+            return;
+        }
+        // 即使端口没变，也是区分“没收到打洞包”和“QUIC 握手失败”的证据。
+        self.heard = true;
+        if self.remaining == 0 || self.known.contains(&from) {
             return;
         }
         self.known.push(from);
@@ -54,6 +57,12 @@ pub(super) struct Listening<'a> {
     pub learned: mpsc::Receiver<SocketAddr>,
 }
 
+impl Listening<'_> {
+    pub fn heard(&self) -> bool {
+        self.socket.listeners.lock().unwrap()[&self.token].heard
+    }
+}
+
 impl Drop for Listening<'_> {
     fn drop(&mut self) {
         self.socket.listeners.lock().unwrap().remove(&self.token);
@@ -65,6 +74,7 @@ impl Drop for Listening<'_> {
 struct PunchSocket {
     inner: Arc<dyn AsyncUdpSocket>,
     listeners: Mutex<HashMap<Token, Listener>>,
+    observer: OnceLock<crate::net::Observer>,
     /// 测试用：只往这个地址发，发给别处的悄悄丢掉（模拟直连断了）
     #[cfg(feature = "test-hooks")]
     only_to: Mutex<Option<SocketAddr>>,
@@ -141,14 +151,27 @@ impl AsyncUdpSocket for PunchSocket {
 pub struct Punch(Arc<PunchSocket>);
 
 impl Punch {
+    pub(crate) fn set_observer(&self, observer: crate::net::Observer) {
+        let _ = self.0.observer.set(observer);
+    }
+
+    pub(super) async fn mapped(&self, endpoint: &quinn::Endpoint) -> Option<SocketAddr> {
+        self.0.observer.get()?.mapped(endpoint).await
+    }
+
     /// 先登记再回答候选，以免错过比握手更早到达的打洞包。
     pub(super) fn listen(&self, addrs: &[SocketAddr]) -> Listening<'_> {
-        let token = rand::random();
+        self.listen_with(rand::random(), addrs)
+    }
+
+    /// 被控端先把随机标记放进提议。收到加密回答后才知道哪些来源 IP 可以接受。
+    pub(super) fn listen_with(&self, token: Token, addrs: &[SocketAddr]) -> Listening<'_> {
         let (tx, learned) = mpsc::channel(MAX_LEARNED);
         self.0.listeners.lock().unwrap().insert(
             token,
             Listener {
                 known: addrs.to_vec(),
+                heard: false,
                 remaining: MAX_LEARNED,
                 tx,
             },
@@ -157,6 +180,18 @@ impl Punch {
             socket: &self.0,
             token,
             learned,
+        }
+    }
+
+    pub(super) fn shots(&self, addrs: &[SocketAddr], token: Option<Token>) -> Shots<'_> {
+        let mut tick = tokio::time::interval(Duration::from_millis(100));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        Shots {
+            socket: self,
+            addrs: addrs.to_vec(),
+            token,
+            tick,
+            left: 30,
         }
     }
 
@@ -194,6 +229,37 @@ impl Punch {
     }
 }
 
+/// 两端各发 30 轮；发现新端口立即向它回打，控制端还会向它发起带指纹校验的 QUIC。
+/// 到时只停止定时发包，仍可学习端口。外层会话统一限制这轮的总时长。
+pub(super) struct Shots<'a> {
+    socket: &'a Punch,
+    addrs: Vec<SocketAddr>,
+    token: Option<Token>,
+    tick: tokio::time::Interval,
+    left: u8,
+}
+
+impl Shots<'_> {
+    pub async fn next(&mut self, learned: &mut mpsc::Receiver<SocketAddr>) -> SocketAddr {
+        loop {
+            tokio::select! {
+                _ = self.tick.tick(), if self.left > 0 => {
+                    self.left -= 1;
+                    for &addr in &self.addrs {
+                        self.socket.send(addr, self.token);
+                    }
+                }
+                Some(addr) = learned.recv() => {
+                    self.socket.send(addr, self.token);
+                    self.addrs.push(addr);
+                    return addr;
+                }
+                else => std::future::pending().await,
+            }
+        }
+    }
+}
+
 /// [`bind`] 的结果：交给 quinn 的 socket、打洞用的句柄、quinn 的运行时
 pub(crate) type Bound = (Arc<dyn AsyncUdpSocket>, Punch, Arc<dyn Runtime>);
 
@@ -212,6 +278,7 @@ pub(crate) fn bind(peer: SocketAddr) -> io::Result<Bound> {
     let socket = Arc::new(PunchSocket {
         inner: runtime.wrap_udp_socket(socket)?,
         listeners: Mutex::default(),
+        observer: OnceLock::new(),
         #[cfg(feature = "test-hooks")]
         only_to: Default::default(),
     });
@@ -247,9 +314,11 @@ mod tests {
         inspect(addr(5001), &packet(other.token));
         inspect(addr(5001), &PUNCH);
         inspect(addr(5001), &[0; TAGGED_LEN]);
-        inspect(addr(5000), &valid);
         inspect(addr(0), &valid);
         inspect("192.0.2.2:5001".parse().unwrap(), &valid);
+        assert!(!round.heard());
+        inspect(addr(5000), &valid);
+        assert!(round.heard());
         assert!(round.learned.is_empty());
 
         // 合并的 UDP 数据报要逐包检查。映射地址和 IPv4 的同一端口只算一个。

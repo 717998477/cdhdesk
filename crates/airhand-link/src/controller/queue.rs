@@ -145,6 +145,8 @@ struct Shared {
     mail: Mailbox<Meta>,
     /// 排满了不能丢的命令：会话失败
     failed: AtomicBool,
+    view_only: AtomicBool,
+    resume_requested: AtomicBool,
     /// 界面说的每个手柄现在的样子。排进 `mail` 时才记（拿着它的锁，[`Sender::queue`]），所以总是队列里最后说的；
     /// 和 `mail` 一起锁时先锁 `mail`
     pads: Mutex<Pads>,
@@ -158,6 +160,8 @@ pub(super) fn channel() -> (Sender, Receiver) {
     let shared = Arc::new(Shared {
         mail: Mailbox::new(SLOTS),
         failed: AtomicBool::new(false),
+        view_only: AtomicBool::new(false),
+        resume_requested: AtomicBool::new(false),
         pads: Mutex::default(),
     });
     (Sender(shared.clone()), Receiver(shared))
@@ -240,6 +244,23 @@ fn input_cost(event: &InputEvent) -> usize {
 }
 
 impl Sender {
+    /// 进入仅观看后，对方不能单方面恢复本机的输入、剪贴板等。只有本机明确请求过才接受授权。
+    pub fn set_view_only(&self, on: bool) -> bool {
+        let mut m = self.0.mail.lock();
+        let requested = self.0.resume_requested.swap(false, Ordering::Relaxed);
+        let on = on || (self.view_only() && !requested);
+        self.0.view_only.store(on, Ordering::Relaxed);
+        if on {
+            m.retain(|i| !i.meta.kind.is_input());
+            *self.0.pads.lock().unwrap() = Pads::default();
+        }
+        on
+    }
+
+    pub fn view_only(&self) -> bool {
+        self.0.view_only.load(Ordering::Relaxed)
+    }
+
     pub fn send(&self, msg: ControllerMsg) -> Result<(), Problem> {
         let ControllerMsg::Input { t, mut events } = msg else {
             return self.send_one(msg);
@@ -343,6 +364,12 @@ impl Sender {
     ) -> Result<(), Problem> {
         if m.closed {
             return Err(Problem::SessionEnded);
+        }
+        if self.view_only() && matches!(msg, ControllerMsg::Input { .. }) {
+            return Ok(());
+        }
+        if let ControllerMsg::ViewOnly { on } = msg {
+            self.0.resume_requested.store(!on, Ordering::Relaxed);
         }
         if matches!(msg, ControllerMsg::Settings(_)) {
             m.set(SETTINGS, bytes);
@@ -775,6 +802,24 @@ mod tests {
         let n = queued(&tx).len();
         tx.refresh_pads().unwrap();
         assert_eq!(queued(&tx).len(), n, "unplugged");
+    }
+
+    #[test]
+    fn view_only_clears_pending_input_and_held_gamepads_but_keeps_media() {
+        let (tx, _rx) = channel();
+        tx.send(input(vec![gamepad(0, 1, 0)])).unwrap();
+        tx.send(ControllerMsg::Audio { enabled: true }).unwrap();
+        tx.set_view_only(true);
+        tx.send(input(vec![gamepad(1, 2, 0)])).unwrap();
+        assert!(tx.set_view_only(false), "unsolicited grant");
+        tx.refresh_pads().unwrap();
+        assert!(matches!(
+            queued(&tx)[..],
+            [ControllerMsg::Audio { enabled: true }]
+        ));
+        tx.send(ControllerMsg::ViewOnly { on: false }).unwrap();
+        assert!(tx.view_only());
+        assert!(!tx.set_view_only(false));
     }
 
     /// 界面松开手柄的同时会话在补发按着的：补发的不会排到松开后面（不然被控端就一直按着了，松开的不会再说）

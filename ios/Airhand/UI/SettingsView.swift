@@ -57,6 +57,16 @@ struct SettingsView: View {
                     Text(L.t("fingerprint_hint"))
                 }
 
+                Section {
+                    Picker(L.t("route_preference"), selection: $app.settings.route) {
+                        ForEach(RoutePolicy.allCases, id: \.self) { policy in
+                            Text(L.t("route_\(policy.rawValue)")).tag(policy)
+                        }
+                    }
+                } footer: {
+                    Text(L.t("route_\(app.settings.route.rawValue)_hint"))
+                }
+
                 Section(L.t("settings_this_device")) {
                     VStack(alignment: .leading, spacing: 4) {
                         TextField(L.t("device_name"), text: $name, prompt: Text(AppModel.deviceName(AppSettings())))
@@ -102,6 +112,12 @@ struct SettingsView: View {
                         Text(L.t("mode_auto")).tag("auto")
                         Text(L.t("mode_trackpad")).tag("trackpad")
                         Text(L.t("mode_touch")).tag("touch")
+                    }
+                    if UIDevice.current.userInterfaceIdiom == .phone {
+                        Picker(L.t("session_orientation"), selection: $app.settings.followPhoneOrientation) {
+                            Text(L.t("orientation_remote")).tag(false)
+                            Text(L.t("orientation_phone")).tag(true)
+                        }
                     }
                     Toggle(isOn: $app.settings.audio) { labeled("play_audio", "play_audio_desc") }
                     Toggle(isOn: $app.settings.avSync) { labeled("av_sync", "av_sync_desc") }
@@ -173,7 +189,7 @@ struct SettingsView: View {
         .confirmationDialog(L.t("clear_devices"), isPresented: $confirmClear, titleVisibility: .visible) {
             Button(L.t("delete"), role: .destructive) {
                 app.closeSession()
-                app.closeTerminal()
+                app.closeTerminals()
                 app.devices.clear()
             }
         } message: { Text(L.t("clear_devices_confirm")) }
@@ -235,7 +251,7 @@ struct SettingsView: View {
         s.deviceName = name.trimmingCharacters(in: .whitespaces)
         app.settings = s
         app.closeSession()
-        app.closeTerminal()
+        app.closeTerminals()
         app.controller.restart()
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }

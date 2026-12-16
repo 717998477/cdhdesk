@@ -7,7 +7,6 @@ import android.os.SystemClock
 import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.widget.Toast
-import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -17,6 +16,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -39,6 +39,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -50,6 +54,7 @@ import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ContentPaste
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.KeyboardDoubleArrowDown
 import androidx.compose.material.icons.outlined.KeyboardHide
@@ -81,6 +86,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -100,6 +106,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
@@ -114,23 +122,24 @@ import app.airhand.android.controller.TerminalCommands
 import app.airhand.android.controller.TerminalSession
 import app.airhand.android.core.Code
 import app.airhand.android.data.Settings
+import app.airhand.android.ui.AirhandActivity
 import app.airhand.android.ui.ConfirmDialog
+import app.airhand.android.ui.EditTextDialog
 import app.airhand.android.ui.Messages
 import app.airhand.android.ui.theme.AirhandTheme
 import app.airhand.android.ui.theme.Brand
 import app.airhand.android.ui.theme.Mono
-import kotlin.math.roundToInt
 
 /**
- * 远程终端（全屏）：上面一条标题栏（连的是哪台、延迟、菜单），中间是终端（[TerminalWebView]），
+ * 远程终端（全屏）：上面是标题栏和标签，中间是终端（[TerminalCanvas]），
  * 下面是快捷键栏或本机编辑器。弹出输入法时只移动视口，不反复改变对方的终端大小。
  *
  * 会话本身在 [TerminalSession] 里（属于整个应用），这个界面只是显示它：返回键回到首页、终端保持打开
- * （首页上点一下回来），菜单里"关闭终端"才结束它（里面的程序随之结束）。
+ * （首页上点一下回来），菜单里"结束终端"才结束它（里面的程序随之结束）。
  */
-class TerminalActivity : ComponentActivity() {
+class TerminalActivity : AirhandActivity() {
     private val app get() = AirhandApp.instance
-    private var session: TerminalSession? = null
+    private var tab: TerminalSession.Tab? = null
     private var keys: TerminalKeys? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -140,10 +149,6 @@ class TerminalActivity : ComponentActivity() {
             finish()
             return
         }
-        session = s
-        val k = TerminalKeys(s)
-        keys = k
-        val input = TerminalInputView(this, k)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
@@ -151,12 +156,27 @@ class TerminalActivity : ComponentActivity() {
         setContent {
             AirhandTheme(dark = true) {
                 Surface(color = BG, contentColor = MaterialTheme.colorScheme.onSurface) {
-                    TerminalScreen(s, k, input, onLeave = ::finish)
+                    val current by s.active.collectAsState()
+                    val strip = rememberLazyListState()
+                    val keyboard = remember { mutableStateOf(app.settings.value.terminalAutoKeyboard) }
+                    key(current) {
+                        val k = remember { TerminalKeys(current) }
+                        val input = remember { TerminalInputView(this@TerminalActivity, k) }
+                        DisposableEffect(current) {
+                            tab = current
+                            keys = k
+                            input.post { if (!k.editing) input.requestFocus() }
+                            onDispose {
+                                tab = null
+                                keys = null
+                                input.yieldKeyboard()
+                            }
+                        }
+                        TerminalScreen(current, k, input, strip, keyboard, onLeave = ::finish)
+                    }
                 }
             }
         }
-        // 焦点放在接键盘的视图上（还不弹出软键盘）：外接键盘按键时界面上的按钮不会出现焦点框
-        input.post { input.requestFocus() }
     }
 
     /**
@@ -168,8 +188,15 @@ class TerminalActivity : ComponentActivity() {
      */
     @SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        val s = session
+        val s = tab
         val k = keys
+        if (s != null && event.isCtrlPressed && event.keyCode == KeyEvent.KEYCODE_TAB) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                val tabs = s.session.tabs.value
+                s.session.select(tabs[(tabs.indexOf(s) + if (event.isShiftPressed) -1 else 1).mod(tabs.size)])
+            }
+            return true
+        }
         if (s != null && k != null && s.acceptsInput && !k.editing &&
             event.keyCode !in TerminalInputView.LOCAL_KEYS && k.hardKey(event)
         ) {
@@ -180,22 +207,32 @@ class TerminalActivity : ComponentActivity() {
 }
 
 private val BG = Color(0xFF0B0D14)
-private val topHeight = 52.dp
+private val topHeight = 48.dp
+private val stripHeight = 42.dp
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
-private fun TerminalScreen(s: TerminalSession, keys: TerminalKeys, input: TerminalInputView, onLeave: () -> Unit) {
+private fun TerminalScreen(
+    s: TerminalSession.Tab,
+    keys: TerminalKeys,
+    input: TerminalInputView,
+    strip: LazyListState,
+    keyboardState: MutableState<Boolean>,
+    onLeave: () -> Unit,
+) {
     val app = AirhandApp.instance
+    val session = s.session
     val ctx = LocalContext.current
     val view = LocalView.current
-    val phase by s.phase.collectAsState()
+    val phase by session.phase.collectAsState()
     val termState by s.termState.collectAsState()
-    val name by s.hostName.collectAsState()
-    val rtt by s.rttMs.collectAsState()
-    val web by s.webView.collectAsState()
+    val name by session.hostName.collectAsState()
+    val rtt by session.rttMs.collectAsState()
+    val font by session.fontSize.collectAsState()
+    val label by s.label.collectAsState()
     val settings by app.settings.flow.collectAsState()
     val scrolledBack by s.scrolledBack.collectAsState()
-    val who = name.ifBlank { Code.format(s.code) }
+    val who = name.ifBlank { Code.format(session.code) }
     val live = phase == RemoteSession.Phase.Live
     val ready = live && termState == TerminalSession.TermState.OPEN
 
@@ -203,7 +240,8 @@ private fun TerminalScreen(s: TerminalSession, keys: TerminalKeys, input: Termin
     var copying by remember { mutableStateOf<String?>(null) }
     var confirmClose by remember { mutableStateOf(false) }
     var help by remember { mutableStateOf(false) }
-    var keyboard by remember { mutableStateOf(settings.terminalAutoKeyboard) }
+    var keyboard by keyboardState
+    var rename by remember { mutableStateOf<TerminalSession.Tab?>(null) }
     var expanded by remember { mutableStateOf(false) }
     var review by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
     val editing = keys.editing
@@ -219,8 +257,9 @@ private fun TerminalScreen(s: TerminalSession, keys: TerminalKeys, input: Termin
     // 键盘：点一下终端、快捷键栏上的按钮打开；用系统的返回收起时同步状态
     val imeVisible = WindowInsets.isImeVisible
     var imeWasVisible by remember { mutableStateOf(false) }
-    LaunchedEffect(keyboard, ready, editing) {
+    LaunchedEffect(keyboard, live, termState, editing) {
         when {
+            !ready && live && termState == TerminalSession.TermState.OPENING && keyboard -> input.showKeyboard()
             !ready -> input.hideKeyboard()
             editing -> input.yieldKeyboard()
             keyboard -> input.showKeyboard()
@@ -286,7 +325,7 @@ private fun TerminalScreen(s: TerminalSession, keys: TerminalKeys, input: Termin
         }
     }
 
-    // 页面上的手势：点一下弹出键盘，长按复制文字，响铃时震一下（最多一秒一次）
+    // 画布手势：点一下弹出键盘，长按复制文字，响铃时震一下（最多一秒一次）
     LaunchedEffect(s) {
         var lastBell = 0L
         s.gestures.collect { g ->
@@ -321,20 +360,19 @@ private fun TerminalScreen(s: TerminalSession, keys: TerminalKeys, input: Termin
         }
     }
 
-    // 软键盘盖在终端上、终端不改大小（不然每开关一次键盘对方就重排一次，见 terminal.js）：快捷键栏挪到键盘上面，
-    // 盖住终端底下这么高（键盘比导航栏高出的部分），页面把光标所在的行挪到它上面
+    // 软键盘只平移画布，不触发远端重排。
     val density = LocalDensity.current
     val lift = (WindowInsets.ime.getBottom(density) - WindowInsets.navigationBars.getBottom(density)).coerceAtLeast(0)
     val liftDp = with(density) { lift.toDp() }
     val config = LocalConfiguration.current
     val wide = config.screenWidthDp >= 620
-    // 横屏时 Gboard 有时只留下 120dp。隐藏标题栏，把相同高度留在页面底部，PTY 行数不变。
+    // 横屏时 Gboard 有时只留下 120dp。隐藏标题栏，把相同高度留在底部，PTY 行数不变。
     val compact = ready && config.screenHeightDp.dp - liftDp < 260.dp && liftDp > topHeight
-    val reclaimed = if (compact) topHeight else 0.dp
+    val reclaimed = if (compact) topHeight + stripHeight else 0.dp
     val baseHeight = keyHeight * if (wide) 1 else 2
     var barHeight by remember(wide) { mutableIntStateOf(0) }
     val inset = liftDp + (with(density) { barHeight.toDp() } - baseHeight).coerceAtLeast(0.dp)
-    LaunchedEffect(inset, ready, reclaimed) { s.setInset(if (ready) (inset - reclaimed).value.roundToInt() else 0) }
+    val covered = if (ready) with(density) { (inset - reclaimed).roundToPx().coerceAtLeast(0) } else 0
     LaunchedEffect(compact) { if (compact) expanded = false }
 
     Column(
@@ -344,7 +382,7 @@ private fun TerminalScreen(s: TerminalSession, keys: TerminalKeys, input: Termin
             .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout)),
     ) {
         if (!compact) TopBar(
-            s = s,
+            s = session,
             who = who,
             live = live,
             ready = ready,
@@ -357,6 +395,7 @@ private fun TerminalScreen(s: TerminalSession, keys: TerminalKeys, input: Termin
             menu = menu,
             onMenu = { menu = it },
             onBack = onLeave,
+            onDisconnect = { app.endTerminal(session) },
             onCopy = {
                 menu = false
                 openCopy()
@@ -369,24 +408,26 @@ private fun TerminalScreen(s: TerminalSession, keys: TerminalKeys, input: Termin
                 menu = false
                 help = true
             },
+            onRename = {
+                menu = false
+                rename = s
+            },
             onClose = {
                 menu = false
                 confirmClose = true
             },
         )
+        if (!compact) TabStrip(session, s, strip, live) { rename = it }
         Box(
             Modifier
                 .weight(1f)
                 .fillMaxWidth(),
         ) {
-            // 页面换了（页面的进程没了，会话换了一个新的）时换上新的
-            key(web) {
-                AndroidView(
-                    factory = { c -> web.also { it.attach(c) } },
-                    modifier = Modifier.fillMaxSize().padding(bottom = baseHeight + reclaimed),
-                    onRelease = { it.detach() },
-                )
-            }
+            AndroidView(
+                factory = { c -> TerminalCanvas(c, s) },
+                modifier = Modifier.fillMaxSize().padding(bottom = baseHeight + reclaimed),
+                update = { it.configure(font, covered) },
+            )
             AndroidView(factory = { input }, modifier = Modifier.size(1.dp).align(Alignment.BottomStart))
 
             if (live && termState == TerminalSession.TermState.OPENING) {
@@ -406,10 +447,10 @@ private fun TerminalScreen(s: TerminalSession, keys: TerminalKeys, input: Termin
             }
 
             if (live && (termState == TerminalSession.TermState.EXITED || termState == TerminalSession.TermState.FAILED)) {
-                TermDone(s, termState, onClose = { app.endTerminal(s) })
+                TermDone(s, termState, onClose = { session.closeTab(s) })
             }
 
-            ConnectionStatus(s, phase, who, onClose = { app.endTerminal(s) })
+            ConnectionStatus(session, phase, who, onClose = { session.closeTab(s) })
 
             if (ready && scrolledBack) {
                 Surface(
@@ -482,18 +523,82 @@ private fun TerminalScreen(s: TerminalSession, keys: TerminalKeys, input: Termin
             confirmButton = { TextButton(onClick = { help = false }) { Text(stringResource(R.string.close)) } },
         )
     }
+    rename?.let { tab ->
+        EditTextDialog(
+            title = stringResource(R.string.terminal_rename),
+            initial = tab.label.value,
+            onDismiss = { rename = null },
+            onSave = {
+                val name = it.trim()
+                tab.label.value = name.take(TerminalSession.cut(name, 24)).ifBlank { "#${tab.number}" }
+                rename = null
+            },
+        )
+    }
     if (confirmClose) {
         ConfirmDialog(
             title = stringResource(R.string.terminal_close_title),
-            text = stringResource(R.string.terminal_close_text, who),
+            text = stringResource(R.string.terminal_close_text, "$who · $label"),
             confirm = stringResource(R.string.terminal_close),
             destructive = true,
             onDismiss = { confirmClose = false },
             onConfirm = {
                 confirmClose = false
-                app.endTerminal(s)
+                session.closeTab(s)
             },
         )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun TabStrip(
+    session: TerminalSession, active: TerminalSession.Tab, strip: LazyListState, live: Boolean,
+    rename: (TerminalSession.Tab) -> Unit,
+) {
+    val tabs by session.tabs.collectAsState()
+    LaunchedEffect(active, tabs) {
+        val index = tabs.indexOf(active)
+        val info = strip.layoutInfo
+        val item = info.visibleItemsInfo.find { it.index == index }
+        if (index >= 0 && (item == null || item.offset < 0 || item.offset + item.size > info.viewportEndOffset)) {
+            strip.scrollToItem(index)
+        }
+    }
+    Row(Modifier.fillMaxWidth().height(stripHeight).background(terminalBar), verticalAlignment = Alignment.CenterVertically) {
+        LazyRow(Modifier.weight(1f).padding(start = 8.dp), state = strip) {
+            items(tabs, key = { it.number }) { t ->
+                val selected = active === t
+                val name by t.label.collectAsState()
+                val state by t.termState.collectAsState()
+                val unread by t.unread.collectAsState()
+                val dot = when (state) {
+                    TerminalSession.TermState.FAILED -> Brand.bad
+                    TerminalSession.TermState.EXITED -> Color.Gray
+                    TerminalSession.TermState.OPENING -> Brand.warn
+                    TerminalSession.TermState.OPEN -> if (unread) Brand.good else null
+                }
+                Row(
+                    Modifier.padding(end = 5.dp).height(38.dp).clip(RoundedCornerShape(10.dp))
+                        .background(if (selected) Color(0xff394670) else Color.White.copy(alpha = 0.06f))
+                        .semantics { this.selected = selected }
+                        .combinedClickable(onClick = { session.select(t) }, onLongClick = { rename(t) })
+                        .padding(horizontal = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (dot != null) {
+                        Box(Modifier.size(7.dp).clip(CircleShape).background(dot))
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    Text(name, Modifier.widthIn(min = 28.dp, max = 144.dp), textAlign = TextAlign.Center, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis, color = if (selected) Color.White else Color(0xffbfc6da),
+                        style = MaterialTheme.typography.labelLarge)
+                }
+            }
+        }
+        IconButton(onClick = session::addTab, enabled = live && tabs.size < TerminalSession.MAX_TABS) {
+            Icon(Icons.Outlined.Add, stringResource(R.string.terminal_new_tab))
+        }
     }
 }
 
@@ -509,9 +614,11 @@ private fun TopBar(
     menu: Boolean,
     onMenu: (Boolean) -> Unit,
     onBack: () -> Unit,
+    onDisconnect: () -> Unit,
     onCopy: () -> Unit,
     onPaste: () -> Unit,
     onHelp: () -> Unit,
+    onRename: () -> Unit,
     onClose: () -> Unit,
 ) {
     val font by s.fontSize.collectAsState()
@@ -583,13 +690,23 @@ private fun TopBar(
                     }
                 }
                 DropdownMenuItem(
+                    text = { Text(stringResource(R.string.terminal_rename)) },
+                    leadingIcon = { Icon(Icons.Outlined.Edit, null) },
+                    onClick = onRename,
+                )
+                DropdownMenuItem(
                     text = { Text(stringResource(R.string.menu_help)) },
                     leadingIcon = { Icon(Icons.AutoMirrored.Outlined.HelpOutline, null) },
                     onClick = onHelp,
                 )
                 HorizontalDivider()
                 DropdownMenuItem(
+                    text = { Text(stringResource(R.string.terminal_disconnect)) },
+                    onClick = onDisconnect,
+                )
+                DropdownMenuItem(
                     text = { Text(stringResource(R.string.terminal_close), color = MaterialTheme.colorScheme.error) },
+                    enabled = live && ready,
                     leadingIcon = { Icon(Icons.Outlined.PowerSettingsNew, null, tint = MaterialTheme.colorScheme.error) },
                     onClick = onClose,
                 )
@@ -599,7 +716,7 @@ private fun TopBar(
 }
 /** 终端里的程序退出了 / 开不了终端：重新打开一个，或者关掉 */
 @Composable
-private fun TermDone(s: TerminalSession, state: TerminalSession.TermState, onClose: () -> Unit) {
+private fun TermDone(s: TerminalSession.Tab, state: TerminalSession.TermState, onClose: () -> Unit) {
     val ctx = LocalContext.current
     val code by s.exitCode.collectAsState()
     val err by s.termError.collectAsState()
@@ -646,7 +763,7 @@ private fun TermDone(s: TerminalSession, state: TerminalSession.TermState, onClo
                     Spacer(Modifier.width(8.dp))
                     Text(stringResource(R.string.terminal_restart))
                 }
-                TextButton(onClick = onClose) { Text(stringResource(R.string.terminal_close)) }
+                TextButton(onClick = onClose) { Text(stringResource(R.string.close)) }
             }
         }
     }
@@ -702,7 +819,7 @@ private fun ConnectionStatus(s: TerminalSession, phase: RemoteSession.Phase, who
                         OutlinedButton(onClick = { s.retryNow() }) { Text(stringResource(R.string.retry)) }
                         Spacer(Modifier.height(8.dp))
                     }
-                    OutlinedButton(onClick = onClose) { Text(stringResource(R.string.terminal_close), color = Color.White) }
+                    OutlinedButton(onClick = onClose) { Text(stringResource(R.string.close), color = Color.White) }
                 }
             }
         }

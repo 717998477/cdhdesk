@@ -31,6 +31,7 @@ import androidx.compose.material.icons.outlined.HighQuality
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.LinkOff
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Monitor
 import androidx.compose.material.icons.automirrored.outlined.VolumeOff
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
@@ -47,6 +48,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -76,10 +78,11 @@ import app.airhand.android.core.OsKind
 import app.airhand.android.core.Preset
 import app.airhand.android.data.ScaleMode
 import app.airhand.android.ui.Messages
-import app.airhand.android.ui.QualityControls
 import app.airhand.android.ui.presetName
 import app.airhand.android.ui.theme.Brand
+import app.airhand.android.ui.tv.TvQualityDialog
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlin.math.roundToInt
 
 /**
@@ -107,6 +110,7 @@ fun TvSession(session: RemoteSession, view: RemoteView, pads: Gamepads?, onExit:
 
     var menu by remember { mutableStateOf(false) }
     var info by remember { mutableStateOf(false) }
+    var cropLocked by remember { mutableStateOf(false) }
     var hint by remember { mutableStateOf(true) }
     var confirmExit by remember { mutableStateOf(false) }
     var toast by remember { mutableStateOf<String?>(null) }
@@ -120,8 +124,26 @@ fun TvSession(session: RemoteSession, view: RemoteView, pads: Gamepads?, onExit:
     }
     val root = remember { FocusRequester() }
 
-    LaunchedEffect(video) { video?.let { view.setVideoSize(it.first, it.second) } }
-    LaunchedEffect(settings.tvScale) { view.scaleMode = settings.tvScale }
+    // 转屏、换显示器、重连或重建 Surface 时，先恢复整帧，再从新画面识别黑边。
+    LaunchedEffect(view, video, current, phase, settings.tvScale) {
+        view.setTvScale(settings.tvScale)
+        video?.let { view.setVideoSize(it.first, it.second) }
+        if (settings.tvScale == ScaleMode.AUTO && phase == RemoteSession.Phase.Live && video != null) {
+            view.videoSurface.collectLatest { source ->
+                cropLocked = false
+                view.setTvScale(ScaleMode.AUTO)
+                if (source == null) return@collectLatest
+                // 锁定时停止取样；解锁后从当前裁剪继续，不先闪回整帧。
+                var crop = TvCrop.FULL
+                snapshotFlow { cropLocked }.collectLatest { locked ->
+                    if (!locked) watchTvCrop(source, session::surfaceFrames, crop) {
+                        crop = it
+                        view.setTvScale(ScaleMode.AUTO, it)
+                    }
+                }
+            }
+        }
+    }
     LaunchedEffect(phase, video) {
         if (phase == RemoteSession.Phase.Live && video != null) {
             hint = true
@@ -242,6 +264,8 @@ fun TvSession(session: RemoteSession, view: RemoteView, pads: Gamepads?, onExit:
                 name,
                 info,
                 onInfo = { info = !info },
+                cropLocked = cropLocked,
+                onCropLock = { cropLocked = !cropLocked },
                 onDisplay = { switchDisplay(1) },
                 onDisconnect = {
                     menu = false
@@ -284,6 +308,7 @@ private fun InfoBar(session: RemoteSession, name: String, modifier: Modifier) {
         stats?.rttMs?.let { stringResource(R.string.latency_ms, it.roundToInt()) },
         stats?.let { "%.1f Mbps".format(it.kbps / 1000) },
         stats?.let { stringResource(if (it.direct) R.string.path_direct else R.string.path_relayed) },
+        stats?.route?.let { Messages.routeDetails(LocalContext.current, it) },
         // 安全码：对方显示的是同一个，不一样就是中间有人
         safety?.let { stringResource(R.string.session_safety, it) },
     )
@@ -304,10 +329,13 @@ private fun TvMenu(
     name: String,
     info: Boolean,
     onInfo: () -> Unit,
+    cropLocked: Boolean,
+    onCropLock: () -> Unit,
     onDisplay: () -> Unit,
     onDisconnect: () -> Unit,
 ) {
     val audioOn by session.audioOn.collectAsState()
+    val hostMute by session.hostMute.collectAsState()
     val avSyncOn by session.avSyncOn.collectAsState()
     val displays by session.displays.collectAsState()
     val current by session.currentDisplay.collectAsState()
@@ -338,6 +366,13 @@ private fun TvMenu(
             stringResource(if (audioOn) R.string.on else R.string.off),
             Modifier.focusRequester(first),
         ) { session.setAudio(!audioOn) }
+        hostMute?.let { mute ->
+            TvMenuItem(
+                Icons.AutoMirrored.Outlined.VolumeOff,
+                stringResource(R.string.host_mute),
+                stringResource(if (mute.failed) R.string.host_mute_failed else if (mute.on) R.string.on else R.string.off),
+            ) { session.setHostMute(!mute.on) }
+        }
         TvMenuItem(Icons.Outlined.Sync, stringResource(R.string.av_sync), stringResource(if (avSyncOn) R.string.on else R.string.off)) {
             session.setAvSync(!avSyncOn)
         }
@@ -349,26 +384,24 @@ private fun TvMenu(
             showQuality = true
         }
         if (showQuality) {
-            AlertDialog(
-                onDismissRequest = { showQuality = false },
-                text = {
-                    Column(Modifier.verticalScroll(rememberScrollState())) {
-                        QualityControls(
-                            q = q,
-                            preferred = Codec.fromWire(settings.codec),
-                            available = if (hello != null) session.usableCodecs() else emptyList(),
-                            onQuality = session::setQuality,
-                            onCodec = session::setCodec,
-                            inSession = true,
-                        )
-                    }
-                },
-                confirmButton = { TextButton(onClick = { showQuality = false }) { Text(stringResource(R.string.close)) } },
+            TvQualityDialog(
+                q = q,
+                preferred = Codec.fromWire(settings.codec),
+                available = if (hello != null) session.usableCodecs() else emptyList(),
+                onQuality = session::setQuality,
+                onCodec = session::setCodec,
+                onDismiss = { showQuality = false },
             )
         }
         TvMenuItem(Icons.Outlined.AspectRatio, stringResource(R.string.tv_scale), scaleName(settings.tvScale)) {
             val next = ScaleMode.entries[(settings.tvScale.ordinal + 1) % ScaleMode.entries.size]
             app.updateSettings { it.copy(tvScale = next) }
+        }
+        if (settings.tvScale == ScaleMode.AUTO) {
+            TvMenuItem(
+                Icons.Outlined.Lock, stringResource(R.string.tv_lock_crop),
+                stringResource(if (cropLocked) R.string.on else R.string.off), onClick = onCropLock,
+            )
         }
         TvMenuItem(Icons.Outlined.Info, stringResource(R.string.tv_info), stringResource(if (info) R.string.on else R.string.off)) { onInfo() }
         // 手柄：对方说了它能不能接才显示（电脑能接，手机不能）
@@ -398,6 +431,7 @@ private fun TvMenu(
 @Composable
 fun scaleName(m: ScaleMode): String = stringResource(
     when (m) {
+        ScaleMode.AUTO -> R.string.tv_scale_auto
         ScaleMode.FIT -> R.string.tv_scale_fit
         ScaleMode.FILL -> R.string.tv_scale_fill
         ScaleMode.STRETCH -> R.string.tv_scale_stretch

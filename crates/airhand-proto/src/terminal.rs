@@ -22,7 +22,8 @@
 //! * [`TermRequest::Input`]：键盘输入、粘贴的文字（UTF-8 字节，原样写进伪终端；每条最多 [`MAX_INPUT`] 字节）；
 //! * [`TermRequest::Resize`]：控制端的窗口大小变了；
 //! * [`TermEvent::Output`]：终端的输出（原样的字节，每条最多 [`CHUNK`] 字节；一个 UTF-8 字符可能被拆在两条里）；
-//! * [`TermRequest::Close`]：关掉终端（结束里面的程序）；里面的程序自己退出了是 [`TermEvent::Exited`]。
+//! * [`TermRequest::DetachAll`]：断开本会话的终端，程序继续运行；[`TermRequest::Close`] 才结束指定终端。
+//!   里面的程序自己退出了是 [`TermEvent::Exited`]。
 //!
 //! # 流量控制
 //!
@@ -33,13 +34,14 @@
 //!
 //! # 断线重连
 //!
-//! 会话断了（网络断了、控制端失联）被控端不马上结束终端，留着它（最多 `airhand_link::host::terminal` 的 `GRACE`）：
-//! 里面的程序照常运行，这期间的输出留着最近的 [`KEEP`] 字节。同一个控制端重连之后带着 [`TermEvent::Opened::token`]
+//! 关标签、断开会话、控制端失联都不结束终端。被控端一直读输出，留着最近的 [`KEEP`] 字节（包括确认过的）。
+//! 握手确认后被控端发 [`TermEvent::Available`]，只列出这个控制端已经断开的终端。新标签从位置 0 要最近的输出；
+//! 保留了屏幕的控制端重连之后带着 [`TermEvent::Opened::token`]
 //! 和自己收到了哪里（[`Resume`]）再 [`TermRequest::Open`]，就接回原来的终端，被控端从那个位置接着发（之前发了、
 //! 控制端没收到的也在里面）。中间丢了一段（超过了 [`KEEP`]）时 `Opened::offset` 比要的晚，控制端知道丢了。
 //! `token` 绑着控制端的身份，别的控制端拿不走。
 //!
-//! 控制端正常断开、关掉终端，被控端的用户断开所有控制端、更换控制码时，终端都马上结束。
+//! 结束终端、被控端的用户断开所有控制端、更换控制码、禁用远程终端或退出被控端时，终端结束。
 
 use minicbor::{Decode, Encode};
 use serde::{Deserialize, Serialize};
@@ -95,6 +97,15 @@ pub struct Resume {
     pub offset: u64,
 }
 
+/// 这个控制端可以接回的终端。`number` 是被控端分配的显示编号，不是接回凭证或会话内的 `id`。
+#[derive(Encode, Decode, Debug, Clone, PartialEq, Eq)]
+pub struct AvailableTerm {
+    #[n(0)]
+    pub number: u32,
+    #[cbor(n(1), with = "minicbor::bytes")]
+    pub token: TermToken,
+}
+
 /// 控制端 → 被控端（见模块说明）。变体的编号是线上的类型，不能改、不能复用
 #[derive(Encode, Decode, Debug, Clone, PartialEq, Eq)]
 pub enum TermRequest {
@@ -138,17 +149,21 @@ pub enum TermRequest {
         #[n(0)]
         id: u32,
     },
+    /// 控制端即将断开，提前放开本会话所有终端（不必等连接超时）
+    #[n(5)]
+    DetachAll,
 }
 
 impl TermRequest {
     /// 针对哪个终端
-    pub fn id(&self) -> u32 {
+    pub fn id(&self) -> Option<u32> {
         match self {
             TermRequest::Open { id, .. }
             | TermRequest::Input { id, .. }
             | TermRequest::Resize { id, .. }
             | TermRequest::Ack { id, .. }
-            | TermRequest::Close { id } => *id,
+            | TermRequest::Close { id } => Some(*id),
+            TermRequest::DetachAll => None,
         }
     }
 }
@@ -168,6 +183,12 @@ pub enum TermEvent {
         offset: u64,
         #[n(3)]
         resumed: bool,
+        /// 被控端上的显示编号
+        #[n(4)]
+        number: Option<u32>,
+        /// 之前已经确认过的输出到哪里为止。新屏幕重放时不要再次回答里面的终端查询。
+        #[n(5)]
+        replay: Option<u64>,
     },
     /// 终端的输出（最多 [`CHUNK`] 字节）
     #[n(1)]
@@ -195,6 +216,12 @@ pub enum TermEvent {
         #[n(2)]
         detail: Option<String>,
     },
+    /// 终端会话确认握手之后发一次，没有可接回的终端也发
+    #[n(4)]
+    Available {
+        #[n(0)]
+        terminals: Vec<AvailableTerm>,
+    },
 }
 
 open_enum! {
@@ -206,7 +233,7 @@ open_enum! {
         NoUser = 1 => "noUser",
         /// 这个会话开的终端太多了（[`MAX_TERMINALS`]）
         TooMany = 2 => "tooMany",
-        /// 要接回的终端已经不在了（断开太久、里面的程序退出了、被控端重启过）
+        /// 要接回的终端已经不在了（里面的程序退出了、被控端重启过）
         Expired = 3 => "expired",
         /// 启动 shell 失败（detail 给出原因）
         SpawnFailed = 4 => "spawnFailed",
@@ -246,6 +273,7 @@ mod tests {
             },
             TermRequest::Ack { id: 1, offset: 99 },
             TermRequest::Close { id: 1 },
+            TermRequest::DetachAll,
         ];
         for r in reqs {
             let back: TermRequest = minicbor::decode(&minicbor::to_vec(&r).unwrap()).unwrap();
@@ -257,6 +285,14 @@ mod tests {
                 token: [1; 16],
                 offset: 0,
                 resumed: false,
+                number: Some(1),
+                replay: Some(0),
+            },
+            TermEvent::Available {
+                terminals: vec![AvailableTerm {
+                    number: 1,
+                    token: [1; 16],
+                }],
             },
             TermEvent::Output {
                 id: 1,

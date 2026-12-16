@@ -10,7 +10,9 @@ struct TerminalTopBar: View {
         var copy: () -> Void
         var paste: () -> Void
         var bottom: () -> Void
+        var rename: (TerminalSession.Tab) -> Void
         var help: () -> Void
+        var disconnect: () -> Void
         var close: () -> Void
     }
 
@@ -31,6 +33,68 @@ struct TerminalTopBar: View {
     }
 
     var body: some View {
+        VStack(spacing: 0) {
+            header.frame(height: 48)
+            tabs.frame(height: 42)
+        }
+        .background(barColor)
+        .preferredColorScheme(.dark)
+    }
+
+    private var tabs: some View {
+        HStack(spacing: 0) {
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 5) {
+                        ForEach(session.tabs) { tab in
+                            let selected = session.active === tab
+                            Button { session.select(tab) } label: {
+                                HStack(spacing: 6) {
+                                    if let color = marker(tab) {
+                                        Circle().fill(color).frame(width: 7, height: 7)
+                                    }
+                                    Text(tab.label).lineLimit(1).font(.subheadline.weight(.semibold))
+                                        .frame(minWidth: 28, maxWidth: 144)
+                                }
+                                .padding(.horizontal, 13).frame(height: 36)
+                                .foregroundStyle(Color.white.opacity(selected ? 1 : 0.75))
+                                .background(selected ? Theme.c2.opacity(0.55) : Color.white.opacity(0.07),
+                                            in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(selected ? .isSelected : [])
+                            .id(tab.id)
+                            .contextMenu {
+                                Button { actions.rename(tab) } label: { Label(L.t("terminal_rename"), systemImage: "pencil") }
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                }
+                .onChange(of: session.active.id, initial: true) { _, id in
+                    proxy.scrollTo(id, anchor: .center)
+                }
+            }
+            Button { session.addTab() } label: {
+                Image(systemName: "plus").font(.system(size: 18, weight: .semibold))
+                    .frame(width: 48, height: 42).contentShape(Rectangle())
+            }
+            .foregroundStyle(.white)
+            .accessibilityLabel(L.t("terminal_new_tab"))
+            .disabled(session.phase != .live || session.tabs.count >= TerminalSession.maxTabs)
+        }
+    }
+
+    private func marker(_ tab: TerminalSession.Tab) -> Color? {
+        switch tab.state {
+        case .failed: return Theme.bad
+        case .exited: return .gray
+        case .opening: return Theme.warn
+        case .open: return tab.unread ? Theme.good : nil
+        }
+    }
+
+    private var header: some View {
         HStack(spacing: 8) {
             Button(action: actions.back) {
                 Image(systemName: "chevron.backward").font(.system(size: 18, weight: .semibold)).foregroundStyle(.white)
@@ -45,6 +109,7 @@ struct TerminalTopBar: View {
             }
             Spacer(minLength: 8)
             Menu {
+                Button { actions.rename(session.active) } label: { Label(L.t("terminal_rename"), systemImage: "pencil") }
                 Button(action: actions.copy) { Label(L.t("terminal_copy"), systemImage: "doc.on.doc") }
                 Button(action: actions.paste) { Label(L.t("terminal_paste"), systemImage: "doc.on.clipboard") }
                 Button(action: actions.bottom) { Label(L.t("terminal_bottom"), systemImage: "arrow.down.to.line") }
@@ -59,7 +124,9 @@ struct TerminalTopBar: View {
                     .disabled(session.fontSize <= TerminalSession.fontRange.lowerBound)
                 }
                 Button(action: actions.help) { Label(L.t("menu_help"), systemImage: "questionmark.circle") }
+                Button(action: actions.disconnect) { Label(L.t("terminal_disconnect"), systemImage: "rectangle.portrait.and.arrow.right") }
                 Button(role: .destructive, action: actions.close) { Label(L.t("terminal_close"), systemImage: "power") }
+                    .disabled(session.phase != .live || session.termState != .open)
             } label: {
                 Image(systemName: "ellipsis.circle").font(.system(size: 20)).foregroundStyle(.white)
                     .frame(width: 44, height: 44).contentShape(Rectangle())
@@ -228,8 +295,8 @@ struct TerminalOverlay: View {
                 Text(Messages.termError(e.error, detail: e.detail)).font(.subheadline).foregroundStyle(Theme.sub)
                     .multilineTextAlignment(.center)
             }
-            Button(L.t("terminal_restart")) { session.restart() }.buttonStyle(PrimaryButtonStyle(enabled: true))
-            Button(L.t("terminal_close"), action: close).buttonStyle(SecondaryButtonStyle())
+            Button(L.t("terminal_restart")) { session.restart(session.active) }.buttonStyle(PrimaryButtonStyle(enabled: true))
+            Button(L.t("close"), action: close).buttonStyle(SecondaryButtonStyle())
         }
         .padding(24)
         .frame(maxWidth: 380)
@@ -242,18 +309,18 @@ struct TerminalOverlay: View {
             switch session.phase {
             case .connecting:
                 spinner(L.t("session_connecting", session.hostName))
-                Button(L.t("terminal_close"), action: close).buttonStyle(SecondaryButtonStyle())
+                Button(L.t("close"), action: close).buttonStyle(SecondaryButtonStyle())
             case .reconnecting(let p):
                 spinner(L.t("session_reconnecting"))
                 Text(Messages.problem(p)).font(.footnote).foregroundStyle(Theme.sub).multilineTextAlignment(.center)
-                Button(L.t("terminal_close"), action: close).buttonStyle(SecondaryButtonStyle())
+                Button(L.t("close"), action: close).buttonStyle(SecondaryButtonStyle())
             case .waitingHost:
                 Image(systemName: "icloud.slash").font(.system(size: 44)).foregroundStyle(Theme.sub)
                 Text(L.t("session_waiting_host", session.hostName)).font(.title3.weight(.semibold)).foregroundStyle(.white)
                 Text(L.t("session_waiting_host_detail")).font(.subheadline).foregroundStyle(Theme.sub).multilineTextAlignment(.center)
                 HStack(spacing: 12) {
                     Button(L.t("retry")) { session.retryNow() }.buttonStyle(SecondaryButtonStyle())
-                    Button(L.t("terminal_close"), action: close).buttonStyle(SecondaryButtonStyle())
+                    Button(L.t("close"), action: close).buttonStyle(SecondaryButtonStyle())
                 }
             case .ended(let p), .failed(let p):
                 Image(systemName: "bolt.horizontal.circle").font(.system(size: 48)).foregroundStyle(Theme.sub)

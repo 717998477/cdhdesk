@@ -28,6 +28,8 @@ use airhand_link::host::{
 use airhand_proto::session::{ByeReason, HostHello, HostMsg};
 use airhand_proto::terminal::{TermError, TermSize};
 use anyhow::{Result, bail};
+use base64::Engine;
+use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 use tracing::info;
 
@@ -69,6 +71,25 @@ pub fn host() -> Arc<TermHost> {
 /// 结束所有终端（本机用户断开所有控制端、更换控制码、关掉了远程终端）
 pub fn kill_all() {
     host().kill_all();
+}
+
+/// 只在本机查看时按需读取。原始字节交给 xterm 解码，UTF-8 字符和转义序列可能跨块。
+#[derive(Serialize, Deserialize)]
+pub(crate) struct TerminalChunk {
+    pub size: TermSize,
+    pub offset: u64,
+    pub data: String,
+    pub more: bool,
+}
+
+pub(crate) fn read(number: u32, offset: u64) -> Option<TerminalChunk> {
+    let output = host().read(number, offset)?;
+    Some(TerminalChunk {
+        size: output.size,
+        offset: output.offset,
+        data: base64::engine::general_purpose::STANDARD.encode(output.data),
+        more: output.more,
+    })
 }
 
 /// 用什么 shell：config.toml 的 `terminal_shell`（没写就是 `None`：用登录的用户平时用的）

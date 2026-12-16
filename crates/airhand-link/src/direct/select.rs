@@ -15,6 +15,8 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
+use airhand_proto::handshake::RoutePolicy;
+use airhand_proto::session::{PathReport, PathState};
 use tokio::time::Instant;
 
 use super::Via;
@@ -85,6 +87,7 @@ impl Path {
 
 /// 一条直连从通了到断了，画面、声音走哪条路（见模块说明）
 pub struct Selector {
+    policy: RoutePolicy,
     relay: Path,
     direct: Path,
     media: Via,
@@ -98,7 +101,14 @@ pub struct Selector {
 
 impl Default for Selector {
     fn default() -> Self {
+        Self::new(RoutePolicy::Auto)
+    }
+}
+
+impl Selector {
+    pub fn new(policy: RoutePolicy) -> Self {
         Self {
+            policy,
             relay: Path::default(),
             direct: Path::default(),
             media: Via::Relay,
@@ -107,9 +117,37 @@ impl Default for Selector {
             used_direct: false,
         }
     }
-}
 
-impl Selector {
+    /// 与实际选路使用同一组样本。没有足够的有效回声时不展示过期的 RTT。
+    pub fn report(&self, round: u32, now: Instant) -> PathReport {
+        let rtt = |p: &Path| p.rtt().filter(|_| p.alive(now));
+        let (relay, direct) = (rtt(&self.relay), rtt(&self.direct));
+        let state = if self.media == Via::Direct {
+            PathState::Direct
+        } else if self.hold_until.is_some_and(|t| now < t)
+            || (self.direct.rtt().is_some() && direct.is_none())
+        {
+            PathState::Lost
+        } else if direct.is_none() {
+            PathState::Measuring
+        } else if self.policy == RoutePolicy::Auto
+            && direct
+                .zip(relay)
+                .is_some_and(|(d, r)| d > r + PREFER_DIRECT_MS)
+        {
+            PathState::RelayFaster
+        } else {
+            PathState::Standby
+        };
+        let us = |ms: f64| (ms * 1000.).round() as u32;
+        PathReport {
+            round,
+            state,
+            relay_us: relay.map(us),
+            direct_us: direct.map(us),
+        }
+    }
+
     /// 现在走哪条路
     pub fn media(&self) -> Via {
         self.media
@@ -150,9 +188,13 @@ impl Selector {
 
     /// 每次探测之后看一看要不要换路
     pub fn decide(&mut self, now: Instant) -> Option<Switch> {
+        if self.policy == RoutePolicy::RelayOnly {
+            return None;
+        }
         let direct_alive = self.direct.alive(now);
         let (to, lost) = match self.media {
             Via::Direct if !direct_alive => (Via::Relay, true),
+            Via::Direct if self.policy == RoutePolicy::PreferDirect => return None,
             Via::Direct => {
                 let (Some(d), Some(r)) = (self.direct.rtt(), self.relay.rtt()) else {
                     self.better_since = None;
@@ -175,10 +217,11 @@ impl Selector {
                     return None;
                 };
                 // 中转上的探测没有回声（量不出来）：直连通着就走直连
-                let better = match self.relay.rtt() {
-                    Some(r) if self.relay.alive(now) => d <= r + PREFER_DIRECT_MS,
-                    _ => true,
-                };
+                let better = self.policy == RoutePolicy::PreferDirect
+                    || match self.relay.rtt() {
+                        Some(r) if self.relay.alive(now) => d <= r + PREFER_DIRECT_MS,
+                        _ => true,
+                    };
                 if !better {
                     self.better_since = None;
                     return None;
@@ -228,6 +271,36 @@ mod tests {
 
     fn to(via: Via, lost: bool) -> Switch {
         Switch { to: via, lost }
+    }
+
+    #[test]
+    fn policies_distinguish_usable_but_slower_from_broken() {
+        let mut now = Instant::now();
+        let mut auto = Selector::default();
+        assert!(run(&mut auto, &mut now, 20, Some(8.), Some(45.)).is_empty());
+        let report = auto.report(1, now);
+        assert_eq!(report.state, PathState::RelayFaster);
+        assert_eq!(
+            (report.relay_us, report.direct_us),
+            (Some(8000), Some(45000))
+        );
+        let mut prefer = Selector::new(RoutePolicy::PreferDirect);
+        assert_eq!(
+            run(&mut prefer, &mut now, 24, Some(8.), Some(45.)),
+            [to(Via::Direct, false)]
+        );
+        assert_eq!(
+            run(&mut prefer, &mut now, 5, Some(8.), None),
+            [to(Via::Relay, true)]
+        );
+        assert_eq!(prefer.report(2, now).state, PathState::Lost);
+        assert_eq!(prefer.report(2, now).direct_us, None);
+        assert_eq!(
+            run(&mut prefer, &mut now, 35, Some(8.), Some(45.)),
+            [to(Via::Direct, false)]
+        );
+        let mut only = Selector::new(RoutePolicy::RelayOnly);
+        assert!(run(&mut only, &mut now, 20, Some(50.), Some(1.)).is_empty());
     }
 
     /// 直连更快：一量出来就换过去；直连慢不了多少也走直连

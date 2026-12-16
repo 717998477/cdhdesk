@@ -11,6 +11,7 @@ pub mod host;
 pub mod queue;
 pub mod rt;
 mod session_queue;
+pub mod terminal;
 
 pub fn hex(b: &[u8]) -> String {
     b.iter().map(|b| format!("{b:02x}")).collect()

@@ -327,7 +327,8 @@ impl Broker {
     }
 
     pub async fn handle_incoming(self: Arc<Self>, incoming: quinn::Incoming) {
-        let peer = incoming.remote_address();
+        let remote = incoming.remote_address();
+        let peer = SocketAddr::new(remote.ip().to_canonical(), remote.port());
         let conn = match timeout(HANDSHAKE_TIMEOUT, incoming).await {
             Ok(Ok(c)) => c,
             Ok(Err(e)) => {
@@ -381,7 +382,11 @@ impl Broker {
             token,
         } = framing::decode_known(&buf).context("the first message must be Hello")?;
         let access_ok = self.access_ok(token.as_deref());
-        write_msg(&mut send, &ServerHello::new(self.cfg.file_limit)).await?;
+        let mut hello = ServerHello::new(self.cfg.file_limit);
+        if role == Role::Observe && version == SIGNAL_VERSION {
+            hello.observed = Some(registry::observed(&conn));
+        }
+        write_msg(&mut send, &hello).await?;
         if !access_ok {
             // 接入令牌不对（或者没带）：回答完 Hello 就断开，不读后面的注册 / 连接请求
             info!(%peer, "rejected client: wrong or missing access token");
@@ -391,6 +396,12 @@ impl Broker {
                 VarInt::from_u32(close::UNAUTHORIZED),
                 b"access token required",
             );
+            return Ok(());
+        }
+        if role == Role::Observe {
+            // 同样经过 QUIC 握手和连接数限制。只向请求方回报自己的映射。
+            send.finish()?;
+            let _ = timeout(HANDSHAKE_TIMEOUT, send.stopped()).await;
             return Ok(());
         }
         if version != SIGNAL_VERSION {

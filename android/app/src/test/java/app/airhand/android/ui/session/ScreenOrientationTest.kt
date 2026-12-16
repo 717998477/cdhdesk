@@ -1,11 +1,42 @@
 package app.airhand.android.ui.session
 
+import android.content.pm.ActivityInfo
+import app.airhand.android.controller.RemoteSession
+import app.airhand.android.core.ExtensionResolution
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** 远程画面的横竖：跟着对方画面走，菜单里可以换 */
+/** 远程画面的横竖：本机决定或跟着对方画面走，菜单里可以换 */
 class ScreenOrientationTest {
+    private val virtual = RemoteSession.VirtualDisplay(
+        size = ExtensionResolution(1080, 2400, follow = true),
+        scale = 0, state = "ready", width = 1080, height = 2400, actualScale = 100,
+    )
+
+    @Test
+    fun followingThisScreenLocksTheCurrentOrientationWhenAutoRotateIsOff() {
+        // 应用分辨率时旧画面和本机方向可能不同，不能按旧画面转回去，也不能启用重力感应。
+        val applying = virtual.copy(state = "applying", width = 1920, height = 1080)
+        assertEquals(ActivityInfo.SCREEN_ORIENTATION_LOCKED, localOrientationRequest(false, applying))
+        assertEquals(ActivityInfo.SCREEN_ORIENTATION_LOCKED, localOrientationRequest(false, virtual))
+    }
+
+    @Test
+    fun autoRotateUsesTheSensorWithOrWithoutAVirtualDisplay() {
+        assertEquals(ActivityInfo.SCREEN_ORIENTATION_SENSOR, localOrientationRequest(true, null))
+        assertEquals(ActivityInfo.SCREEN_ORIENTATION_SENSOR, localOrientationRequest(true, virtual))
+    }
+
+    @Test
+    fun withoutExclusiveFollowOrAutoRotateTheRemotePictureDecides() {
+        assertNull(localOrientationRequest(false, null))
+        assertNull(localOrientationRequest(false, virtual.copy(size = virtual.size.copy(follow = false))))
+        assertNull(localOrientationRequest(false, virtual.copy(state = "shared")))
+    }
+
     @Test
     fun landscapeUntilTheRemotePictureIsKnown() {
         assertTrue(ScreenOrientation().landscape)

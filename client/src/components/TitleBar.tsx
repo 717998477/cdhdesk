@@ -22,6 +22,7 @@ import {
   useSession,
   useSessionTitle,
   useStore,
+  visibleRelay,
   type Session,
 } from "../lib/store";
 import {
@@ -32,6 +33,7 @@ import {
   IconSettings,
   IconTerminal,
   IconAppWindow,
+  IconExtension,
   IconWarn,
   IconWinClose,
   IconWinMaximize,
@@ -200,8 +202,9 @@ function SessionTab({
   const app = !terminal && s.application;
   const tabName = app ? s.appWindow?.title ?? t("connect.application") : name;
   const mode = t(terminal ? "terminal.label" : `connect.${s.mode}`);
-  const label = `${app && s.appWindow ? `${tabName} · ` : ""}${name} · ${mode} · ${fmtCode(s.code)}`;
-  const closeTitle = t(api.kind === "web" ? "session.disconnect" : "tabs.closeSession");
+  const multi = useStore((st) => st.servers.length > 1);
+  const label = `${app && s.appWindow ? `${tabName} · ` : ""}${name} · ${mode} · ${fmtCode(s.code)}${multi ? ` · ${s.server}` : ""}`;
+  const closeTitle = t(terminal ? "terminal.disconnect" : api.kind === "web" ? "session.disconnect" : "tabs.closeSession");
   return (
     <div
       data-session={s.id}
@@ -232,6 +235,8 @@ function SessionTab({
             <IconTerminal size={15} className={`tab-term ${s.state}`} />
           ) : app ? (
             <IconAppWindow size={16} className={`tab-term ${s.state}`} />
+          ) : s.extension ? (
+            <IconExtension size={16} className={`tab-term ${s.state}`} />
           ) : s.viewOnly ? (
             <IconEye size={16} className={`tab-term ${s.state}`} />
           ) : (
@@ -268,6 +273,7 @@ const keepFocus = (e: React.MouseEvent) => e.preventDefault();
 function ControlledIndicator() {
   const t = useT();
   const n = useStore(controlledBy);
+  const watching = useStore((s) => s.host?.controllers.every((c) => c.viewOnly));
   if (n === 0) return null;
   return (
     <button
@@ -280,7 +286,7 @@ function ControlledIndicator() {
       }}
     >
       <span className="dot live-ring" />
-      <span className="pill-text">{t("tabs.controlled")}</span>
+      <span className="pill-text">{t(watching ? "tabs.watched" : "tabs.controlled")}</span>
       {n > 1 && <span className="pill-count">{n}</span>}
     </button>
   );
@@ -289,19 +295,20 @@ function ControlledIndicator() {
 /** 始终同时显示指示灯和连接状态，点击直达服务器设置。 */
 function ServerIndicator() {
   const t = useT();
-  const status = useStore(serverStatus);
-  const server = useStore((s) => s.server);
-  const app = useStore((s) => s.app);
-  const label = t(`server.${server.state}`);
+  const relay = useStore(visibleRelay);
+  const status = serverStatus(relay);
+  const multi = useStore((s) => s.servers.length > 1);
+  const label = `${t("server.title")} · ${t(`server.${relay.status.state}`)} · ${relay.server}`;
   return (
     <button
-      className={`pill-btn server ${status} ${server.state === "connecting" ? "trying" : ""}`}
-      title={`${t("server.title")} · ${label}${app && server.state === "connected" ? ` · ${app.server}` : ""}`}
-      aria-label={`${t("server.title")} · ${label}`}
+      className={`pill-btn server ${status} ${relay.status.state === "connecting" ? "trying" : ""}`}
+      title={label}
+      aria-label={label}
       onMouseDown={keepFocus}
       onClick={() => store.openSettings("server")}
     >
       <span className="dot" />
+      {multi && <span className="relay-name ellipsis">{relay.name || relay.server}</span>}
       <span className="pill-text">{t(`server.short.${status}`)}</span>
     </button>
   );

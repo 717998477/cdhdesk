@@ -8,11 +8,14 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
+import android.content.res.Resources
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
+import android.os.LocaleList
 import android.os.Looper
 import android.os.PowerManager
 import android.util.Log
@@ -124,6 +127,7 @@ class HostService : Service() {
             .put("displays", JSONArray().put(ScreenCapture.displayInfo(ScreenCapture.screen(this)).toJson()))
             .put("codecs", JSONArray(ScreenCapture.encodable.map { it.wire }))
             .put("input", InputService.isEnabled(this))
+            .put("viewOnly", s.hostViewOnly)
             .put("touch", Injector.touchSupported)
             .put("actions", JSONArray(Injector.supportedActions()))
             // 本机的端到端加密身份：配对过的控制端靠它认出本机
@@ -200,12 +204,12 @@ class HostService : Service() {
                         it.optBoolean("viewOnly"),
                     )
                 }
-                val before = HostState.value.viewers.map { it.id }.toSet()
+                val before = HostState.value.viewers.associate { it.id to it.viewOnly }
                 HostState.update { it.copy(viewers = viewers) }
                 if (viewers.isEmpty()) releaseWakeLock() else acquireWakeLock()
                 updateNotification()
                 // 有设备连上来了：提醒手机前的人（配对过的连上来不用谁点允许，所以要让人知道）
-                for (v in viewers) if (v.id !in before) notifyConnected(v)
+                for (v in viewers) if (before[v.id] != v.viewOnly) notifyConnected(v)
             }
             "pairing" -> e.optJSONObject("state")?.let { app.pairing.save(Pairing.parse(it)) }
             "video" -> {
@@ -226,11 +230,13 @@ class HostService : Service() {
                     audio = null
                 }
             }
-            "clipboard" -> app.clipboard.write(e.optString("text"))
+            "clipboard" -> if (!app.settings.value.hostViewOnly) app.clipboard.write(e.optString("text"))
             // 控制端复制了文件：放进手机的剪贴板（别的应用读的时候才取），通知里可以保存到下载
-            "clipboardFiles" -> e.optJSONArray("items")?.let {
-                Trace.log("files", "控制端发来 ${it.length()} 项 key=${e.optLong("key")}")
-                ClipFiles.apply(this, e.optLong("key"), it)
+            "clipboardFiles" -> if (!app.settings.value.hostViewOnly) {
+                e.optJSONArray("items")?.let {
+                    Trace.log("files", "控制端发来 ${it.length()} 项 key=${e.optLong("key")}")
+                    ClipFiles.apply(this, e.optLong("key"), it)
+                }
             }
             // 第一次连上服务器：记下它的证书指纹（不重新连接）
             "serverTrust" -> app.settings.learnTrust(e.optString("server"), e.optString("fp"))
@@ -328,6 +334,16 @@ class HostService : Service() {
 
     // ───────────────────────────── 通知 ─────────────────────────────
 
+    // 旧版 Android 上语言由 AirhandApp 覆盖。共享过程中切换语言只重发通知，不重启录屏。
+    override fun getResources(): Resources = application?.resources ?: super.getResources()
+
+    private var notificationLocales: LocaleList? = null
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (notificationLocales != resources.configuration.locales) updateNotification()
+    }
+
     private fun startForegroundCompat(n: Notification) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(NOTIFICATION_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
@@ -344,6 +360,7 @@ class HostService : Service() {
     }
 
     private fun notification(code: String?, viewers: Int): Notification {
+        notificationLocales = resources.configuration.locales
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && nm.getNotificationChannel(CHANNEL) == null) {
             nm.createNotificationChannel(
@@ -413,6 +430,11 @@ class HostService : Service() {
             instance?.kickAll()
         }
 
+        fun setViewOnly(on: Boolean) {
+            val h = instance?.handle ?: return
+            if (h != 0L) Native.hostCall(h, JSONObject().put("op", "viewOnly").put("on", on).toString())
+        }
+
         /** 换一个配对码（在共享时才有配对码可换） */
         fun newPairingCode() {
             val h = instance?.handle ?: return
@@ -448,6 +470,10 @@ class HostService : Service() {
 
         fun restartIfRunning(context: Context) {
             instance?.restartNative()
+        }
+
+        fun refreshNotification() {
+            instance?.updateNotification()
         }
 
         /** 现在能不能把手机上的文件放进正在控制本机的设备的剪贴板（在共享、有人连着） */

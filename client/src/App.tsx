@@ -10,12 +10,13 @@ import { SettingsView } from "./components/SettingsView";
 import { TitleBar } from "./components/TitleBar";
 import { TransferDialog, TRANSFER_EVENT } from "./components/TransferView";
 import { WebUnsupported, webUnsupported } from "./components/WebUnsupported";
-import { allowClose, applyFullscreen, closeTab, loadDevices, reopenLast, setTrayAvailable, syncKeyboardLock } from "./lib/actions";
+import { allowClose, applyFullscreen, closeTab, loadDevices, reopenLast, setTrayAvailable } from "./lib/actions";
 import { api } from "./lib/api";
 import { supportedDecoders } from "./lib/codec";
 import { setLang, useLang } from "./lib/i18n";
 import { markPlatform } from "./lib/platform";
-import { isDesktop, store, useStore } from "./lib/store";
+import { isDesktop, observeServer, store, useStore } from "./lib/store";
+import { watchVisibility } from "./lib/visibility";
 
 markPlatform();
 
@@ -74,12 +75,18 @@ function Main() {
   const immersive = useStore((s) => s.immersive);
 
   useEffect(() => {
+    const unVisibility = watchVisibility(document, store.setConsoleHidden, api.frame?.visibilityWindow());
     const unLang = api.onLangChanged(setLang);
-    void api.appInfo().then((info) => {
-      store.setApp(info);
+    let live = true;
+    void Promise.all([api.appInfo(), api.serverSettings?.get().catch((e) => {
+      console.warn("can't load relay servers", e);
+      return undefined;
+    })]).then(([info, cfg]) => {
+      if (!live) return;
+      store.configureServers(info, cfg);
       setLang(info.lang);
     });
-    void api.serverStatus().then(store.setServer);
+    const unServer = observeServer(api);
     // 本机的被控端（桌面版）：主页上的控制码、谁在控制本机，设置里本机的选项
     const unHost = api.host?.onChanged(store.setHost);
     void api.host?.state().then(store.setHost);
@@ -88,8 +95,6 @@ function Main() {
     void api.updates?.status().then(store.setUpdate);
     void loadDevices();
     void supportedDecoders().then(store.setDecoders);
-    const unStatus = api.onServerStatus(store.setServer);
-    const unOnline = api.onHostOnline(store.hostOnline);
     // 关闭窗口（标题栏的关闭按钮、任务栏、Alt+F4、macOS 的红灯）：有会话时先确认
     const unClose = api.frame?.onCloseRequested(allowClose);
     // 有托盘时"关闭"只是把窗口藏起来（下次从托盘打开不再白屏），先问一下这台电脑有没有托盘
@@ -131,8 +136,9 @@ function Main() {
     document.addEventListener("fullscreenchange", onFullscreenChange);
     const unWinFs = api.onWindowFullscreenExit(exitImmersive);
     return () => {
-      unStatus();
-      unOnline();
+      unVisibility();
+      live = false;
+      unServer();
       unLang();
       unHost?.();
       unUpdate?.();
@@ -149,9 +155,8 @@ function Main() {
   const wasImmersive = useRef(immersive);
   useEffect(() => {
     if (wasImmersive.current && !immersive) void applyFullscreen(false);
-    if (wasImmersive.current && immersive) syncKeyboardLock();
     wasImmersive.current = immersive;
-  }, [immersive, view]);
+  }, [immersive]);
 
   const active = sessions.find((s) => s.id === view);
 

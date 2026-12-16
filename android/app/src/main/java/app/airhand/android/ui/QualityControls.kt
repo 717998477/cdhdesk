@@ -1,11 +1,14 @@
 package app.airhand.android.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -34,6 +37,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.res.stringResource
@@ -59,7 +63,7 @@ internal fun presetName(p: Preset): String = stringResource(
     },
 )
 
-private enum class Parameter(val title: Int, val hint: Int, val choices: List<Int>) {
+internal enum class QualityParameter(val title: Int, val hint: Int, val choices: List<Int>) {
     SHORT(R.string.hud_resolution, R.string.quality_short_hint, listOf(540, 720, 1080, 1440, 2160, 0)),
     FPS(R.string.hud_fps, R.string.quality_fps_hint, listOf(24, 30, 45, 60, 90, 120)),
     BITRATE(R.string.hud_bitrate, R.string.quality_bitrate_hint, listOf(500, 2000, 4000, 8000, 16000, 30000, 50000)),
@@ -93,7 +97,7 @@ private enum class Parameter(val title: Int, val hint: Int, val choices: List<In
     }
 }
 
-/** 默认画质与正在播放的会话共用。所有数字都可以直接编辑，预设只是一次填好四个参数。 */
+/** 手机的默认画质与正在播放的会话共用。所有数字都可以直接编辑，预设只是一次填好四个参数。 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun QualityControls(
@@ -106,10 +110,10 @@ internal fun QualityControls(
 ) {
     val colors = MaterialTheme.colorScheme
     val preset = Preset.match(q)
-    var editing by rememberSaveable { mutableStateOf<Parameter?>(null) }
+    var editing by rememberSaveable { mutableStateOf<QualityParameter?>(null) }
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(stringResource(if (inSession) R.string.menu_quality else R.string.default_quality),
+            Text(stringResource(if (inSession) R.string.quality_presets else R.string.default_quality),
                 style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
             if (preset == null) Text(stringResource(R.string.quality_custom), style = MaterialTheme.typography.labelLarge, color = colors.primary)
         }
@@ -118,8 +122,21 @@ internal fun QualityControls(
                 FilterChip(selected = p == preset, onClick = { onQuality(p.quality(q.codec)) }, label = { Text(presetName(p)) })
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Parameter.entries.forEach { param ->
+        // 会话侧栏比设置页窄，三个参数分别占一行，长名称和码率单位不会挤在一起。
+        if (inSession) Column(Modifier.clip(RoundedCornerShape(14.dp)).background(colors.onSurface.copy(alpha = 0.075f))) {
+            QualityParameter.entries.forEach { param ->
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { editing = param }.padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(stringResource(param.title), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                    Text(param.label(param.value(q)), style = MaterialTheme.typography.titleSmall, color = colors.primary)
+                    Icon(Icons.Outlined.Edit, null, Modifier.size(16.dp), tint = colors.onSurfaceVariant)
+                }
+            }
+        } else Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            QualityParameter.entries.forEach { param ->
                 Surface(
                     onClick = { editing = param },
                     shape = RoundedCornerShape(14.dp),
@@ -179,7 +196,7 @@ internal fun QualityControls(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ParameterDialog(param: Parameter, initial: Int, onDismiss: () -> Unit, onApply: (Int) -> Unit) {
+private fun ParameterDialog(param: QualityParameter, initial: Int, onDismiss: () -> Unit, onApply: (Int) -> Unit) {
     fun selected(n: Int) = param.input(n).let { TextFieldValue(it, TextRange(0, it.length)) }
     var field by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(selected(initial)) }
     val value = param.parse(field.text)
@@ -196,13 +213,13 @@ private fun ParameterDialog(param: Parameter, initial: Int, onDismiss: () -> Uni
                     singleLine = true,
                     isError = value == null,
                     label = { Text(when (param) {
-                        Parameter.SHORT -> stringResource(R.string.quality_short)
-                        Parameter.FPS -> "fps"
-                        Parameter.BITRATE -> "Mbps"
+                        QualityParameter.SHORT -> stringResource(R.string.quality_short)
+                        QualityParameter.FPS -> "fps"
+                        QualityParameter.BITRATE -> "Mbps"
                     }) },
                     supportingText = { Text(stringResource(param.hint)) },
                     keyboardOptions = KeyboardOptions(
-                        keyboardType = if (param == Parameter.BITRATE) KeyboardType.Decimal else KeyboardType.Number,
+                        keyboardType = if (param == QualityParameter.BITRATE) KeyboardType.Decimal else KeyboardType.Number,
                         imeAction = ImeAction.Done,
                     ),
                     keyboardActions = KeyboardActions(onDone = { value?.let(onApply) }),

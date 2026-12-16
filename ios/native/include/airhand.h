@@ -34,6 +34,11 @@ int32_t ah_ctl_poll_session(int64_t h, uint32_t sid, int32_t timeout_ms, uint8_t
 void ah_ctl_ack(int64_t h, uint32_t sid, uint32_t seq);
 void ah_ctl_mic(int64_t h, uint32_t sid, const uint8_t *data, size_t len);
 
+int64_t ah_screen_create(int32_t cols, int32_t rows);
+void ah_screen_release(int64_t id);
+char *ah_screen_action(int64_t id, const char *json);
+uint8_t *ah_screen_frame(int64_t id, bool full, size_t *len);
+
 // ── 剪贴板里的文件 ──
 char *ah_files_list(int64_t key, const char *path, bool recursive);
 int64_t ah_files_open(int64_t key, const char *path, int64_t size, int64_t mtime);

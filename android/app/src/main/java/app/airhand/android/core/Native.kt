@@ -7,7 +7,7 @@ import java.nio.ByteBuffer
  *
  * * 句柄：`ctlStart` / `hostStart` 返回，之后的调用都带着它，`ctlStop` / `hostStop` 之后作废；
  * * 命令和事件是 JSON 字符串（格式见 Rust 端的 `ctl::Cmd`、`host::Op` 和各个事件）；
- * * `poll*` 会阻塞（最多 `timeoutMs`），只能在后台线程调用；`ctlCall` 的 connect 也会阻塞到有结果。
+ * * `poll*` 会阻塞（最多 `timeoutMs`），只能在后台线程调用；`ctlCall` 的 connect、deviceAction 也会阻塞到有结果。
  */
 object Native {
     init {
@@ -25,8 +25,16 @@ object Native {
     @JvmStatic external fun ctlStop(handle: Long)
     @JvmStatic external fun ctlPollEvent(handle: Long, timeoutMs: Int): String?
     @JvmStatic external fun ctlCall(handle: Long, json: String): String
-    @JvmStatic external fun ctlPollSession(handle: Long, sid: Int, timeoutMs: Int): ByteArray?
+    /** 返回值与 video 是同一个数组时，是写入其中的视频包，实际长度在 videoSize[0]；否则按返回数组的长度读取。 */
+    @JvmStatic external fun ctlPollSession(
+        handle: Long, sid: Int, timeoutMs: Int, video: ByteArray? = null, videoSize: IntArray? = null,
+    ): ByteArray?
     @JvmStatic external fun ctlAck(handle: Long, sid: Int, seq: Int)
+
+    @JvmStatic external fun screenCreate(cols: Int, rows: Int): Long
+    @JvmStatic external fun screenRelease(id: Long)
+    @JvmStatic external fun screenAction(id: Long, json: String): String?
+    @JvmStatic external fun screenFrame(id: Long, full: Boolean): ByteArray?
 
     // ── 被控端 ──
     @JvmStatic external fun hostStart(configJson: String): Long

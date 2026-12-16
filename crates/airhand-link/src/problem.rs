@@ -66,6 +66,8 @@ pub enum Problem {
     TerminalUnavailable,
     /// 被控端不能单独采集一个窗口。
     ApplicationUnavailable,
+    /// 被控端不能提供独立扩展屏。
+    ExtensionUnavailable,
 
     // ── 会话 ──
     /// 被控端结束了会话（会话流关闭）
@@ -125,6 +127,7 @@ impl Problem {
                 | Problem::PeerIncompatible { .. }
                 | Problem::TerminalUnavailable
                 | Problem::ApplicationUnavailable
+                | Problem::ExtensionUnavailable
         )
     }
 }
@@ -170,6 +173,7 @@ impl fmt::Display for Problem {
             Problem::ApplicationUnavailable => {
                 f.write_str("the host doesn't support remote applications")
             }
+            Problem::ExtensionUnavailable => f.write_str("the host can't create a second display"),
             Problem::HostEnded => f.write_str("the host ended the session"),
             Problem::HostUnresponsive => f.write_str("the host stopped responding"),
             Problem::Kicked => f.write_str("the user at the host disconnected all controllers"),

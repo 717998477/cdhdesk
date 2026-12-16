@@ -27,6 +27,43 @@ const FLAG_NON_INTERLEAVED: u32 = 1 << 5;
 /// 采集线程跟不上时最多攒这么多（1 秒），再多就丢掉最旧的
 const MAX_BUFFERED: usize = AUDIO_SAMPLE_RATE as usize * 2;
 
+unsafe extern "C" {
+    fn ah_default_output(device: *mut u32) -> i32;
+    fn ah_output_muted(device: u32, value: *mut u32) -> i32;
+    fn ah_set_output_mute(device: u32, value: u32) -> i32;
+}
+
+pub(super) struct Speaker(u32);
+
+impl super::mute::Output for Speaker {
+    fn open() -> Result<Self> {
+        let mut id = 0;
+        let status = unsafe { ah_default_output(&mut id) };
+        anyhow::ensure!(
+            status == 0 && id != 0,
+            "no default output (Core Audio {status})"
+        );
+        Ok(Self(id))
+    }
+
+    fn is_default(&mut self) -> Result<bool> {
+        Ok(Self::open()?.0 == self.0)
+    }
+
+    fn muted(&mut self) -> Result<bool> {
+        let mut value = 0;
+        let status = unsafe { ah_output_muted(self.0, &mut value) };
+        anyhow::ensure!(status == 0, "can't read output mute (Core Audio {status})");
+        Ok(value != 0)
+    }
+
+    fn set_muted(&mut self, mute: bool) -> Result<()> {
+        let status = unsafe { ah_set_output_mute(self.0, u32::from(mute)) };
+        anyhow::ensure!(status == 0, "can't set output mute (Core Audio {status})");
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 struct Inbox {
     /// 48 kHz 立体声交错 float

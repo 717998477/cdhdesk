@@ -8,13 +8,16 @@ import android.util.Log
 import app.airhand.android.core.Native
 import app.airhand.android.core.Problem
 import app.airhand.android.core.ServerState
+import app.airhand.android.data.SavedDevice
 import app.airhand.android.data.SettingsStore
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import kotlin.concurrent.thread
 
@@ -43,6 +46,33 @@ class ControllerClient(private val settings: SettingsStore) {
 
     /** 在等的被控端（6 位控制码）重新上线了 */
     val hostOnline: SharedFlow<String> = _hostOnline.asSharedFlow()
+
+    private val _pendingActions = MutableStateFlow<Set<String>>(emptySet())
+    val pendingActions = _pendingActions.asStateFlow()
+
+    /** 与桌面和终端会话互不影响。即使页面重建，同一设备也只能有一个操作在途。 */
+    suspend fun deviceAction(device: SavedDevice, action: DeviceAction): Problem? {
+        if (device.hostKey.isNullOrBlank()) return Problem("pairingRequired")
+        val h = synchronized(lock) {
+            if (handle == 0L || server.value != ServerState.Connected) return Problem("notConnected")
+            if (device.code in _pendingActions.value) return Problem("hostBusy")
+            _pendingActions.value += device.code
+            acquire()
+            handle
+        }
+        return try {
+            withContext(Dispatchers.IO) {
+                val cmd = Commands.deviceAction(device, action)
+                val reply = runCatching { JSONObject(Native.ctlCall(h, cmd.toString())) }.getOrNull()
+                DeviceAction.problem(reply)
+            }
+        } finally {
+            synchronized(lock) {
+                _pendingActions.value -= device.code
+                release()
+            }
+        }
+    }
 
     /** 应用进入 / 离开前台 */
     fun setForeground(fg: Boolean) = synchronized(lock) {

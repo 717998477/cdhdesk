@@ -202,7 +202,7 @@ jobs:
           apt-get install -y --no-install-recommends \
             ca-certificates curl git file build-essential cmake pkg-config nasm \
             libssl-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
-            libxdo-dev libpulse-dev libpipewire-0.3-dev \
+            libxdo-dev libxkbcommon-dev libpulse-dev libpipewire-0.3-dev \
             libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
 
       - uses: actions/checkout@v6
@@ -333,12 +333,6 @@ jobs:
       - name: Set version
         run: node .github/scripts/set-version.mjs "$VERSION"
 
-      # 远程终端的页面用 client/node_modules 里的 xterm.js（和桌面控制台同一个版本，见 app/build.gradle.kts 的 terminalAssets）：
-      # 只要运行时的依赖
-      - name: xterm.js
-        working-directory: client
-        run: npm ci --no-audit --no-fund --omit=dev --ignore-scripts
-
       - name: Signing key
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -404,11 +398,6 @@ jobs:
 
       - name: Set version
         run: node .github/scripts/set-version.mjs "$VERSION"
-
-      # 远程终端的页面用 client/node_modules 里的 xterm.js（见 ios/scripts/terminal-page.sh）：只要运行时的依赖
-      - name: xterm.js
-        working-directory: client
-        run: npm ci --no-audit --no-fund --omit=dev --ignore-scripts
 
       # 不设 TEAM_ID：ad-hoc 签名、带 App Group 权限的 IPA，安装前要重新签名（见 docs/ios.md）
       - name: Build

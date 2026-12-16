@@ -74,6 +74,20 @@ enum Native {
 
     static func ctlAck(_ h: Int64, _ sid: UInt32, _ seq: UInt32) { ah_ctl_ack(h, sid, seq) }
 
+    static func screenCreate(_ cols: Int, _ rows: Int) -> Int64 { ah_screen_create(Int32(cols), Int32(rows)) }
+    static func screenRelease(_ id: Int64) { ah_screen_release(id) }
+    static func screenAction(_ id: Int64, _ action: JSON) -> String {
+        guard let s = take(ah_screen_action(id, Json.string(action))) else { return "" }
+        return Json.parse(s)?.str("data") ?? ""
+    }
+    static func screenFrame(_ id: Int64, full: Bool) -> Data? {
+        var len = 0
+        guard let p = ah_screen_frame(id, full, &len) else { return nil }
+        return Data(bytesNoCopy: p, count: len, deallocator: .custom { p, n in
+            ah_bytes_free(p.assumingMemoryBound(to: UInt8.self), n)
+        })
+    }
+
     static func ctlMic(_ h: Int64, _ sid: UInt32, _ packet: Data) {
         packet.withUnsafeBytes { b in
             ah_ctl_mic(h, sid, b.bindMemory(to: UInt8.self).baseAddress, b.count)

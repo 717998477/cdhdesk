@@ -55,6 +55,32 @@ class AvSyncTest {
     }
 
     @Test
+    fun steadyPlaybackChecksPeriodicallyAndForgetsExpiredSamples() {
+        val sync = AvSync()
+        val token = sync.reset()
+        sync.setEnabled(true)
+        fun sample(at: Long, lag: Long) {
+            sync.onAudioClock(token, at * 1000, (at + 100) * ms, 0.0, at * ms)
+            sync.onVideo((at - lag) * 1000, at * ms, 0)
+        }
+        repeat(10) { sample(1000L + it * 10, 50) }
+        // 第一次估算不需要加延迟，也不能因此每一帧都重新排序。
+        repeat(19) { sample(1100L + it * 10, 250) }
+        assertEquals(0, sync.extraMs)
+        sample(1290, 250)
+        assertEquals(163, sync.extraMs)
+        // 超过 600 帧后仍能滚动；静止超过 3 秒后旧样本不参与下一次估计。
+        repeat(800) { sample(1300L + it * 8, 250) }
+        repeat(10) { sample(11_000L + it * 10, 50) }
+        assertEquals(0, sync.extraMs)
+        sync.setEnabled(false)
+        repeat(20) { sample(12_000L + it * 10, 250) }
+        sync.setEnabled(true)
+        sample(12_200, 250)
+        assertEquals(0, sync.extraMs)
+    }
+
+    @Test
     fun consistentlySlowVideoAddsBoundedAudioDelayAndCanRecover() {
         val sync = AvSync()
         val token = sync.reset()

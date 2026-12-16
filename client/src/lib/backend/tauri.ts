@@ -5,7 +5,7 @@
 // 剪贴板由 Rust 同步这台电脑的。
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { getCurrentWindow } from "@tauri-apps/api/window";
+import { currentMonitor, getCurrentWindow, Window as TauriWindow } from "@tauri-apps/api/window";
 import type {
   AccountApi,
   AccountDevice,
@@ -21,6 +21,7 @@ import type {
   ServerSettings,
   TransferProgress,
   DeviceApi,
+  TerminalChunk,
   UpdateStatus,
   Updates,
   WindowFrame,
@@ -37,6 +38,12 @@ function unlistenLater(p: Promise<UnlistenFn>): () => void {
 function windowFrame(): WindowFrame {
   const w = getCurrentWindow();
   return {
+    visibilityWindow: async (label) => label ? TauriWindow.getByLabel(label) : w,
+    monitorSize: async () => {
+      const monitor = await currentMonitor();
+      return monitor && { width: monitor.size.width, height: monitor.size.height };
+    },
+    onMoved: (cb) => unlistenLater(w.onMoved(() => cb())),
     minimize: () => w.minimize(),
     toggleMaximize: () => w.toggleMaximize(),
     isMaximized: () => w.isMaximized(),
@@ -80,11 +87,19 @@ const updates: Updates = {
 const serverSettings: ServerSettings = {
   get: () => invoke<ServerConfig>("server_config"),
   set: (server, fingerprint) => invoke<ServerConfig>("set_server_config", { server, fingerprint }),
+  setRelays: (relays) => invoke<ServerConfig>("set_relays", { relays }),
+  open: (server) => new ConsoleLink(async () => {
+    const url = new URL(await invoke<string>("console_url"));
+    url.searchParams.set("relay", server);
+    return url.href;
+  }),
 };
 
 /** 本机的被控端（见 src-tauri/src/status.rs 的 HostView、lib.rs 的 Action）：状态由 Rust 维护，托盘菜单里的操作也会发 host-changed */
 const host: LocalHost = {
   state: () => invoke<HostState>("host_state"),
+  readTerminal: (number, offset) => invoke<TerminalChunk | null>("read_terminal", { number, offset }),
+  virtualDisplayGpus: () => invoke<string[]>("virtual_display_gpus"),
   onChanged: (cb) => unlistenLater(listen<HostState>("host-changed", (e) => cb(e.payload))),
   run: (action) => invoke<void>("app_action", { action }),
 };
@@ -183,6 +198,14 @@ class DesktopConsole extends ConsoleLink implements Backend {
 
   setTheme(theme: ThemePref) {
     return invoke<void>("set_theme", { theme });
+  }
+
+  // 快速连续切换时，不能让前一次的异步写入覆盖最后的选择。
+  private cursorSave = Promise.resolve();
+  saveSoftwareCursor(on: boolean) {
+    const save = this.cursorSave.then(() => invoke<void>("set_software_cursor", { on }));
+    this.cursorSave = save.catch(() => {});
+    return save;
   }
 
   onLangChanged(cb: (lang: Lang) => void) {

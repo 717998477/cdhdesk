@@ -6,6 +6,8 @@
 	<!-- 启动时只有菜单栏图标、程序坞里没有图标（打开控制台时程序自己切换成普通程序） -->
 	<key>LSUIElement</key>
 	<true/>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Airhand asks System Events to restart or shut down this Mac when requested by a paired controller. 已配对的控制端请求重启或关机时，Airhand 会交给“系统事件”处理。</string>
 	<!-- 被控端：用 ScreenCaptureKit 共享本机画面和系统声音。 -->
 	<key>NSScreenCaptureUsageDescription</key>
 	<string>Airhand shares this Mac’s screen and system audio with the connected controller during remote control. 远程控制时，Airhand 将这台 Mac 的画面和系统声音共享给已连接的控制端。</string>

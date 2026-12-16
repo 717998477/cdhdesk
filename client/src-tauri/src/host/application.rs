@@ -25,7 +25,7 @@ use super::{desktop, ending, power, session};
 struct Selected {
     target: Arc<Target>,
     input: InjectorThread,
-    pipeline: Pipeline,
+    pipeline: Option<Pipeline>,
     info: AppWindow,
     state: State,
     first_seq: u32,
@@ -87,8 +87,7 @@ impl Application {
     async fn clear(&mut self) {
         if let Some(mut s) = self.selected.take() {
             s.input.cancel();
-            s.pipeline.stop().await;
-            self.flows.get(0).unwrap().stopped();
+            Pipeline::suspend(&mut s.pipeline).await;
         }
         self.limit = 0;
         self.choices.clear();
@@ -147,27 +146,39 @@ impl Application {
         if !matches!(state, State::Active | State::Inactive | State::Minimized) {
             return self.list(state).await;
         }
-        let flow = self.flows.get(0).unwrap().clone();
-        let first_seq = flow.next_seq();
-        let pipeline = Pipeline::start(pipeline::Config {
-            stream: 0,
-            display: Source::Window(target.clone()),
-            settings: self.quality(),
-            video: self.senders.video[0].clone(),
-            out: self.senders.out.clone(),
-            flow,
-            cursor: Arc::default(),
-        });
         self.selected = Some(Selected {
             input: InjectorThread::window(target.clone()),
             target,
-            pipeline,
+            pipeline: None,
             info,
             state,
-            first_seq,
+            first_seq: self.flows.get(0).unwrap().next_seq(),
             started: Instant::now(),
         });
+        self.sync_video().await;
         self.report()
+    }
+
+    /// 暂停不取消选定的窗口；锁屏、目标关闭等仍由 refresh 处理。
+    async fn sync_video(&mut self) {
+        let settings = self.quality();
+        let Some(s) = &mut self.selected else { return };
+        if settings.video_paused {
+            Pipeline::suspend(&mut s.pipeline).await;
+        } else if let Some(p) = &s.pipeline {
+            p.update_settings(settings);
+        } else {
+            s.started = Instant::now();
+            s.pipeline = Some(Pipeline::start(pipeline::Config {
+                stream: 0,
+                display: Source::Window(s.target.clone()),
+                settings,
+                video: self.senders.video[0].clone(),
+                out: self.senders.out.clone(),
+                flow: self.flows.get(0).unwrap().clone(),
+                cursor: Arc::default(),
+            }));
+        }
     }
 
     async fn refresh(&mut self) -> Result<()> {
@@ -182,7 +193,7 @@ impl Application {
         if !matches!(state, State::Active | State::Inactive | State::Minimized) {
             return self.list(state).await;
         }
-        if state == State::Minimized {
+        if state == State::Minimized || s.pipeline.is_none() {
             s.started = Instant::now();
         } else if !s.target.ready() && s.started.elapsed() > Duration::from_secs(8) {
             return self.list(State::Failed).await;
@@ -233,7 +244,7 @@ impl Platform for Application {
     fn confirmed(&mut self) {
         if let Some((gate, ip, admitted)) = self.identity.take() {
             gate.admitted(self.session_id, ip, &admitted);
-            self.presence.confirmed(self.session_id);
+            self.presence.confirmed(self.session_id, false);
             self._awake = Some(power::keep_awake());
             self.tick.reset_immediately();
         }
@@ -253,25 +264,23 @@ impl Platform for Application {
             }
             Request::Settings(settings) => {
                 self.settings = settings;
-                if let Some(s) = &self.selected {
-                    s.pipeline.update_settings(self.quality());
-                }
+                self.sync_video().await;
             }
             Request::View(streams) => {
                 // 只接受第 0 路的大小，不接受选屏。
-                if let Some(s) = &self.selected
+                if self.selected.is_some()
                     && let [v] = streams.as_slice()
                     && v.display == 0
                 {
                     self.limit = v.max_short;
-                    s.pipeline.update_settings(self.quality());
+                    self.sync_video().await;
                 }
             }
             Request::Keyframe(req) => {
-                if let Some(s) = &self.selected
+                if let Some(p) = self.selected.as_ref().and_then(|s| s.pipeline.as_ref())
                     && req.is_none_or(|(stream, _)| stream == 0)
                 {
-                    s.pipeline.request_keyframe(req.map(|(_, after)| after));
+                    p.request_keyframe(req.map(|(_, after)| after));
                 }
             }
             Request::ClipboardFiles(offer) => offer.ready(),

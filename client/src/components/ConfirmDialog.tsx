@@ -3,12 +3,12 @@
 // 原生的 <dialog>（showModal）：页面其余部分不能点、焦点留在对话框里、Esc 和点外面关掉、关掉后焦点回到原来的地方，
 // 都是浏览器做的。默认焦点在"取消"上：手滑按了回车也不会做收不回来的事。
 import { useEffect, useRef } from "react";
-import { closeWindow, hostAction, quitApp } from "../lib/actions";
+import { closeTab, closeWindow, hostAction, quitApp } from "../lib/actions";
 import { useT } from "../lib/i18n";
 import { store, useStore, type Confirm } from "../lib/store";
-import { IconKey, IconLogOut, IconPower, IconRefresh } from "./Icons";
+import { IconKey, IconLogOut, IconPower, IconRefresh, IconTrash } from "./Icons";
 
-const ICONS = { close: IconPower, newCode: IconRefresh, forgetPaired: IconKey, quit: IconLogOut };
+const ICONS = { close: IconPower, newCode: IconRefresh, forgetPaired: IconKey, quit: IconLogOut, endTerminal: IconTrash };
 
 function run(c: NonNullable<Confirm>) {
   switch (c.kind) {
@@ -22,6 +22,14 @@ function run(c: NonNullable<Confirm>) {
     case "forgetPaired":
       store.setConfirm(null);
       return hostAction({ cmd: "forgetPaired" });
+    case "endTerminal":
+      store.setConfirm(null);
+      if (!c.session) return hostAction({ cmd: "endTerminal", number: c.n });
+      if (c.session.number === c.n && c.session.state === "live" && c.session.termState === "open") {
+        c.session.terminate();
+        closeTab(c.session.id);
+      }
+      return;
   }
 }
 

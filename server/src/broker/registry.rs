@@ -71,7 +71,7 @@ struct Ctrl<'a> {
 
 /// 服务器看到的这条连接的来源地址（IPv4 映射的 IPv6 地址写成 IPv4）。会话开始时才取：
 /// 客户端换了网络、QUIC 连接迁移了的话是新的地址
-fn observed(conn: &quinn::Connection) -> SocketAddr {
+pub(super) fn observed(conn: &quinn::Connection) -> SocketAddr {
     let a = conn.remote_address();
     SocketAddr::new(a.ip().to_canonical(), a.port())
 }

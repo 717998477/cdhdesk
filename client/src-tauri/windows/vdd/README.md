@@ -1,6 +1,6 @@
 # 虚拟显示器驱动（MttVDD）
 
-随 Windows 安装包带着的虚拟显示器驱动：被控端的显示器关了电源也能远程控制、防窥模式都靠它
+随 Windows 安装包带着的虚拟显示器驱动：关屏补屏、无线扩展屏和物理屏幕隔离都靠它，隐私屏保不需要它
 （见 `src/host/virtual_display/`）。安装包把这几个文件放进安装目录的 `vdd\`，为所有用户安装时问用户要不要装，
 装的时候运行 `airhand.exe --install-vdd`（见 `windows/hooks.nsh`）。
 

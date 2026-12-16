@@ -1,5 +1,6 @@
 package app.airhand.android.ui
 
+import android.view.Surface as DisplaySurface
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -35,6 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,6 +49,9 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextRange
@@ -57,13 +62,33 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import app.airhand.android.AirhandApp
 import app.airhand.android.R
 import app.airhand.android.core.Code
+import app.airhand.android.core.ExtensionResolution
 import app.airhand.android.core.OsKind
 import app.airhand.android.core.ServerState
+import app.airhand.android.data.AppLanguage
 import app.airhand.android.ui.theme.Brand
 import app.airhand.android.ui.theme.Mono
 import kotlin.math.roundToInt
+
+/** 连接与会话都看屏幕而不是分屏窗口。Display.Mode 按自然方向报告物理像素。 */
+@Composable
+internal fun screenResolution(): ExtensionResolution {
+    val display = LocalView.current.display
+    val config = LocalConfiguration.current
+    val metrics = LocalContext.current.resources.displayMetrics
+    return remember(display, config) {
+        if (display == null) return@remember ExtensionResolution(metrics.widthPixels, metrics.heightPixels)
+        val mode = display.mode
+        if (display.rotation == DisplaySurface.ROTATION_90 || display.rotation == DisplaySurface.ROTATION_270) {
+            ExtensionResolution(mode.physicalHeight, mode.physicalWidth)
+        } else ExtensionResolution(mode.physicalWidth, mode.physicalHeight)
+    }
+}
 
 /** 应用标志：渐变圆角方块 + 光标 */
 @Composable
@@ -141,6 +166,24 @@ fun SectionTitle(text: String, modifier: Modifier = Modifier) {
         modifier = modifier.padding(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 8.dp),
     )
 }
+
+/** 在系统设置里从「跟随系统」改为相同的语言时，Android 不一定会重建界面。 */
+@Composable
+internal fun rememberAppLanguage(): MutableState<AppLanguage> {
+    val app = AirhandApp.instance
+    val selected = remember { mutableStateOf(app.language) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { selected.value = app.language }
+    return selected
+}
+
+@Composable
+internal fun languageName(language: AppLanguage): String = stringResource(
+    when (language) {
+        AppLanguage.SYSTEM -> R.string.language_system
+        AppLanguage.ENGLISH -> R.string.language_english
+        AppLanguage.CHINESE -> R.string.language_chinese
+    },
+)
 
 /**
  * 6 位控制码输入框：六个格子，只能输入数字，可以粘贴"123 456"这样的文本。
@@ -231,6 +274,7 @@ fun EditTextDialog(
     validate: (String) -> String? = { null },
     singleLine: Boolean = true,
     keyboardType: KeyboardType = KeyboardType.Text,
+    confirmLabel: String = stringResource(R.string.save),
 ) {
     var text by remember { mutableStateOf(TextFieldValue(initial, TextRange(initial.length))) }
     val error = validate(text.text)
@@ -260,7 +304,7 @@ fun EditTextDialog(
             LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
         },
         confirmButton = {
-            TextButton(onClick = { onSave(text.text) }, enabled = error == null) { Text(stringResource(R.string.save)) }
+            TextButton(onClick = { onSave(text.text) }, enabled = error == null) { Text(confirmLabel) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
     )

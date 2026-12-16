@@ -37,6 +37,7 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.automirrored.outlined.ScreenShare
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.TouchApp
+import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -104,6 +105,7 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val st by HostState.flow.collectAsState()
+    val settings by app.settings.flow.collectAsState()
     var confirmStop by remember { mutableStateOf(false) }
     var confirmNewCode by remember { mutableStateOf(false) }
     // 打开着的"自定义控制码 / 配对码"输入框（`null` 表示没打开）
@@ -273,6 +275,16 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
 
         }
 
+        Card(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        ) {
+            Toggle(Icons.Outlined.Visibility, stringResource(R.string.share_view_only),
+                stringResource(R.string.share_view_only_hint), settings.hostViewOnly) { on ->
+                app.updateSettings { it.copy(hostViewOnly = on) }
+            }
+        }
         SectionTitle(stringResource(R.string.permissions))
         Card(
             Modifier
@@ -282,7 +294,7 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
         ) {
             Column(Modifier.padding(vertical = 4.dp)) {
-                PermissionRow(
+                if (!settings.hostViewOnly) PermissionRow(
                     icon = Icons.Outlined.TouchApp,
                     title = stringResource(R.string.perm_control),
                     desc = stringResource(R.string.perm_control_desc),

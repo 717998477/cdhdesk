@@ -7,6 +7,7 @@
 //! * 默认输出设备变化（例如插上耳机）或设备失效时自动重新打开；打不开时把原因告诉订阅者
 //!   （会话据此给控制端发 `Notice::AudioFailed` / `AudioRecovered`）。
 
+pub(super) mod mute;
 #[cfg(target_os = "linux")]
 pub(crate) mod pulse;
 #[cfg(target_os = "macos")]
@@ -42,7 +43,7 @@ pub const FRAME_SAMPLES: usize = (AUDIO_SAMPLE_RATE / 1000 * AUDIO_FRAME_MS) as 
 const CHANNELS: usize = AUDIO_CHANNELS as usize;
 /// 立体声 96 kbps：音乐也基本听不出损失，只占 1080p 视频码率的零头
 const BITRATE: i32 = 96_000;
-/// 峰值低于 -90 dBFS（16 位 PCM 的 1 LSB）视为静音。环回采集到的是系统音量调节之后的声音，
+/// 峰值低于 -90 dBFS（16 位 PCM 的 1 LSB）视为静音。有些设备环回采集到的是系统音量调节之后的声音，
 /// 音量调得很低时有效声音也可能只有 -70 dBFS 左右，所以阈值只排除数字静音/抖动噪声
 const SILENCE_PEAK: f32 = 1.0 / 32768.0;
 /// 声音停下后再多发 300 ms，说话的短暂停顿不会让控制端反复重新缓冲
@@ -372,6 +373,12 @@ fn capture_loop(shared: Arc<Shared>) {
     info!("audio capture started");
 
     while !shared.stop.load(Ordering::Acquire) {
+        // Windows 上静音时要改用音量调节之前的进程环回。订阅和包序号不变。
+        #[cfg(windows)]
+        if cap.as_ref().is_some_and(backend::Loopback::mode_changed) {
+            let _ = packetizer.flush(&mut emit);
+            cap = None;
+        }
         let c = match cap.as_mut() {
             Some(c) => c,
             None => match backend::Loopback::open() {

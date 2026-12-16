@@ -13,7 +13,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use airhand_proto::SessionLane;
-use airhand_proto::session::{DirectOffer, HostDatagram, HostMsg};
+use airhand_proto::handshake::RoutePolicy;
+use airhand_proto::session::{DirectOffer, HostDatagram, HostMsg, PathReport, PathState};
 use anyhow::{Context, Result};
 use quinn::{Connection, Endpoint, RecvStream};
 use tokio::sync::{Notify, Semaphore, mpsc};
@@ -36,9 +37,6 @@ const MAX_ARRIVING: usize = 8;
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
 /// 收到控制端的回答之后最多等它连过来这么久；连过来的连接最多等它的回答这么久（回答和连接谁先到都可能）
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
-/// 打洞包每隔这么久发一轮，发这么多轮（之后控制端还在重发 QUIC 的握手包，NAT 上的映射也还在）
-const PUNCH_EVERY: Duration = Duration::from_millis(100);
-const PUNCHES: usize = 30;
 /// 直连断了之后过这么久再来一轮
 const RETRY_AFTER_LOSS: Duration = Duration::from_secs(2);
 /// 打不通（例如对称 NAT）：再试几次，间隔越来越长，之后这个会话不再试
@@ -162,6 +160,7 @@ impl DirectHub {
 
 /// 会话的直连任务要的东西（[`crate::host::HostStreams`] 给）
 pub(crate) struct Session {
+    pub policy: RoutePolicy,
     pub link: HostLink,
     pub session_id: u64,
     /// 会话的两条路：直连通了接上去、断了拿下来，画面、声音走哪条由这里决定
@@ -192,7 +191,14 @@ pub(crate) async fn run(mut s: Session) {
     loop {
         round += 1;
         let hub = s.link.hub.clone();
-        let ours = candidates(&hub.endpoint, &hub.relay, s.link.observed, round).await;
+        let (ours, families) = candidates(
+            &hub.endpoint,
+            &hub.punch,
+            &hub.relay,
+            s.link.observed,
+            round,
+        )
+        .await;
         debug!(
             session_id = s.session_id,
             round,
@@ -201,27 +207,43 @@ pub(crate) async fn run(mut s: Session) {
         );
         // 先开始接受再发：控制端一收到就会连过来
         let offering = hub.offering();
+        let token = rand::random();
         let offer = DirectOffer {
             round,
             addrs: ours,
             cert: hub.cert.fingerprint,
-            punch: None,
+            punch: Some(token),
+            observed: Some(families),
         };
         if s.out.send(&HostMsg::Direct(offer)).is_err() {
             return;
         }
-        let conn = establish(&mut s, round).await;
+        let conn = establish(&mut s, round, token).await;
         drop(offering);
         let used = match conn {
-            Some((conn, first)) => {
+            Ok((conn, first)) => {
                 info!(
                     session_id = s.session_id,
                     peer = %conn.remote_address(),
                     "direct connection established, media path not yet selected"
                 );
-                serve(&mut s, conn, first).await
+                serve(&mut s, round, conn, first).await
             }
-            None => false,
+            Err(state) => {
+                info!(
+                    session_id = s.session_id,
+                    round,
+                    ?state,
+                    "direct path attempt failed"
+                );
+                let _ = s.out.send(&HostMsg::PathReport(PathReport {
+                    round,
+                    state,
+                    relay_us: None,
+                    direct_us: None,
+                }));
+                false
+            }
         };
         if used {
             failures = 0;
@@ -232,7 +254,7 @@ pub(crate) async fn run(mut s: Session) {
         let Some(wait) = RETRY_AFTER_FAILURE.get(failures) else {
             info!(
                 session_id = s.session_id,
-                "no direct path (symmetric NAT or a firewall?), staying on the relay"
+                "no direct path, staying on the relay"
             );
             return;
         };
@@ -246,7 +268,11 @@ pub(crate) async fn run(mut s: Session) {
 }
 
 /// 等控制端回答这一轮、打洞、等它连过来。返回它用的那条连接和它在上面开的第一条流（见 [`chosen`]）
-async fn establish(s: &mut Session, round: u32) -> Option<(Connection, RecvStream)> {
+async fn establish(
+    s: &mut Session,
+    round: u32,
+    token: [u8; 16],
+) -> Result<(Connection, RecvStream), PathState> {
     let answer = tokio::time::timeout(ANSWER_TIMEOUT, async {
         loop {
             let a = s.answers.recv().await?;
@@ -257,30 +283,34 @@ async fn establish(s: &mut Session, round: u32) -> Option<(Connection, RecvStrea
     })
     .await
     .ok()
-    .flatten()?;
+    .flatten()
+    .ok_or(PathState::NoAnswer)?;
     let hub = s.link.hub.clone();
     let (mut arrived, _expecting) = hub.expect(answer.cert);
     let addrs = usable(&answer.addrs, &hub.endpoint);
+    if addrs.is_empty() {
+        return Err(PathState::Unavailable);
+    }
     debug!(session_id = s.session_id, ?addrs, "punching");
-    // 往控制端的地址发打洞包（打开本端 NAT 上的映射，控制端的握手包才进得来），同时等它连过来
-    let punch = async {
-        for _ in 0..PUNCHES {
-            for a in &addrs {
-                hub.punch.send(*a, answer.punch);
+    let mut listening = hub.punch.listen_with(token, &addrs);
+    let mut shots = hub.punch.shots(&addrs, answer.punch);
+    let pick = chosen(&mut arrived);
+    tokio::pin!(pick);
+    let result = tokio::time::timeout(CONNECT_TIMEOUT, async {
+        loop {
+            tokio::select! {
+                addr = shots.next(&mut listening.learned) => debug!(%addr, "punching the observed controller port"),
+                c = &mut pick => return c,
             }
-            tokio::time::sleep(PUNCH_EVERY).await;
         }
-        std::future::pending::<()>().await;
-    };
-    tokio::time::timeout(CONNECT_TIMEOUT, async {
-        tokio::select! {
-            () = punch => None,
-            c = chosen(&mut arrived) => c,
+    }).await.ok().flatten();
+    result.ok_or_else(|| {
+        if listening.heard() {
+            PathState::HandshakeFailed
+        } else {
+            PathState::PunchFailed
         }
     })
-    .await
-    .ok()
-    .flatten()
 }
 
 /// 控制端连过来的直连里它用的那一条，和它在上面开的第一条流。
@@ -312,7 +342,7 @@ async fn chosen(arrived: &mut mpsc::Receiver<Connection>) -> Option<(Connection,
 
 /// 直连通着的时候：两条路上探测，按 [`Selector`] 换路，直到直连断了。`first`：控制端在它上面开的第一条流。
 /// 本端的通道开不了（直连没用上）时返回 false
-async fn serve(s: &mut Session, conn: Connection, first: RecvStream) -> bool {
+async fn serve(s: &mut Session, round: u32, conn: Connection, first: RecvStream) -> bool {
     let mut tasks = JoinSet::new();
     tasks.spawn(accept_direct(
         conn.clone(),
@@ -336,7 +366,9 @@ async fn serve(s: &mut Session, conn: Connection, first: RecvStream) -> bool {
     }
     // 直连已接上，但还没有量过往返时延，媒体仍走中转。
     select_media(s, Via::Relay);
-    let mut sel = Selector::default();
+    let mut sel = Selector::new(s.policy);
+    let connected = Instant::now();
+    let mut last_report: Option<(PathReport, Instant)> = None;
     // 往这条直连上写画面失败了（之前报告的都是别的直连的）
     let mut broken = s.paths.broken();
     let mut tick = tokio::time::interval(PROBE_EVERY);
@@ -354,7 +386,7 @@ async fn serve(s: &mut Session, conn: Connection, first: RecvStream) -> bool {
                 let Some((via, t)) = e else { break };
                 let rtt = now_us().saturating_sub(t) as f64 / 1000.0;
                 sel.sample(via, rtt, Instant::now());
-                None
+                continue;
             }
             r = broken.changed() => {
                 if r.is_err() {
@@ -377,6 +409,23 @@ async fn serve(s: &mut Session, conn: Connection, first: RecvStream) -> bool {
                 "video and audio switch paths"
             );
             apply(s, sw);
+        }
+        let now = Instant::now();
+        let mut report = sel.report(round, now);
+        if report.state == PathState::Measuring
+            && now.duration_since(connected) >= Duration::from_secs(3)
+        {
+            report.state = PathState::Standby;
+        }
+        if last_report.is_none_or(|(old, sent)| {
+            old.state != report.state
+                || (old != report && now.duration_since(sent) >= Duration::from_secs(2))
+        }) {
+            if last_report.is_none_or(|(old, _)| old.state != report.state) {
+                info!(session_id = s.session_id, ?report, "direct path status");
+            }
+            let _ = s.out.send(&HostMsg::PathReport(report));
+            last_report = Some((report, now));
         }
     }
     if sel.media() == Via::Direct {

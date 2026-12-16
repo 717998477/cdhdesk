@@ -11,31 +11,29 @@ import org.json.JSONArray
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -44,26 +42,19 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.ContentPaste
-import androidx.compose.material.icons.outlined.Monitor
 import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material.icons.automirrored.outlined.HelpOutline
-import androidx.compose.material.icons.outlined.HighQuality
 import androidx.compose.material.icons.outlined.Keyboard
-import androidx.compose.material.icons.outlined.KeyboardCommandKey
 import androidx.compose.material.icons.outlined.KeyboardHide
 import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.Mouse
-import androidx.compose.material.icons.outlined.SportsEsports
 import androidx.compose.material.icons.outlined.StayCurrentLandscape
 import androidx.compose.material.icons.outlined.StayCurrentPortrait
 import androidx.compose.material.icons.outlined.TouchApp
@@ -73,16 +64,12 @@ import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
@@ -90,7 +77,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -98,11 +84,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -111,17 +95,14 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -147,6 +128,7 @@ import app.airhand.android.ui.OsAvatar
 import app.airhand.android.ui.QualityControls
 import app.airhand.android.ui.phone.wheelModeDesc
 import app.airhand.android.ui.phone.wheelModeName
+import app.airhand.android.ui.screenResolution
 import app.airhand.android.ui.snapPercent
 import app.airhand.android.ui.theme.Brand
 import kotlinx.coroutines.delay
@@ -170,21 +152,19 @@ private fun initialMode(setting: TouchMode, os: OsKind) = when (setting) {
     TouchMode.AUTO -> if (os == OsKind.ANDROID || os == OsKind.IOS) UiMode.TOUCH else UiMode.TRACKPAD
 }
 
-private enum class Page { MAIN, VIDEO, DISPLAYS, CLIPBOARD, MOUSE_TOUCH, KEYBOARD, ON_SCREEN_KEYS, HELP, FILES }
-
 /**
  * 手机上的远程画面。
  *
- * 画面占满屏幕，只有一个可以拖动的小圆钮（点开是菜单），尽量不挡画面。
+ * 画面占满屏幕，从贴边细线向内滑动打开 [SessionMenu]。
  * 打开键盘时上面多一排特殊键（Esc、Tab、Ctrl、方向键……）。画面不缩小：键盘上面放得下就挪到键盘上面，
  * 放不下（横屏、对方是竖着的手机）就跟着光标挪，光标所在的地方一直在键盘上面（[RemoteView.setKeyboardInset]）。
  * 控制手机时底部有返回 / 主页 / 最近任务三个键。第一次使用某种操作方式时先说明手势。
- * 控制电脑时可以在画面上叠一层游戏按键（菜单 → 屏幕按键，见 [GameControls]），编辑方案时盖上 [GameEditOverlay]。
+ * 控制电脑时可以在画面上叠一层游戏按键（菜单 → 游戏，见 [GameControls]），编辑方案时盖上 [GameEditOverlay]。
  * 设置里打开状态信息时画面上方显示它（[StatsHud]）。
  * 横屏还是竖屏：默认跟着手机的方向，设置里关掉自动旋转则跟着对方画面走，菜单里都可以换
  * （[landscape] 是现在的方向，[onRotate] 换到另一个方向，见 [SessionActivity]）。
  */
-@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PhoneSession(
     session: RemoteSession,
@@ -209,38 +189,60 @@ fun PhoneSession(
     val quality by session.quality.collectAsState()
     val privacy by session.privacyState.collectAsState()
     val privacyDetail by session.privacyDetail.collectAsState()
-    val extension by session.extensionState.collectAsState()
+    val extendedDisplay by session.extensionDisplay.collectAsState()
+    val virtual by session.virtualDisplay.collectAsState()
+    val extension = extendedDisplay?.state
     val phase by session.phase.collectAsState()
+    val access by session.access.collectAsState()
     // 连上之后以对方报告的平台为准
     val os = hello?.platform?.takeIf { it != OsKind.UNKNOWN } ?: OsKind.of(hostOs)
     val touch = hello?.touch == true
-    val actions = if (session.viewOnly) emptyList() else hello?.actions ?: emptyList()
+    val actions = if (access.viewOnly) emptyList() else hello?.actions ?: emptyList()
 
     var mode by remember(os) { mutableStateOf(initialMode(settings.touchMode, os)) }
     var menu by remember { mutableStateOf(false) }
+    var menuAtEnd by rememberSaveable { mutableStateOf(true) }
+    // 文件互传（我们的增强）：整页盖在画面上，跟面板分开，列表不用挤在可滚动的面板里
+    var files by remember { mutableStateOf(false) }
     // 键盘换成了快捷键面板（控制电脑时）；关了键盘再打开是系统键盘
     var shortcutsOpen by remember { mutableStateOf(false) }
     LaunchedEffect(keyboardOpen.value) { if (!keyboardOpen.value) shortcutsOpen = false }
-    var page by remember { mutableStateOf(Page.MAIN) }
     var confirmExit by remember { mutableStateOf(false) }
     var dismissed by remember { mutableStateOf(setOf<String>()) }
     // 防窥模式没能打开：菜单关着时也要让用户知道（关掉提示之后再失败一次时重新显示）
-    LaunchedEffect(privacy) { if (privacy != PrivacyState.FAILED) dismissed = dismissed - PRIVACY_NOTICE }
+    LaunchedEffect(privacy, privacyDetail) { dismissed = dismissed - PRIVACY_NOTICE }
     LaunchedEffect(failedDecoder) {
         if (failedDecoder == null) dismissed = dismissed.filterNot { it.startsWith("decoder:") }.toSet()
     }
     LaunchedEffect(extension) {
-        if (extension != ExtensionState.FAILED) dismissed = dismissed - "extension"
         if (extension == ExtensionState.ON) view.fit()
+    }
+    virtual?.takeIf { it.editable && it.size.follow && phase == RemoteSession.Phase.Live }?.let { display ->
+        val local = screenResolution().copy(follow = true)
+        LaunchedEffect(display, local) {
+            if (local.valid && local != display.size) {
+                delay(250)
+                session.configureVirtualDisplay(local, display.scale)
+            }
+        }
+    }
+    extendedDisplay?.takeIf { it.canRotate && it.size.follow && phase == RemoteSession.Phase.Live }?.let { display ->
+        val screen = screenResolution()
+        LaunchedEffect(display, screen) {
+            if (screen.width != screen.height && display.size.landscape != screen.landscape) {
+                delay(250)
+                if (session.extension?.follow == true) session.orientExtension(screen.landscape)
+            }
+        }
     }
     val gm = gestureMode(mode, os, touch)
     val tipKey = gm.name.lowercase()
-    val showTips = !session.viewOnly && phase == RemoteSession.Phase.Live && video != null && tipKey !in settings.tipsSeen
+    val showTips = !access.viewOnly && phase == RemoteSession.Phase.Live && video != null && tipKey !in settings.tipsSeen
 
     // 游戏按键：只在控制电脑时有（手机那边是触摸，没有键盘可按）
     val games by app.games.flow.collectAsState()
     val gameLayout = games.layoutFor(session.code)
-    val gameOn = !session.viewOnly && os != OsKind.ANDROID && os != OsKind.IOS && games.isOn(session.code) && gameLayout != null
+    val gameOn = !access.viewOnly && os != OsKind.ANDROID && os != OsKind.IOS && games.isOn(session.code) && gameLayout != null
     var editor by remember { mutableStateOf<LayoutEditor?>(null) }
     LaunchedEffect(editor) { view.editor = editor }
     DisposableEffect(Unit) { onDispose { view.editor = null } }
@@ -266,10 +268,15 @@ fun PhoneSession(
     LaunchedEffect(displays, currentDisplay) {
         displays.firstOrNull { it.index == currentDisplay }?.let { view.setRemoteSize(it.width, it.height) }
     }
-    LaunchedEffect(gm) {
+    LaunchedEffect(gm, access.viewOnly) {
+        view.interactive = !access.viewOnly
+        if (access.viewOnly) {
+            keyboardOpen.value = false
+            editor = null
+        }
         view.gestures.cancel()
         view.gestures.mode = gm
-        view.showCursor = !session.viewOnly && (gm == Gestures.Mode.TRACKPAD || gm == Gestures.Mode.TOUCH)
+        view.showCursor = !access.viewOnly && (gm == Gestures.Mode.TRACKPAD || gm == Gestures.Mode.TOUCH)
     }
 
     // 键盘：按钮 / 三指点击打开；用系统的返回收起时同步状态。
@@ -287,9 +294,9 @@ fun PhoneSession(
         imeWasVisible = imeVisible
     }
     // 特殊键那一排：控制电脑时键盘一打开就有（换成快捷键面板、接着实体键盘没弹出系统键盘时也在），控制手机时跟着系统键盘
-    val inputBar = !session.viewOnly && (if (hasShortcuts) keyboardOpen.value else imeVisible)
+    val inputBar = !access.viewOnly && (if (hasShortcuts) keyboardOpen.value else imeVisible)
 
-    BackHandler(enabled = !menu && editor == null) { confirmExit = true }
+    BackHandler(enabled = !menu && editor == null && !files) { confirmExit = true }
     // 系统键盘没弹出来（快捷键面板、实体键盘）时返回键关掉键盘；弹出来时返回键是系统键盘自己收
     BackHandler(enabled = inputBar && !imeVisible && !menu && editor == null) { keyboardOpen.value = false }
 
@@ -322,10 +329,12 @@ fun PhoneSession(
         )
 
         val covered = SessionStatus(session, big = false, onExit = onExit)
+        LaunchedEffect(covered) { if (covered) menu = false }
 
         // 游戏按键：连上了、没盖住、没开键盘（键盘会挡住）、没在编辑时才显示；收起、换方案都先松开按着的键
         val live = phase == RemoteSession.Phase.Live && video != null
         val showGame = gameOn && live && !covered && !inputBar && editor == null
+        val showGameTips = showGame && GAME_TIPS !in settings.tipsSeen
         LaunchedEffect(showGame, gameLayout) { view.setGame(if (showGame) gameLayout else null) }
         // 画面上的手柄：只是收起时放回原位、不拔掉（游戏不会以为手柄断开了）；关掉游戏按键、换成没有手柄的方案时拔掉
         val padLayout = gameOn && gameLayout?.usesPad == true
@@ -333,18 +342,26 @@ fun PhoneSession(
 
         // 被控端的提示（采集失败、不能操作……）和本机的问题
         val messages = notices.entries.filter { it.key !in dismissed }.mapNotNull {
-            val n = if (session.viewOnly) Messages.forViewer(it.value) ?: return@mapNotNull null else it.value
+            val n = if (access.viewOnly) Messages.forViewer(it.value) ?: return@mapNotNull null else it.value
             it.key to Messages.notice(ctx, n, os)
         } +
             listOfNotNull(
-                if (session.viewOnly && live) "viewOnly" to stringResource(R.string.view_only) else null,
+                if (access.viewOnly && live) "viewOnly" to stringResource(
+                    if (access.locked == true) R.string.view_only_locked else R.string.view_only,
+                ) else null,
                 audioError?.let { "localAudio" to ctx.getString(R.string.audio_playback_failed, it) },
                 failedDecoder?.let {
                     "decoder:${it.wire}" to if (it == quality.codec) ctx.getString(R.string.decoder_failed, it.label)
                     else ctx.getString(R.string.decoder_fallback, it.label, quality.codec.label)
                 },
-                (PRIVACY_NOTICE to ctx.getString(R.string.privacy_failed, privacyDetail ?: "—")).takeIf { privacy == PrivacyState.FAILED },
-                ("extension" to ctx.getString(R.string.extension_failed)).takeIf { extension == ExtensionState.FAILED },
+                when {
+                    privacy == PrivacyState.SCREEN_ONLY -> PRIVACY_NOTICE to ctx.getString(R.string.privacy_screen_only)
+                    privacy == PrivacyState.FAILED -> PRIVACY_NOTICE to ctx.getString(R.string.privacy_failed, privacyDetail ?: "—")
+                    // 只有自动开启或重连时尝试过才带原因，单纯没装驱动不打扰。
+                    privacy == PrivacyState.UNAVAILABLE && privacyDetail != null ->
+                        PRIVACY_NOTICE to ctx.getString(if (os == OsKind.MAC) R.string.privacy_unavailable_mac else R.string.privacy_unavailable)
+                    else -> null
+                },
             ).filter { it.first !in dismissed }
         if (editor == null) {
             Column(
@@ -402,14 +419,19 @@ fun PhoneSession(
         }
 
         if (!covered && editor == null) {
-            MenuHandle(
+            MenuEdgeLine(
+                atEnd = menuAtEnd,
+                visible = !menu,
                 bottomInset = barBottom + keysBar + navBar,
-                doubleTapKeyboard = !session.viewOnly && settings.doubleTapKeyboard,
-                onClick = {
-                    page = Page.MAIN
+                onOpen = {
+                    view.gestures.cancel()
+                    keyboardOpen.value = false
                     menu = true
                 },
-                onDoubleTap = { keyboardOpen.value = !keyboardOpen.value },
+                onSwapSide = { menuAtEnd = !menuAtEnd },
+                onDoubleTap = if (!access.viewOnly && settings.doubleTapKeyboard) {
+                    { keyboardOpen.value = !keyboardOpen.value }
+                } else null,
             )
         }
 
@@ -417,7 +439,7 @@ fun PhoneSession(
             GestureTips(gm, onDone = {
                 app.updateSettings { it.copy(tipsSeen = it.tipsSeen + tipKey) }
             })
-        } else if (showGame && GAME_TIPS !in settings.tipsSeen) {
+        } else if (showGameTips) {
             // 第一次打开游戏按键：说明怎么按、空白处怎么转视角、在哪里改
             GameTips(onDone = {
                 app.updateSettings { it.copy(tipsSeen = it.tipsSeen + GAME_TIPS) }
@@ -437,107 +459,52 @@ fun PhoneSession(
     }
 
     if (menu) {
-        val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
-            onDismissRequest = { menu = false },
-            sheetState = sheet,
-            containerColor = MaterialTheme.colorScheme.surfaceContainer,
-        ) {
-            val menuScroll = rememberScrollState()
-            BackHandler(enabled = page != Page.MAIN) { page = Page.MAIN }
-            LaunchedEffect(page) { menuScroll.scrollTo(0) }
-            Column(
-                Modifier
-                    .verticalScroll(menuScroll)
-                    .padding(bottom = 16.dp),
-            ) {
-                when (page) {
-                    Page.MAIN -> MainMenu(
-                        session, name, landscape, gameOn,
-                        mode = mode,
-                        onMode = { mode = it },
-                        onFit = if (view.zoomed) ({ view.fit(); menu = false }) else null,
-                        onRotate = {
-                            menu = false
-                            onRotate()
-                        },
-                        onKeyboard = {
-                            menu = false
-                            keyboardOpen.value = true
-                        },
-                        onPage = { page = it },
-                        onClose = { menu = false },
-                        onDisconnect = {
-                            menu = false
-                            confirmExit = true
-                        },
-                    )
-                    Page.VIDEO -> SubPage(stringResource(R.string.cat_video), { page = Page.MAIN }) {
-                        VideoCategoryPage(
-                            session = session,
-                            settings = settings,
-                            onUpdate = { update -> app.updateSettings(update) },
-                        )
-                    }
-                    Page.DISPLAYS -> SubPage(stringResource(R.string.menu_displays), { page = Page.MAIN }) {
-                        DisplayPage(session, os, onClose = { menu = false })
-                    }
-                    Page.CLIPBOARD -> SubPage(stringResource(R.string.menu_clipboard), { page = Page.MAIN }) {
-                        ClipboardActions(session, onDone = { menu = false })
-                    }
-                    Page.MOUSE_TOUCH -> SubPage(stringResource(R.string.cat_mouse_touch), { page = Page.MAIN }) {
-                        MouseTouchCategoryPage(
-                            session = session,
-                            os = os,
-                            settings = settings,
-                            onUpdate = { update -> app.updateSettings(update) },
-                        )
-                    }
-                    Page.KEYBOARD -> SubPage(stringResource(R.string.cat_keyboard), { page = Page.MAIN }) {
-                        KeyboardCategoryPage(
-                            session = session,
-                            os = os,
-                            actions = actions,
-                            settings = settings,
-                            onUpdate = { update -> app.updateSettings(update) },
-                            onSendCombo = { codes ->
-                                kb.chord(codes)
-                                menu = false
-                            },
-                            onSendAction = { a ->
-                                session.system(a)
-                                menu = false
-                            },
-                        )
-                    }
-                    Page.ON_SCREEN_KEYS -> SubPage(gameKeysLabel(os), { page = Page.MAIN }) {
-                        if (os != OsKind.ANDROID && os != OsKind.IOS) {
-                            GamepadSection(session, os)
-                            GamePage(
-                                session.code,
-                                onEdit = { l ->
-                                    menu = false
-                                    keyboardOpen.value = false
-                                    app.games.setDevice(session.code, on = true, layout = l.id)
-                                    editor = view.newEditor(l)
-                                },
-                                onClose = { menu = false },
-                            )
-                        } else {
-                            ToggleRow(
-                                title = stringResource(R.string.nav_keys),
-                                desc = stringResource(R.string.nav_keys_desc),
-                                checked = settings.navKeys,
-                            ) { v -> app.updateSettings { it.copy(navKeys = v) } }
-                        }
-                    }
-                    // 文件互传自己画标题栏：双栏互传 / 浏览电脑文件都是它的子页，
-                    // 不然上面会多出一条「← 文件互传」，跟子页自己的返回箭头叠成两个
-                    Page.FILES -> FilesPage(session, onClose = { menu = false }, onBack = { page = Page.MAIN })
-                    Page.HELP -> SubPage(stringResource(R.string.menu_help), { page = Page.MAIN }) {
-                        GestureHelp(gm)
-                    }
-                }
+        val close = { menu = false }
+        SessionMenu(session, os, menuAtEnd, gameOn, onDismiss = close) { page ->
+            when (page) {
+                SessionPage.QUICK -> QuickControls(
+                    session, name, landscape, mode,
+                    onFiles = { close(); files = true },
+                    onMode = { mode = it; close() },
+                    onFit = if (view.zoomed) ({ view.fit(); close() }) else null,
+                    onRotate = { close(); onRotate() },
+                    onKeyboard = { close(); keyboardOpen.value = true },
+                    onDisconnect = { close(); confirmExit = true },
+                )
+                SessionPage.VIDEO -> VideoCategoryPage(session, settings, app::updateSettings)
+                SessionPage.AUDIO -> AudioPage(session)
+                SessionPage.DISPLAYS -> Displays(session, onDone = close)
+                SessionPage.CLIPBOARD -> ClipboardActions(session, onDone = close)
+                SessionPage.MOUSE_TOUCH -> MouseTouchCategoryPage(session, os, settings, app::updateSettings)
+                SessionPage.KEYBOARD -> KeyboardCategoryPage(
+                    session, os, actions, settings, app::updateSettings,
+                    onSendCombo = { kb.chord(it); close() },
+                    onSendAction = { session.system(it); close() },
+                )
+                SessionPage.GAME -> GamePage(
+                    session.code,
+                    onEdit = { layout ->
+                        close()
+                        app.games.setDevice(session.code, on = true, layout = layout.id)
+                        editor = view.newEditor(layout)
+                    },
+                    onClose = close,
+                )
+                SessionPage.GAMEPADS -> GamepadSection(session, os)
+                SessionPage.NAVIGATION -> ToggleRow(
+                    title = stringResource(R.string.nav_keys),
+                    desc = stringResource(R.string.nav_keys_desc),
+                    checked = settings.navKeys,
+                ) { v -> app.updateSettings { it.copy(navKeys = v) } }
+                SessionPage.HELP -> GestureHelp(gm)
+            }
+        }
+    }
+
+    if (files) {
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            Column(Modifier.fillMaxSize()) {
+                FilesPage(session, onClose = { files = false }, onBack = { files = false })
             }
         }
     }
@@ -562,81 +529,6 @@ private const val GAME_TIPS = "game"
 
 /** 画面上方“防窥模式没能打开”的提示（关掉了就记在 dismissed 里） */
 private const val PRIVACY_NOTICE = "privacy"
-
-// ───────────────────────────── 浮动圆钮 ─────────────────────────────
-
-/** 可以拖动的菜单圆钮，松手后贴到最近的左 / 右边缘；开启 [doubleTapKeyboard] 时双击直接开关键盘 */
-@Composable
-private fun MenuHandle(
-    bottomInset: androidx.compose.ui.unit.Dp,
-    doubleTapKeyboard: Boolean,
-    onClick: () -> Unit,
-    onDoubleTap: () -> Unit,
-) {
-    val density = LocalDensity.current
-    val currentClick by rememberUpdatedState(onClick)
-    val currentDoubleTap by rememberUpdatedState(onDoubleTap)
-    var side by rememberSaveable { mutableFloatStateOf(1f) } // 0 左 1 右
-    var fy by rememberSaveable { mutableFloatStateOf(0.35f) } // 纵向位置（比例）
-    var drag by remember { mutableStateOf<Pair<Float, Float>?>(null) }
-    val size = 48.dp
-    BoxWithConstraints(
-        Modifier
-            .fillMaxSize()
-            .windowInsetsPadding(WindowInsets.safeDrawing)
-            .padding(bottom = bottomInset),
-    ) {
-        val wPx = with(density) { maxWidth.toPx() }
-        val hPx = with(density) { maxHeight.toPx() }
-        val sPx = with(density) { size.toPx() }
-        val margin = with(density) { 8.dp.toPx() }
-        val restX = if (side < 0.5f) margin else wPx - sPx - margin
-        val restY = (fy * (hPx - sPx)).coerceIn(0f, (hPx - sPx).coerceAtLeast(0f))
-        val (x, y) = drag ?: (restX to restY)
-        Box(
-            Modifier
-                .offset { IntOffset(x.roundToInt(), y.roundToInt()) }
-                .size(size)
-                .alpha(if (drag != null) 1f else 0.72f)
-                .clip(CircleShape)
-                .background(Color.Black.copy(alpha = 0.55f))
-                .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape)
-                .pointerInput(wPx, hPx) {
-                    detectDragGestures(
-                        onDragStart = { drag = restX to restY },
-                        onDragEnd = {
-                            val (dx, dy) = drag ?: return@detectDragGestures
-                            side = if (dx + sPx / 2 < wPx / 2) 0f else 1f
-                            fy = if (hPx > sPx) (dy / (hPx - sPx)).coerceIn(0f, 1f) else 0f
-                            drag = null
-                        },
-                        onDragCancel = { drag = null },
-                    ) { change, amount ->
-                        change.consume()
-                        val (cx, cy) = drag ?: (restX to restY)
-                        drag = (cx + amount.x).coerceIn(0f, wPx - sPx) to (cy + amount.y).coerceIn(0f, hPx - sPx)
-                    }
-                }
-                .then(
-                    if (doubleTapKeyboard) {
-                        Modifier.pointerInput(Unit) {
-                            detectTapGestures(
-                                onTap = { currentClick() },
-                                onDoubleTap = { currentDoubleTap() },
-                            )
-                        }
-                    } else {
-                        Modifier.clickable(onClick = currentClick)
-                    },
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            Box(Modifier.size(30.dp).clip(RoundedCornerShape(8.dp)).background(Brand.gradient), contentAlignment = Alignment.Center) {
-                androidx.compose.foundation.Image(painterResource(R.drawable.ic_launcher_foreground), stringResource(R.string.menu), Modifier.size(44.dp))
-            }
-        }
-    }
-}
 
 // ───────────────────────────── 画面上方的状态信息 ─────────────────────────────
 
@@ -719,73 +611,72 @@ private fun HudItem(label: String, value: String) {
 
 // ───────────────────────────── 菜单 ─────────────────────────────
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun MainMenu(
+private fun QuickControls(
     session: RemoteSession,
     name: String,
     landscape: Boolean,
-    gameOn: Boolean,
     mode: UiMode,
+    onFiles: () -> Unit,
     onMode: (UiMode) -> Unit,
     onFit: (() -> Unit)?,
     onRotate: () -> Unit,
     onKeyboard: () -> Unit,
-    onPage: (Page) -> Unit,
-    onClose: () -> Unit,
     onDisconnect: () -> Unit,
 ) {
     val stats by session.stats.collectAsState()
     val video by session.videoSize.collectAsState()
     val encoder by session.encoder.collectAsState()
     val audioOn by session.audioOn.collectAsState()
-    val avSyncOn by session.avSyncOn.collectAsState()
-    val mouseLock by session.mouseLock.collectAsState()
     val hostOs by session.hostOs.collectAsState()
     val safety by session.safety.collectAsState()
     val privacy by session.privacyState.collectAsState()
-    val displays by session.displays.collectAsState()
-    val extension by session.extensionState.collectAsState()
+    val extension by session.extensionDisplay.collectAsState()
+    val rotateFromLandscape = extension?.takeIf { it.canRotate }?.size?.landscape ?: landscape
+    val access by session.access.collectAsState()
 
-    Row(Modifier.padding(horizontal = 20.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.padding(start = 16.dp, top = 18.dp, end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
         OsAvatar(hostOs, 40.dp)
-        Spacer(Modifier.width(12.dp))
+        Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Text(name.ifBlank { Code.format(session.code) }, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            val parts = listOfNotNull(
-                if (session.viewOnly) stringResource(R.string.view_only) else null,
-                encoder?.codec?.label,
-                (video ?: stats?.takeIf { it.width > 0 }?.let { it.width to it.height })?.let { "${it.first}×${it.second}" },
-                stats?.let { "${it.fps.roundToInt()} fps" },
-                stats?.rttMs?.let { stringResource(R.string.latency_ms, it.roundToInt()) },
-                stats?.let { if (it.kbps >= 1000) "%.1f Mbps".format(it.kbps / 1000) else "${it.kbps.roundToInt()} kbps" },
-                stats?.let { stringResource(if (it.direct) R.string.path_direct else R.string.path_relayed) },
-            )
-            Text(
-                parts.joinToString(" · ").ifEmpty { Code.format(session.code) },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            // 安全码：对方显示的是同一个（电脑在托盘里，手机在"共享本机"页），不一样就是中间有人
             safety?.let {
                 Text(
                     stringResource(R.string.session_safety, it),
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = MaterialTheme.colorScheme.primary,
                 )
             }
         }
-        IconButton(onClick = onClose) { Icon(Icons.Outlined.Close, stringResource(R.string.close)) }
     }
-    Spacer(Modifier.height(8.dp))
+    val stream = listOfNotNull(
+        if (access.viewOnly) stringResource(R.string.view_only) else null,
+        if (session.extension != null) stringResource(R.string.extension_mode) else null,
+        encoder?.codec?.label,
+        (video ?: stats?.takeIf { it.width > 0 }?.let { it.width to it.height })?.let { "${it.first}×${it.second}" },
+        stats?.let { "${it.fps.roundToInt()} fps" },
+    ).joinToString(" · ")
+    val connection = stats?.let { st ->
+        listOfNotNull(
+            stringResource(if (st.direct) R.string.path_direct else R.string.path_relayed),
+            st.rttMs?.let { stringResource(R.string.latency_ms, it.roundToInt()) },
+            if (st.kbps >= 1000) "%.1f Mbps".format(st.kbps / 1000) else "${st.kbps.roundToInt()} kbps",
+        ).joinToString(" · ")
+    }
+    Text(
+        listOfNotNull(stream.ifEmpty { Code.format(session.code) }, connection,
+            stats?.route?.let { Messages.routeDetails(LocalContext.current, it) }).joinToString("\n"),
+        Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
 
-    // 4 个最高频单步快捷动作
-    FlowRow(
-        Modifier.padding(horizontal = 8.dp),
-        maxItemsInEachRow = 4,
+    Row(
+        Modifier.padding(horizontal = 14.dp).height(IntrinsicSize.Min),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        val cell = Modifier.weight(1f)
-        if (!session.viewOnly) Action(Icons.Outlined.Keyboard, stringResource(R.string.menu_keyboard), cell, onClick = onKeyboard)
+        val cell = Modifier.weight(1f).fillMaxHeight()
+        if (!access.viewOnly) Action(Icons.Outlined.Keyboard, stringResource(R.string.menu_keyboard), cell, onClick = onKeyboard)
         Action(
             if (audioOn) Icons.AutoMirrored.Outlined.VolumeUp else Icons.AutoMirrored.Outlined.VolumeOff,
             stringResource(if (audioOn) R.string.menu_sound_on else R.string.menu_sound_off),
@@ -793,46 +684,82 @@ private fun MainMenu(
             active = audioOn,
         ) { session.setAudio(!audioOn) }
         Action(
-            if (landscape) Icons.Outlined.StayCurrentPortrait else Icons.Outlined.StayCurrentLandscape,
-            stringResource(if (landscape) R.string.menu_to_portrait else R.string.menu_to_landscape),
+            if (rotateFromLandscape) Icons.Outlined.StayCurrentPortrait else Icons.Outlined.StayCurrentLandscape,
+            stringResource(if (rotateFromLandscape) R.string.menu_to_portrait else R.string.menu_to_landscape),
             cell,
             onClick = onRotate,
         )
-        Action(Icons.Outlined.LinkOff, stringResource(R.string.disconnect), cell, danger = true, onClick = onDisconnect)
     }
 
-    HorizontalDivider(Modifier.padding(horizontal = 20.dp, vertical = 6.dp))
-
-    if (!session.viewOnly) {
-        Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            ModeCard(Icons.Outlined.Mouse, stringResource(R.string.mode_trackpad), stringResource(R.string.mode_trackpad_short), mode == UiMode.TRACKPAD, Modifier.weight(1f)) {
+    if (access.locked != null) {
+        ToggleRow(
+            title = stringResource(R.string.view_only),
+            desc = stringResource(if (access.locked == true) R.string.view_only_locked else R.string.view_only_hint),
+            checked = access.viewOnly,
+            enabled = access.locked == false && !access.pending,
+            onChange = session::setViewOnly,
+        )
+    }
+    if (!access.viewOnly) {
+        Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp).height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val cell = Modifier.weight(1f).fillMaxHeight()
+            ModeCard(Icons.Outlined.Mouse, stringResource(R.string.mode_trackpad), stringResource(R.string.mode_trackpad_short), mode == UiMode.TRACKPAD, cell) {
                 onMode(UiMode.TRACKPAD)
             }
             ModeCard(Icons.Outlined.TouchApp, stringResource(R.string.mode_touch),
                 stringResource(if (session.os == OsKind.ANDROID) R.string.mode_touch_phone_short else R.string.mode_touch_short),
-                mode == UiMode.TOUCH, Modifier.weight(1f)) { onMode(UiMode.TOUCH) }
+                mode == UiMode.TOUCH, cell) { onMode(UiMode.TOUCH) }
+        }
+    }
+    extension?.takeIf { it.state == ExtensionState.ON && it.size.width != it.size.height }?.let { display ->
+        if (display.canRotate) {
+            ToggleRow(
+                title = stringResource(R.string.extension_auto),
+                desc = "${display.size.width} × ${display.size.height} px",
+                checked = display.size.follow,
+                onChange = session::followExtension,
+            )
+        } else {
+            Text(
+                stringResource(if (display.shared) R.string.extension_shared else R.string.extension_update),
+                Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall,
+            )
         }
     }
     if (onFit != null) MenuRow(stringResource(R.string.menu_fit), stringResource(R.string.menu_fit_desc), onFit)
-    FlowRow(
-        Modifier.padding(horizontal = 12.dp),
-        maxItemsInEachRow = 3,
-    ) {
-        val cell = Modifier.weight(1f)
-        Action(Icons.Outlined.HighQuality, stringResource(R.string.menu_quality), cell) { onPage(Page.VIDEO) }
-        if (displays.size > 1 || extension != null) {
-            Action(Icons.Outlined.Monitor, stringResource(R.string.menu_displays), cell, active = extension?.active == true) { onPage(Page.DISPLAYS) }
-        }
-        Action(Icons.Outlined.FolderOpen, stringResource(R.string.cat_files), cell, active = session.lastFilesKey != null) { onPage(Page.FILES) }
-        if (!session.viewOnly) {
-            Action(Icons.Outlined.ContentPaste, stringResource(R.string.menu_clipboard), cell) { onPage(Page.CLIPBOARD) }
-            Action(Icons.Outlined.Mouse, stringResource(R.string.cat_mouse_touch), cell, active = mouseLock) { onPage(Page.MOUSE_TOUCH) }
-            Action(Icons.Outlined.KeyboardCommandKey, stringResource(R.string.cat_keyboard), cell) { onPage(Page.KEYBOARD) }
-            Action(Icons.Outlined.SportsEsports, gameKeysLabel(session.os), cell, active = gameOn) { onPage(Page.ON_SCREEN_KEYS) }
-            Action(Icons.AutoMirrored.Outlined.HelpOutline, stringResource(R.string.menu_help), cell) { onPage(Page.HELP) }
-        }
-    }
+    // 文件互传（我们的增强）：发送 / 浏览电脑文件 / 双栏互传 / 从电脑下载，单独一页，不挤在面板里
+    if (!access.viewOnly) MenuRow(stringResource(R.string.cat_files), stringResource(R.string.files_send), onFiles)
+    val virtual by session.virtualDisplay.collectAsState()
+    virtual?.let { VirtualDisplayRow(session, it) }
     if (privacy != null) Privacy(session, session.os)
+    val danger = MaterialTheme.colorScheme.error
+    Row(
+        Modifier.fillMaxWidth().padding(start = 14.dp, top = 12.dp, end = 14.dp)
+            .clip(RoundedCornerShape(14.dp)).background(danger.copy(alpha = 0.1f))
+            .clickable(onClick = onDisconnect).padding(vertical = 14.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Outlined.LinkOff, null, Modifier.size(20.dp), tint = danger)
+        Spacer(Modifier.width(8.dp))
+        Text(stringResource(R.string.disconnect), style = MaterialTheme.typography.labelLarge, color = danger)
+    }
+}
+
+@Composable
+private fun AudioPage(session: RemoteSession) {
+    val audioOn by session.audioOn.collectAsState()
+    val hostMute by session.hostMute.collectAsState()
+    val avSyncOn by session.avSyncOn.collectAsState()
+    ToggleRow(title = stringResource(R.string.play_audio), checked = audioOn, onChange = session::setAudio)
+    hostMute?.let {
+        ToggleRow(
+            title = stringResource(R.string.host_mute),
+            desc = stringResource(if (it.failed) R.string.host_mute_failed else R.string.host_mute_desc),
+            checked = it.on,
+            onChange = session::setHostMute,
+        )
+    }
     ToggleRow(
         title = stringResource(R.string.av_sync),
         desc = stringResource(R.string.av_sync_desc),
@@ -843,21 +770,16 @@ private fun MainMenu(
 }
 
 @Composable
-private fun gameKeysLabel(os: OsKind) = stringResource(
-    if (os == OsKind.ANDROID || os == OsKind.IOS) R.string.cat_on_screen_keys else R.string.menu_gaming,
-)
-
-@Composable
 private fun ModeCard(icon: ImageVector, title: String, desc: String, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val c = MaterialTheme.colorScheme
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(16.dp),
-        color = if (selected) c.primaryContainer else c.surfaceContainerHigh,
-        border = if (selected) androidx.compose.foundation.BorderStroke(2.dp, c.primary) else null,
+        color = if (selected) Brand.accent.copy(alpha = 0.26f) else Color.White.copy(alpha = 0.075f),
+        border = if (selected) androidx.compose.foundation.BorderStroke(1.dp, c.primary) else null,
         modifier = modifier,
     ) {
-        Column(Modifier.padding(14.dp)) {
+        Column(Modifier.padding(horizontal = 8.dp, vertical = 12.dp)) {
             Icon(icon, null, tint = if (selected) c.primary else c.onSurfaceVariant)
             Spacer(Modifier.height(6.dp))
             Text(title, style = MaterialTheme.typography.titleSmall)
@@ -872,37 +794,20 @@ private fun Action(
     label: String,
     modifier: Modifier,
     active: Boolean = false,
-    enabled: Boolean = true,
-    danger: Boolean = false,
     onClick: () -> Unit,
 ) {
     val c = MaterialTheme.colorScheme
     Column(
-        modifier
-            .padding(4.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(vertical = 10.dp)
-            .alpha(if (enabled) 1f else 0.38f),
+        modifier.clip(RoundedCornerShape(14.dp))
+            .background(if (active) c.primary.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.075f))
+            .clickable(onClick = onClick)
+            .padding(vertical = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
     ) {
-        Box(
-            Modifier
-                .size(48.dp)
-                .clip(CircleShape)
-                .background(
-                    when {
-                        danger -> c.errorContainer
-                        active -> c.primaryContainer
-                        else -> c.surfaceContainerHighest
-                    },
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(icon, null, tint = if (danger) c.error else if (active) c.primary else c.onSurface)
-        }
+        Icon(icon, null, tint = if (active) c.primary else c.onSurface)
         Spacer(Modifier.height(6.dp))
-        Text(label, style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center, maxLines = 2)
+        Text(label, style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center)
     }
 }
 
@@ -1051,21 +956,17 @@ private fun FilesMenu(
 @Composable
 private fun SwapCtrlCommand(session: RemoteSession) {
     val on by session.swapCtrlCommand.collectAsState()
-    ListItem(
-        headlineContent = { Text(stringResource(R.string.swap_ctrl_command)) },
-        supportingContent = { Text(stringResource(R.string.swap_ctrl_command_desc)) },
-        trailingContent = { Switch(checked = on, onCheckedChange = null) },
-        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-        modifier = Modifier
-            .fillMaxWidth()
-            .toggleable(on, role = Role.Switch, onValueChange = session::setSwapCtrlCommand)
-            .padding(horizontal = 8.dp),
+    ToggleRow(
+        title = stringResource(R.string.swap_ctrl_command),
+        desc = stringResource(R.string.swap_ctrl_command_desc),
+        checked = on,
+        onChange = session::setSwapCtrlCommand,
     )
     HorizontalDivider(Modifier.padding(vertical = 8.dp, horizontal = 16.dp))
 }
 
 /**
- * 快捷键（控制电脑时）：菜单 → 键盘与输入里是一列，键盘的快捷键面板（[panel]）里是一格格的按钮，点了就发。
+ * 快捷键（控制电脑时）：菜单 → 操作 → 键盘里是一列，键盘的快捷键面板（[panel]）里是一格格的按钮，点了就发。
  * 两处都能添加、编辑（点名字改名字和按键、上下移、删自己加的）；按被控端的系统分开存，两处看的是同一份（[ShortcutStore]）
  */
 @OptIn(ExperimentalLayoutApi::class)
@@ -1291,38 +1192,11 @@ private fun VideoCategoryPage(
         desc = stringResource(R.string.show_stats_desc),
         checked = settings.showStats,
     ) { v -> onUpdate { it.copy(showStats = v) } }
-    ToggleRow(
+    if (session.extension == null) ToggleRow(
         title = stringResource(R.string.auto_rotate),
         desc = stringResource(R.string.auto_rotate_desc),
         checked = settings.autoRotate,
     ) { v -> onUpdate { it.copy(autoRotate = v) } }
-}
-
-@Composable
-private fun DisplayPage(session: RemoteSession, os: OsKind, onClose: () -> Unit) {
-    val displays by session.displays.collectAsState()
-    val extension by session.extensionState.collectAsState()
-    if (displays.size > 1 || extension != null) {
-        extension?.let { state ->
-            val hint = when (state) {
-                ExtensionState.UNAVAILABLE -> if (os == OsKind.MAC) R.string.extension_unavailable_mac else R.string.privacy_unavailable
-                ExtensionState.OFF -> R.string.extension_off
-                ExtensionState.STARTING -> R.string.extension_starting
-                ExtensionState.ON -> R.string.extension_on
-                ExtensionState.PRIVACY -> R.string.extension_privacy
-                ExtensionState.FAILED -> R.string.extension_failed
-            }
-            ToggleRow(
-                title = stringResource(R.string.extension_toggle),
-                desc = stringResource(hint),
-                checked = state.active,
-                enabled = state.usable,
-                onChange = session::setExtension,
-            )
-        }
-        if (displays.size > 1 && extension?.active != true) Displays(session, onDone = onClose)
-    }
-
 }
 
 /** 鼠标与触控（锁定鼠标、本地光标、外接鼠标滚轮、屏幕双指滑动） */
@@ -1404,7 +1278,7 @@ private fun MouseTouchCategoryPage(
     ) { v -> onUpdate { it.copy(touchScrollFling = v) } }
 }
 
-/** 键盘与输入（双击浮标开关键盘、Mac 互换 Ctrl/⌘、快捷键/系统操作） */
+/** 键盘与输入（双击侧边线开关键盘、Mac 互换 Ctrl/⌘、快捷键/系统操作） */
 @Composable
 private fun KeyboardCategoryPage(
     session: RemoteSession,
@@ -1443,21 +1317,12 @@ private fun GamepadSection(session: RemoteSession, os: OsKind) {
     val pads by session.localPads.collectAsState()
     val s = state ?: return
     val ctx = LocalContext.current
-    MenuSection(stringResource(R.string.gamepads))
-    ListItem(
-        headlineContent = { Text(stringResource(R.string.gamepad_toggle)) },
-        supportingContent = {
-            Text(
-                Messages.gamepadHint(ctx, s, os, detail),
-                color = if (s == GamepadSupport.READY) Color.Unspecified else MaterialTheme.colorScheme.error,
-            )
-        },
-        trailingContent = { Switch(checked = enabled, onCheckedChange = null) },
-        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-        modifier = Modifier
-            .fillMaxWidth()
-            .toggleable(enabled, role = Role.Switch, onValueChange = session::setGamepadEnabled)
-            .padding(horizontal = 8.dp),
+    ToggleRow(
+        title = stringResource(R.string.gamepad_toggle),
+        desc = Messages.gamepadHint(ctx, s, os, detail),
+        checked = enabled,
+        warning = s != GamepadSupport.READY,
+        onChange = session::setGamepadEnabled,
     )
     Text(
         if (pads.isEmpty()) {
@@ -1511,18 +1376,31 @@ private fun PercentSliderRow(label: String, value: Int, min: Int, max: Int, step
 }
 
 @Composable
-private fun ToggleRow(title: String, desc: String, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
-    ListItem(
-        headlineContent = { Text(title) },
-        supportingContent = { Text(desc) },
-        trailingContent = { Switch(checked = checked, onCheckedChange = null, enabled = enabled) },
-        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-        modifier = Modifier
-            .fillMaxWidth()
-            .alpha(if (enabled) 1f else 0.45f)
+private fun ToggleRow(
+    title: String,
+    desc: String? = null,
+    checked: Boolean,
+    enabled: Boolean = true,
+    warning: Boolean = false,
+    onChange: (Boolean) -> Unit,
+) {
+    // 侧栏里长说明用整行，避免被开关挤成很窄的一列。
+    Column(
+        Modifier.fillMaxWidth()
             .toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = onChange)
-            .padding(horizontal = 8.dp),
-    )
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(title, Modifier.weight(1f).padding(end = 8.dp).alpha(if (enabled) 1f else 0.65f), style = MaterialTheme.typography.titleSmall)
+            Switch(checked = checked, onCheckedChange = null, enabled = enabled)
+        }
+        if (desc != null) {
+            Text(
+                desc, Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodySmall,
+                color = if (warning) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
 }
 
 @Composable
@@ -1573,20 +1451,17 @@ private fun Privacy(session: RemoteSession, os: OsKind) {
         PrivacyState.NOT_ALLOWED -> stringResource(R.string.privacy_not_allowed)
         PrivacyState.STARTING -> stringResource(if (mac) R.string.privacy_starting_mac else R.string.privacy_starting)
         PrivacyState.ON -> stringResource(R.string.privacy_on)
+        PrivacyState.SCREEN_ONLY -> stringResource(R.string.privacy_screen_only)
         PrivacyState.FAILED -> stringResource(R.string.privacy_failed, detail ?: "—")
         PrivacyState.OFF -> stringResource(if (mac) R.string.privacy_off_mac else R.string.privacy_off)
     }
-    ListItem(
-        headlineContent = { Text(stringResource(R.string.privacy_toggle)) },
-        supportingContent = {
-            Text(hint, color = if (s == PrivacyState.FAILED) MaterialTheme.colorScheme.error else Color.Unspecified)
-        },
-        trailingContent = { Switch(checked = s.active, onCheckedChange = null, enabled = s.usable) },
-        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-        modifier = Modifier
-            .fillMaxWidth()
-            .toggleable(s.active, enabled = s.usable, role = Role.Switch, onValueChange = session::setPrivacy)
-            .padding(horizontal = 8.dp),
+    ToggleRow(
+        title = stringResource(R.string.privacy_toggle),
+        desc = hint,
+        checked = s.active,
+        enabled = s.usable,
+        warning = s == PrivacyState.FAILED,
+        onChange = session::setPrivacy,
     )
     if (s.usable) {
         HorizontalDivider(Modifier.padding(vertical = 8.dp, horizontal = 16.dp))
@@ -1594,13 +1469,13 @@ private fun Privacy(session: RemoteSession, os: OsKind) {
             stringResource(R.string.privacy_note),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
         )
     }
 }
 
 @Composable
-private fun MenuRow(title: String, desc: String, onClick: () -> Unit) {
+internal fun MenuRow(title: String, desc: String, onClick: () -> Unit) {
     Column(
         Modifier
             .fillMaxWidth()
@@ -1618,8 +1493,8 @@ private fun gestureList(mode: Gestures.Mode): List<Pair<Int, Int>> = when (mode)
     Gestures.Mode.TRACKPAD -> listOf(
         R.string.g_slide to R.string.g_move_pointer,
         R.string.g_tap to R.string.g_left_click,
-        R.string.g_long_press to R.string.g_right_click,
-        R.string.g_tap_then_drag to R.string.g_drag,
+        R.string.g_hold_release to R.string.g_right_click,
+        R.string.g_hold_slide to R.string.g_drag,
         R.string.g_two_tap to R.string.g_right_click,
         R.string.g_two_slide to R.string.g_scroll,
         R.string.g_pinch to R.string.g_zoom,
@@ -1651,11 +1526,17 @@ private fun gestureList(mode: Gestures.Mode): List<Pair<Int, Int>> = when (mode)
 @Composable
 private fun GestureHelp(mode: Gestures.Mode) {
     gestureList(mode).forEach { (g, a) ->
-        Row(Modifier.padding(horizontal = 24.dp, vertical = 8.dp)) {
-            Text(stringResource(g), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.width(130.dp))
-            Text(stringResource(a), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(stringResource(g), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(0.42f))
+            Text(stringResource(a), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(0.58f))
         }
     }
+    Text(
+        stringResource(R.string.tips_menu),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+    )
 }
 
 /** 第一次用某种操作方式时的手势说明 */
@@ -1669,7 +1550,7 @@ private fun GestureTips(mode: Gestures.Mode, onDone: () -> Unit) {
         contentAlignment = Alignment.Center,
     ) {
         Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh, modifier = Modifier.widthIn(max = 420.dp).padding(24.dp)) {
-            Column(Modifier.padding(vertical = 20.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(vertical = 20.dp)) {
                 Text(
                     stringResource(
                         when (mode) {
@@ -1679,16 +1560,10 @@ private fun GestureTips(mode: Gestures.Mode, onDone: () -> Unit) {
                         },
                     ),
                     style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.padding(horizontal = 24.dp),
+                    modifier = Modifier.padding(horizontal = 16.dp),
                 )
                 Spacer(Modifier.height(8.dp))
                 GestureHelp(mode)
-                Text(
-                    stringResource(R.string.tips_menu),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
-                )
                 Button(onClick = onDone, modifier = Modifier.align(Alignment.End).padding(horizontal = 20.dp)) {
                     Text(stringResource(R.string.got_it))
                 }

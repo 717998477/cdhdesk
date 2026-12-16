@@ -24,6 +24,8 @@ services:
       - ./data:/data # 自动生成的 TLS 证书（保持不变，客户端靠指纹校验）和 SQLite 数据库 airhand.db（固定的控制码、给控制码密钥签名的服务器密钥）
     environment:
       RUST_LOG: info
+      # 默认 UDP 双栈，系统不支持时回退 IPv4。只监听 IPv4 时取消下一行注释。
+      # AIRHAND_LISTEN: "0.0.0.0:4433"
       # 自动生成证书时写入的域名/IP（逗号分隔）
       AIRHAND_CERT_NAMES: airhand,localhost
       # 每台被控端最多允许几个控制端同时连接

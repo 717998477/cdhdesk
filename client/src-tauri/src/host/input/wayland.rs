@@ -4,11 +4,11 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use airhand_proto::session::{DisplayInfo, InputEvent, MouseButton};
+use airhand_proto::session::{DisplayInfo, InputEvent};
 use anyhow::Result;
 use glib::{ToVariant, Variant};
 
-use super::evdev::{self, WHEEL_STEP};
+use super::evdev::{self, scroll};
 use super::thread::Inject;
 use crate::host::wayland::{KEYBOARD, POINTER, Session};
 
@@ -53,15 +53,15 @@ impl WaylandInjector {
                 )?;
             }
             InputEvent::MouseButton { button, down } if pointer => {
-                let code = match button {
-                    MouseButton::Left => 0x110,
-                    MouseButton::Right => 0x111,
-                    MouseButton::Middle => 0x112,
-                    MouseButton::Back => 0x113,
-                    MouseButton::Forward => 0x114,
-                    MouseButton::Unknown(_) => return Ok(()),
-                };
-                change(s, "NotifyPointerButton", &mut self.buttons, code, *down)?;
+                if let Some(code) = evdev::button(*button) {
+                    change(
+                        s,
+                        "NotifyPointerButton",
+                        &mut self.buttons,
+                        code as i32,
+                        *down,
+                    )?;
+                }
             }
             InputEvent::Wheel { dx, dy } if pointer => {
                 // 门户的垂直滚动向下为正；协议向上为正。水平都是向右为正。
@@ -141,12 +141,6 @@ fn change(s: &Session, method: &str, held: &mut HashSet<i32>, code: i32, down: b
 
 fn coordinate(value: f32, size: u32) -> f64 {
     value.clamp(0.0, 1.0) as f64 * size.saturating_sub(1) as f64
-}
-
-fn scroll(rest: &mut i32, delta: i32) -> i32 {
-    let sum = evdev::accumulate(*rest, delta);
-    *rest = sum % WHEEL_STEP;
-    sum / WHEEL_STEP
 }
 
 #[cfg(test)]

@@ -67,6 +67,7 @@ struct Problem: Equatable, Error {
 
     static let final: Set<String> = [
         "kicked", "codeChanged", "hostKeyChanged", "pairingRequired", "pairingFailed", "pairingUnavailable", "peerIncompatible",
+        "extensionUnavailable",
     ]
 
     static func parse(_ o: JSON?) -> Problem {
@@ -146,6 +147,43 @@ enum OsKind: String {
     }
 }
 
+enum ExtensionOrientation: String, CaseIterable {
+    case follow, landscape, portrait
+}
+
+struct ExtensionResolution: Hashable {
+    let width: Int
+    let height: Int
+    // 仅本机使用，握手只发确定的像素数。
+    var follow = false
+    var landscape: Bool { width > height }
+    var orientation: ExtensionOrientation { follow ? .follow : landscape ? .landscape : .portrait }
+    var valid: Bool {
+        (320...8192).contains(width) && (320...8192).contains(height) && width * height <= 8192 * 4320
+    }
+
+    func oriented(_ wide: Bool) -> Self {
+        wide == landscape ? self : Self(width: height, height: width, follow: follow)
+    }
+
+    func selecting(_ mode: ExtensionOrientation, screen: Self) -> Self {
+        var size = oriented(mode == .follow ? screen.landscape : mode == .landscape)
+        size.follow = mode == .follow
+        return size
+    }
+
+    var presets: [Self] {
+        var sizes: [Self] = []
+        for scale in [1.0, 0.75, 2.0 / 3, 0.5] {
+            let size = Self(width: Int((Double(width) * scale).rounded()), height: Int((Double(height) * scale).rounded()))
+            guard size.valid else { continue }
+            sizes.append(size.oriented(true))
+            if size.width != size.height { sizes.append(size.oriented(false)) }
+        }
+        return sizes
+    }
+}
+
 /// 对方的无线扩展屏（会话事件 `extension`），只对本会话生效
 enum ExtensionState: String, CaseIterable {
     case unavailable, off, starting, on, privacy, failed
@@ -156,7 +194,7 @@ enum ExtensionState: String, CaseIterable {
 }
 
 /// 被控端的防窥模式（会话事件 `privacy` 的 `state`），与 Rust 的 `airhand_proto::session::PrivacyState` 对应。
-/// 对方是装了虚拟显示器驱动的 Windows、允许了“辅助功能”的 Mac 时才会说；不支持的被控端不说，界面也就没有这个开关
+/// 对方是 Windows 或 Mac 时才会说；不支持的被控端不说，界面也就没有这个开关
 enum PrivacyState: String, CaseIterable {
     /// 开不了：Windows 没装虚拟显示器驱动 / 不是为所有用户安装的；Mac 没允许“辅助功能”
     case unavailable
@@ -168,12 +206,14 @@ enum PrivacyState: String, CaseIterable {
     case on
     /// 刚才没能打开（对方已经恢复原样），detail 是原因
     case failed
+    /// 已遮盖桌面，本机键鼠仍能操作。
+    case screenOnly
 
     /// 不认识的（对方版本新增的；Rust 那边已经报成 unavailable，这里再保险一次）当作开不了
     static func fromWire(_ s: String?) -> PrivacyState { s.flatMap(PrivacyState.init(rawValue:)) ?? .unavailable }
 
     /// 开关是开着的：开着或者正在打开
-    var active: Bool { self == .on || self == .starting }
+    var active: Bool { self == .on || self == .screenOnly || self == .starting }
     /// 这台被控端能开（开关可以点）
     var usable: Bool { self != .unavailable && self != .notAllowed }
 }
@@ -226,6 +266,10 @@ struct Notice: Equatable {
     var active = false
 }
 
+enum RoutePolicy: String, Codable, CaseIterable {
+    case auto, preferDirect, relayOnly
+}
+
 struct Stats: Equatable {
     var fps: Double
     var kbps: Double
@@ -233,6 +277,10 @@ struct Stats: Equatable {
     var width: Int
     var height: Int
     var direct: Bool
+    var routeState: String?
+    var directMs: Double?
+    var relayMs: Double?
+    var family: Int?
 }
 
 enum Code {

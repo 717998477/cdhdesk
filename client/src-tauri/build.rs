@@ -16,6 +16,9 @@ fn main() {
     let mic = "src/host/mic";
     match std::env::var("CARGO_CFG_TARGET_OS").as_deref() {
         Ok("macos") => {
+            let output = "src/host/audio/output.c";
+            println!("cargo:rerun-if-changed={output}");
+            cc::Build::new().file(output).compile("airhand_output");
             println!("cargo:rerun-if-changed={mic}/pcm.h");
             println!("cargo:rerun-if-changed={mic}/tap.m");
             cc::Build::new()

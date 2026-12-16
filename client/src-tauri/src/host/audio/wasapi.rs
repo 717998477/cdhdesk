@@ -4,12 +4,16 @@
 //! 不支持时按设备混音格式采集，自己做声道下混与线性重采样。
 
 use anyhow::{Context, Result, bail};
-use windows::Win32::Media::Audio::*;
+use windows::Win32::Media::Audio::{Endpoints::IAudioEndpointVolume, *};
 use windows::Win32::System::Com::{
-    CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
+    BLOB, CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
+    CoUninitialize, StructuredStorage::PROPVARIANT,
 };
-use windows::core::GUID;
+use windows::Win32::System::Variant::VT_BLOB;
+use windows::core::{GUID, Interface, Ref, implement};
 
+use std::mem::ManuallyDrop;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use airhand_proto::media::AUDIO_SAMPLE_RATE;
@@ -39,24 +43,147 @@ pub fn has_output() -> bool {
     }
 }
 
+struct Com;
+
+impl Com {
+    fn init() -> Result<Self> {
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
+        Ok(Self)
+    }
+}
+
+impl Drop for Com {
+    fn drop(&mut self) {
+        unsafe { CoUninitialize() };
+    }
+}
+
+pub(super) struct Speaker {
+    enumerator: IMMDeviceEnumerator,
+    id: String,
+    volume: IAudioEndpointVolume,
+    _com: Com,
+}
+
+impl super::mute::Output for Speaker {
+    fn open() -> Result<Self> {
+        let com = Com::init()?;
+        unsafe {
+            let enumerator: IMMDeviceEnumerator =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+            let device = enumerator.GetDefaultAudioEndpoint(eRender, eConsole)?;
+            Ok(Self {
+                id: device_id(&device)?,
+                volume: device.Activate(CLSCTX_ALL, None)?,
+                enumerator,
+                _com: com,
+            })
+        }
+    }
+
+    fn is_default(&mut self) -> Result<bool> {
+        let d = unsafe { self.enumerator.GetDefaultAudioEndpoint(eRender, eConsole)? };
+        Ok(device_id(&d)? == self.id)
+    }
+
+    fn muted(&mut self) -> Result<bool> {
+        Ok(unsafe { self.volume.GetMute()? }.as_bool())
+    }
+
+    fn set_muted(&mut self, mute: bool) -> Result<()> {
+        unsafe { self.volume.SetMute(mute, std::ptr::null())? };
+        Ok(())
+    }
+}
+
+// 默认设备的普通环回在一些驱动上是静音之后的信号。只在本机静音期间用进程环回：
+// 排除 Airhand 自己，采集其它程序在端点音量调节之前的混音，不需要改音量或装虚拟声卡。
+#[implement(IActivateAudioInterfaceCompletionHandler)]
+struct Activated(mpsc::Sender<()>);
+
+impl IActivateAudioInterfaceCompletionHandler_Impl for Activated_Impl {
+    fn ActivateCompleted(
+        &self,
+        _: Ref<IActivateAudioInterfaceAsyncOperation>,
+    ) -> windows::core::Result<()> {
+        let _ = self.0.send(());
+        Ok(())
+    }
+}
+
+fn process_loopback(mode: PROCESS_LOOPBACK_MODE) -> Result<IAudioClient> {
+    let mut params = AUDIOCLIENT_ACTIVATION_PARAMS {
+        ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
+        Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 {
+            ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS {
+                TargetProcessId: std::process::id(),
+                ProcessLoopbackMode: mode,
+            },
+        },
+    };
+    let (tx, rx) = mpsc::channel();
+    let handler: IActivateAudioInterfaceCompletionHandler = Activated(tx).into();
+    unsafe {
+        // blob 借用栈上的 params，不能让 PropVariantClear 释放它。
+        let mut blob = ManuallyDrop::new(PROPVARIANT::default());
+        let inner = &mut *blob.Anonymous.Anonymous;
+        inner.vt = VT_BLOB;
+        inner.Anonymous.blob = BLOB {
+            cbSize: size_of_val(&params) as u32,
+            pBlobData: (&raw mut params).cast(),
+        };
+        let op = ActivateAudioInterfaceAsync(
+            VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
+            &IAudioClient::IID,
+            Some(&*blob),
+            &handler,
+        )?;
+        rx.recv_timeout(Duration::from_secs(3))
+            .context("activating process loopback")?;
+        let mut hr = windows::core::HRESULT::default();
+        let mut interface = None;
+        op.GetActivateResult(&mut hr, &mut interface)?;
+        hr.ok()?;
+        let client: IAudioClient = interface.context("no process loopback client")?.cast()?;
+        let want = float_stereo(AUDIO_SAMPLE_RATE);
+        client.Initialize(
+            AUDCLNT_SHAREMODE_SHARED,
+            AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
+            BUFFER_HNS,
+            0,
+            (&raw const want).cast(),
+            None,
+        )?;
+        Ok(client)
+    }
+}
+
 pub struct Loopback {
     enumerator: IMMDeviceEnumerator,
     device_id: String,
     client: IAudioClient,
     capture: IAudioCaptureClient,
     conv: Converter,
+    process: bool,
+    _com: Com,
 }
 
 impl Loopback {
     pub fn open() -> Result<Self> {
-        Self::open_with(true)
+        Self::open_with(
+            true,
+            super::mute::active().then_some(PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE),
+        )
+    }
+
+    pub(super) fn mode_changed(&self) -> bool {
+        self.process != super::mute::active()
     }
 
     /// `auto_convert=false` 时直接按设备混音格式采集（测试兜底路径用）。
-    fn open_with(auto_convert: bool) -> Result<Self> {
+    fn open_with(auto_convert: bool, process: Option<PROCESS_LOOPBACK_MODE>) -> Result<Self> {
+        let com = Com::init()?;
         unsafe {
-            // 每个线程都需要初始化 COM（重复调用是安全的）
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             let enumerator: IMMDeviceEnumerator =
                 CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
                     .context("can't create MMDeviceEnumerator")?;
@@ -65,6 +192,34 @@ impl Loopback {
                 .context("no default audio output device")?;
             let device_id = device_id(&device)?;
 
+            let (client, conv) = if let Some(mode) = process {
+                (process_loopback(mode)?, Converter::new(Format::native()))
+            } else {
+                Self::endpoint(&device, auto_convert)?
+            };
+            let capture: IAudioCaptureClient = client.GetService()?;
+            client.Start()?;
+            tracing::info!(
+                rate = conv.fmt.rate,
+                channels = conv.fmt.channels,
+                kind = ?conv.fmt.kind,
+                process = process.is_some(),
+                "audio capture opened"
+            );
+            Ok(Self {
+                enumerator,
+                device_id,
+                client,
+                capture,
+                conv,
+                process: process.is_some(),
+                _com: com,
+            })
+        }
+    }
+
+    fn endpoint(device: &IMMDevice, auto_convert: bool) -> Result<(IAudioClient, Converter)> {
+        unsafe {
             let want = float_stereo(AUDIO_SAMPLE_RATE);
             let want_ptr = (&raw const want).cast::<WAVEFORMATEX>();
             let flags = AUDCLNT_STREAMFLAGS_LOOPBACK;
@@ -84,8 +239,8 @@ impl Loopback {
             } else {
                 Err(windows::core::Error::empty())
             };
-            let (client, conv) = match init {
-                Ok(()) => (client, Converter::new(Format::native())),
+            match init {
+                Ok(()) => Ok((client, Converter::new(Format::native()))),
                 Err(e) => {
                     tracing::debug!(
                         "system format conversion unavailable ({e}), using the device mix format"
@@ -105,24 +260,9 @@ impl Loopback {
                     CoTaskMemFree(Some(mix as *const _));
                     let fmt = fmt?;
                     init.context("can't initialize audio capture")?;
-                    (client, Converter::new(fmt))
+                    Ok((client, Converter::new(fmt)))
                 }
-            };
-            let capture: IAudioCaptureClient = client.GetService()?;
-            client.Start()?;
-            tracing::info!(
-                rate = conv.fmt.rate,
-                channels = conv.fmt.channels,
-                kind = ?conv.fmt.kind,
-                "audio capture opened"
-            );
-            Ok(Self {
-                enumerator,
-                device_id,
-                client,
-                capture,
-                conv,
-            })
+            }
         }
     }
 
@@ -570,7 +710,26 @@ mod tests {
         // 系统格式转换 + 自己转换设备混音格式（兜底路径）都要能用
         for auto_convert in [true, false] {
             println!("auto_convert = {auto_convert}");
-            capture_tone(Loopback::open_with(auto_convert).expect("打开环回采集"));
+            capture_tone(Loopback::open_with(auto_convert, None).expect("打开环回采集"));
+        }
+    }
+
+    /// 会短暂静音本机，验证进程环回仍有声音。测试音由本进程发出，所以这里反过来只采集自己。
+    #[tokio::test]
+    #[ignore]
+    async fn muted_output_still_captures_tone() {
+        if super::super::mute::supported() {
+            super::super::mute::with_muted_output(|| {
+                let _tone = TonePlayer::start(440.0, 0.001).unwrap();
+                capture_tone(
+                    Loopback::open_with(
+                        true,
+                        Some(PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE),
+                    )
+                    .unwrap(),
+                );
+            })
+            .await;
         }
     }
 

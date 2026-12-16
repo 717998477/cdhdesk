@@ -3,9 +3,14 @@ package app.airhand.android.controller
 import app.airhand.android.core.Codec
 import app.airhand.android.core.GamepadSupport
 import app.airhand.android.core.ExtensionState
+import app.airhand.android.core.ExtensionResolution
+import app.airhand.android.core.OsKind
 import app.airhand.android.core.PrivacyState
 import app.airhand.android.core.Quality
+import app.airhand.android.core.RoutePolicy
+import app.airhand.android.core.RouteStats
 import app.airhand.android.core.SystemAction
+import app.airhand.android.data.SavedDevice
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -118,9 +123,13 @@ class ProtocolTest {
         assertSame(want["keyframe"], Commands.keyframe(3))
         assertSame(want["display"], Commands.display(3, 1))
         assertSame(want["audio"], Commands.audio(3, true))
+        assertSame(want["hostMute"], Commands.hostMute(3, true))
+        assertSame(want["viewOnly"], Commands.viewOnly(3, true))
         assertSame(want["clipboard"], Commands.clipboard(3, "hi"))
         assertSame(want["privacy"], Commands.privacy(3, true))
         assertSame(want["extend"], Commands.extend(3, true))
+        assertSame(want["orientExtension"], Commands.orientExtension(3, false))
+        assertSame(want["virtualDisplay"], Commands.virtualDisplay(3, ExtensionResolution(1600, 2560, true), 150))
         assertSame(want["disconnect"], Commands.disconnect(3))
         // 远程终端（TerminalSession）
         assertSame(want["terminalOpen"], Commands.terminalOpen(3, 1, 120, 40, "0f".repeat(16) to 4096L))
@@ -130,15 +139,53 @@ class ProtocolTest {
         assertSame(want["terminalClose"], Commands.terminalClose(3, 1))
         // 新开的终端：resume 是 null（Rust 那边可以不写）
         assertTrue(Commands.terminalOpen(3, 2, 80, 24, null).isNull("resume"))
+        val local = Commands.terminalOpen(3, 37, 60, 25, "0f".repeat(16) to (1L shl 39), screen = 1L shl 42)
+        assertEquals("openScreen", local.getString("cmd"))
+        assertEquals(37, local.getInt("term"))
+        assertEquals(1L shl 42, local.getLong("screen"))
+        assertEquals(1L shl 39, local.getJSONObject("resume").getLong("offset"))
         // Android 不用的：画面确认走 Native.ctlAck，剪贴板由自己同步，还不能把手机的麦克风交给对方，
         // 只看对方的一个显示器（同时看几个是 view），手机的剪贴板换成文字时不用撤回分享的文件（分享不是复制）
         assertEquals(
             setOf("ack", "application", "clipboardSync", "clipboardCleared", "mic", "view"),
             want.keys - setOf(
-                "input", "settings", "keyframe", "display", "audio", "clipboard", "privacy", "extend", "disconnect",
+                "input", "settings", "keyframe", "display", "audio", "hostMute", "viewOnly", "clipboard", "privacy", "extend", "orientExtension", "virtualDisplay", "disconnect",
                 "terminalOpen", "terminalInput", "terminalResize", "terminalAck", "terminalClose",
             ),
         )
+    }
+
+    @Test
+    fun deviceActionsAreOneShotAndPlatformSpecific() {
+        for (os in listOf(OsKind.WINDOWS, OsKind.MAC, OsKind.LINUX)) {
+            assertEquals(listOf("lockScreen", "restart", "shutdown"), DeviceAction.forHost(os).map { it.wire })
+        }
+        assertEquals(listOf("lockScreen", "powerMenu"), DeviceAction.forHost(OsKind.ANDROID).map { it.wire })
+        assertTrue(DeviceAction.forHost(OsKind.IOS).isEmpty())
+        assertTrue(DeviceAction.forHost(OsKind.UNKNOWN).isEmpty())
+
+        val device = SavedDevice("123456", hostKey = "ab".repeat(32), resume = "01".repeat(16))
+        val cmd = Commands.deviceAction(device, DeviceAction.RESTART)
+        assertEquals("deviceAction", cmd.getString("cmd"))
+        assertEquals("restart", cmd.getString("action"))
+        assertEquals(device.code, cmd.getString("code"))
+        assertEquals(device.hostKey, cmd.getString("hostKey"))
+        assertEquals(device.resume, Resume.fromJson(cmd.getJSONArray("resume")))
+        assertFalse(cmd.has("sid") || cmd.has("pairing"))
+        assertTrue(runCatching { Commands.deviceAction(device.copy(hostKey = null), DeviceAction.SHUTDOWN) }.isFailure)
+    }
+
+    @Test
+    fun deviceActionsNeedExplicitAcknowledgement() {
+        fun reply(status: String) = DeviceAction.problem(JSONObject().put("ok", status))
+        assertNull(reply("accepted"))
+        assertEquals("deviceActionUnavailable", reply("unavailable")?.kind)
+        assertEquals("deviceActionFailed", reply("failed")?.kind)
+        assertEquals("deviceActionUnknown", reply("somethingNew")?.kind)
+        assertEquals("deviceActionUnknown", DeviceAction.problem(null)?.kind)
+        for (kind in listOf("hostOffline", "hostKeyChanged", "pairingRequired", "kicked")) {
+            assertEquals(kind, DeviceAction.problem(JSONObject().put("err", JSONObject().put("kind", kind)))?.kind)
+        }
     }
 
     /** 终端会话：连接选项里带着 terminal（ConnectOptions::terminal），不带时是普通的远程画面 */
@@ -146,6 +193,11 @@ class ProtocolTest {
     fun terminalConnectOption() {
         val q = Quality(30, 4000, 1080, true, Codec.H264)
         assertTrue(Commands.connect("123456", null, q, terminal = true).getBoolean("terminal"))
+        assertEquals("relayOnly", Commands.connect("123456", null, q, terminal = true, route = RoutePolicy.RELAY_ONLY).getString("route"))
+        assertEquals("preferDirect", Commands.connect("123456", null, q, route = RoutePolicy.PREFER_DIRECT).getString("route"))
+        val diagnostic = RouteStats.parse(JSONObject("""{"state":"relayFaster","directMs":14.5,"relayMs":6,"family":6}"""))
+        assertEquals(RouteStats("relayFaster", 14.5, 6.0, 6), diagnostic)
+        assertNull(RouteStats.parse(JSONObject()).directMs)
         assertFalse(Commands.connect("123456", null, q).has("terminal"))
         val viewer = Commands.connect("123456", null, q, viewOnly = true)
         assertTrue(viewer.getBoolean("viewOnly"))
@@ -175,6 +227,36 @@ class ProtocolTest {
     }
 
     @Test
+    fun extensionConnectOption() {
+        val q = Quality(30, 4000, 1080, true, Codec.H264)
+        val size = ExtensionResolution(1080, 2400)
+        assertTrue(size.valid)
+        assertFalse(ExtensionResolution(0, 1080).valid)
+        assertFalse(ExtensionResolution(8000, 8000).valid)
+        assertFalse(Commands.connect("123456", null, q).has("extension"))
+        val ext = Commands.connect("123456", null, q, extension = size).getJSONObject("extension")
+        assertEquals(1080, ext.getInt("width"))
+        assertEquals(2400, ext.getInt("height"))
+    }
+
+    @Test
+    fun extensionPresetsUseBothOrientationsAndKeepAspectRatio() {
+        val phone = ExtensionResolution(1080, 2400)
+        val wide = ExtensionResolution(2400, 1080)
+        assertEquals(wide.presets(), phone.presets())
+        assertEquals(listOf(wide, phone), phone.presets().take(2))
+        assertEquals(8, phone.presets().size)
+        for (size in phone.presets()) {
+            assertTrue(size.valid)
+            assertEquals(maxOf(size.width, size.height) * 9, minOf(size.width, size.height) * 20)
+        }
+        assertEquals(wide.copy(follow = true), phone.oriented(true, follow = true))
+        assertEquals(phone, phone.oriented(false))
+        assertEquals(1, ExtensionResolution(400, 400).presets().size)
+        assertTrue(ExtensionResolution(0, 0).presets().isEmpty())
+    }
+
+    @Test
     fun extensionStatesMatchRust() {
         assertEquals(listOf("unavailable", "off", "starting", "on", "privacy", "failed"), ExtensionState.entries.map { it.wire })
         assertEquals(ExtensionState.UNAVAILABLE, ExtensionState.fromWire("somethingNew"))
@@ -187,15 +269,15 @@ class ProtocolTest {
     @Test
     fun privacyStatesMatchRust() {
         assertEquals(
-            listOf("unavailable", "notAllowed", "off", "starting", "on", "failed"),
+            listOf("unavailable", "notAllowed", "off", "starting", "on", "failed", "screenOnly"),
             PrivacyState.entries.map { it.wire },
         )
         for (s in PrivacyState.entries) assertEquals(s, PrivacyState.fromWire(s.wire))
         assertEquals(PrivacyState.UNAVAILABLE, PrivacyState.fromWire("somethingNew"))
         assertEquals(PrivacyState.UNAVAILABLE, PrivacyState.fromWire(null))
-        assertEquals(listOf(PrivacyState.STARTING, PrivacyState.ON), PrivacyState.entries.filter { it.active })
+        assertEquals(listOf(PrivacyState.STARTING, PrivacyState.ON, PrivacyState.SCREEN_ONLY), PrivacyState.entries.filter { it.active })
         assertEquals(
-            listOf(PrivacyState.OFF, PrivacyState.STARTING, PrivacyState.ON, PrivacyState.FAILED),
+            listOf(PrivacyState.OFF, PrivacyState.STARTING, PrivacyState.ON, PrivacyState.FAILED, PrivacyState.SCREEN_ONLY),
             PrivacyState.entries.filter { it.usable },
         )
     }

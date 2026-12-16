@@ -23,6 +23,7 @@ import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Gesture
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Keyboard
+import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Mouse
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Navigation
@@ -87,6 +88,8 @@ import app.airhand.android.core.Native
 import app.airhand.android.core.UpdateChannel
 import app.airhand.android.core.UpdateProblem
 import app.airhand.android.core.UpdateState
+import app.airhand.android.data.AppLanguage
+import app.airhand.android.core.RoutePolicy
 import app.airhand.android.data.Settings
 import app.airhand.android.data.TouchMode
 import app.airhand.android.data.WheelMode
@@ -98,6 +101,8 @@ import app.airhand.android.ui.EditTextDialog
 import app.airhand.android.ui.Messages
 import app.airhand.android.ui.QualityControls
 import app.airhand.android.ui.SectionTitle
+import app.airhand.android.ui.languageName
+import app.airhand.android.ui.rememberAppLanguage
 import app.airhand.android.ui.session.Gestures
 import app.airhand.android.ui.snapPercent
 import app.airhand.android.ui.theme.Brand
@@ -127,6 +132,7 @@ internal fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState, catego
     val paired = app.pairing.flow.collectAsState().value?.paired?.size ?: 0
     val crashes by CrashLog.summary.collectAsState()
     val update by app.updater.state.collectAsState()
+    var language by rememberAppLanguage()
     var dialog by remember { mutableStateOf<String?>(null) }
     val scroll = rememberSaveable(category, saver = androidx.compose.foundation.ScrollState.Saver) {
         androidx.compose.foundation.ScrollState(0)
@@ -204,8 +210,8 @@ internal fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState, catego
                     Row(Modifier.padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(stringResource(R.string.terminal_font_size, s.terminalFont), modifier = Modifier.weight(1f))
                         fun resize(size: Int) {
-                            val current = app.terminal.value
-                            if (current != null) current.setFont(size) else app.updateSettings { it.copy(terminalFont = size) }
+                            app.updateSettings { it.copy(terminalFont = size) }
+                            app.terminals.value.forEach { it.setFont(size) }
                         }
                         IconButton(enabled = s.terminalFont > Settings.TERMINAL_FONT_MIN, onClick = { resize(s.terminalFont - 1) }) {
                             Icon(Icons.Outlined.Remove, stringResource(R.string.terminal_font_smaller))
@@ -247,6 +253,7 @@ internal fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState, catego
                         modifier = Modifier.padding(start = 72.dp, end = 20.dp, bottom = 4.dp),
                     )
 
+                    Item(Icons.Outlined.Speed, stringResource(R.string.route_preference), stringResource(Messages.routeName(s.route))) { dialog = "route" }
                     SectionTitle(stringResource(R.string.settings_this_device))
                     Item(Icons.Outlined.Smartphone, stringResource(R.string.device_name), app.settings.deviceName()) { dialog = "name" }
                     val saved = host.code ?: app.hostCodes.load()?.code?.toString()
@@ -264,6 +271,8 @@ internal fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState, catego
                     ) { dialog = "forgetPaired" }
                 }
                 SettingsCategory.ABOUT -> {
+                    SectionTitle(stringResource(R.string.settings_general))
+                    Item(Icons.Outlined.Language, stringResource(R.string.settings_language), languageName(language)) { dialog = "language" }
                     SectionTitle(stringResource(R.string.settings_data))
                     Item(
                         Icons.Outlined.DeleteSweep,
@@ -303,6 +312,36 @@ internal fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState, catego
     }
 
     when (dialog) {
+        "route" -> ChoiceDialog(
+            title = stringResource(R.string.route_preference),
+            options = RoutePolicy.entries,
+            selected = s.route,
+            label = { policy ->
+                Column {
+                    Text(stringResource(Messages.routeName(policy)))
+                    Text(stringResource(Messages.routeHint(policy)), style = MaterialTheme.typography.bodySmall)
+                }
+            },
+            onDismiss = { dialog = null },
+            onSelect = { policy ->
+                dialog = null
+                app.updateSettings { it.copy(route = policy) }
+            },
+        )
+        "language" -> ChoiceDialog(
+            title = stringResource(R.string.settings_language),
+            options = AppLanguage.entries,
+            selected = language,
+            label = { Text(languageName(it)) },
+            onDismiss = { dialog = null },
+            onSelect = {
+                dialog = null
+                if (it != language) {
+                    app.language = it
+                    language = it
+                }
+            },
+        )
         "server" -> EditTextDialog(
             title = stringResource(R.string.server_address),
             initial = s.server,
@@ -627,7 +666,7 @@ private fun Item(
 }
 
 @Composable
-private fun Toggle(icon: ImageVector, title: String, desc: String, value: Boolean, onChange: (Boolean) -> Unit) {
+internal fun Toggle(icon: ImageVector, title: String, desc: String, value: Boolean, onChange: (Boolean) -> Unit) {
     ListItem(
         headlineContent = { Text(title) },
         supportingContent = { Text(desc) },

@@ -22,7 +22,8 @@
 //! # 直连
 //!
 //! 服务器把自己看到的公网地址分别告诉会话两端（[`signal::SessionGrant::observed`]、[`signal::ServerMsg::Incoming`]）。
-//! 两端通过加密控制通道交换候选地址和证书指纹（[`session::DirectOffer`]），用同一 UDP socket 打洞，
+//! 非仅中转会话中，若中转提供双栈，双方用同一 socket 查询另一地址族的映射（[`Role::Observe`]）。
+//! 两端通过加密控制通道交换候选地址和证书指纹（[`session::DirectOffer`]），用同一 UDP socket 双向打洞，
 //! 建立相互认证的 QUIC 连接（[`DIRECT_ALPN`]）。
 //!
 //! 控制帧和大部分控制数据报在中转与直连上发送同一份密文，接收端按计数去重。画面、声音走被控端选择的一条路；
@@ -79,6 +80,8 @@ open_enum! {
     pub enum Role {
         Host = 0 => "host",
         Controller = 1 => "controller",
+        /// 从另一地址族查询本机映射。只完成 Hello，不注册、不参与会话。
+        Observe = 2 => "observe",
     }
 }
 

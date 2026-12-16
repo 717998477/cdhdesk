@@ -7,7 +7,7 @@
 //! 别的 App 踩过的坑：
 //! * 用户在系统设置里关掉之后，状态变成 `NotFound`（有的系统版本是 `RequiresApproval`），和"从来没登记过"分不出来，
 //!   而这时再 `register()` 会把它**重新打开**（Postgres.app 每次启动都登记一次，用户怎么关都关不掉）。
-//!   所以只在用户点菜单时、以及第一次运行时（默认打开，只做一次，见 `lib.rs`）登记，不会自己再登记；
+//!   所以只在用户打开开关时、以及第一次运行时（默认打开，只做一次，见 `lib.rs`）登记，不会自己再登记；
 //! * 只在"应用程序"文件夹（/Applications、~/Applications）里的 Airhand.app 上做：直接运行可执行文件（开发时）
 //!   没有 App 可登记；从下载目录、磁盘映像里直接打开的 App，系统会把它挪到一个临时位置运行（App Translocation），
 //!   登记了下次也找不到。
@@ -15,10 +15,19 @@
 //! 这个模块只依赖系统框架（不依赖本 crate 的其它部分）。调用会经 XPC 问系统，`set` 可能要等一会儿，不要在主线程上调用。
 
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
+use dispatch2::{DispatchQueue, DispatchRetained};
 use objc2_service_management::{SMAppService, SMAppServiceStatus};
 
-/// 登录时自动启动的状态（菜单里显示的）
+/// 启动、刷新和切换都在同一条后台串行队列里做，避免较慢的查询覆盖刚切换的结果。
+pub fn run_async(work: impl FnOnce() + Send + 'static) {
+    static QUEUE: LazyLock<DispatchRetained<DispatchQueue>> =
+        LazyLock::new(|| DispatchQueue::new("app.airhand.login-item", None));
+    QUEUE.exec_async(work);
+}
+
+/// 登录时自动启动的状态（设置 → 本机里显示的）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
     /// 是 App，但不在"应用程序"文件夹里：先放进去才能打开
@@ -47,22 +56,23 @@ pub fn state() -> Option<State> {
 
 /// 打开（`on`）或关掉登录时自动启动，返回之后的状态。
 ///
-/// `interactive`：用户点了菜单。要在系统设置里允许时直接打开那个页面（第一次运行时默认打开的那次不打开，免得吓人）
+/// `interactive`：用户点了开关。要在系统设置里允许时直接打开那个页面（第一次运行时默认打开的那次不打开，免得吓人）
 pub fn set(on: bool, interactive: bool) -> Result<State, String> {
-    match state() {
-        None => return Err("Airhand isn't running from an app bundle".into()),
-        Some(State::NotInstalled) => return Ok(State::NotInstalled),
-        Some(_) => {}
-    }
-    let svc = unsafe { SMAppService::mainAppService() };
-    let step = step(on, unsafe { svc.status() });
-    let result = match step {
-        Step::Register => unsafe { svc.registerAndReturnError() },
-        Step::Unregister => unsafe { svc.unregisterAndReturnError() },
-        Step::OpenSettings | Step::Nothing => Ok(()),
+    let before = state().ok_or("Airhand isn't running from an app bundle")?;
+    // 查一次就能决定做什么；只有实际登记 / 注销之后才需要再问系统。
+    let after = match step(on, before) {
+        Step::Nothing | Step::OpenSettings => before,
+        Step::Register | Step::Unregister => {
+            let svc = unsafe { SMAppService::mainAppService() };
+            let result = if on {
+                unsafe { svc.registerAndReturnError() }
+            } else {
+                unsafe { svc.unregisterAndReturnError() }
+            };
+            result.map_err(|e| failed(if on { "register" } else { "unregister" }, &e))?;
+            state_of(unsafe { svc.status() })
+        }
     };
-    result.map_err(|e| failed(if on { "register" } else { "unregister" }, &e))?;
-    let after = state_of(unsafe { svc.status() });
     if interactive && on && after == State::NeedsApproval {
         open_settings();
     }
@@ -75,7 +85,7 @@ pub fn unregister() -> Result<(), String> {
         return Ok(());
     }
     let svc = unsafe { SMAppService::mainAppService() };
-    if step(false, unsafe { svc.status() }) == Step::Unregister {
+    if step(false, state_of(unsafe { svc.status() })) == Step::Unregister {
         unsafe { svc.unregisterAndReturnError() }.map_err(|e| failed("unregister", &e))?;
     }
     Ok(())
@@ -137,16 +147,13 @@ enum Step {
     Nothing,
 }
 
-fn step(on: bool, status: SMAppServiceStatus) -> Step {
-    match (on, status) {
-        (true, SMAppServiceStatus::Enabled) => Step::Nothing,
-        (true, SMAppServiceStatus::RequiresApproval) => Step::OpenSettings,
-        (true, _) => Step::Register,
+fn step(on: bool, state: State) -> Step {
+    match (on, state) {
+        (true, State::Off) => Step::Register,
+        (true, State::NeedsApproval) => Step::OpenSettings,
         // 等用户允许的也要注销，不然用户之后在系统设置里一允许又打开了
-        (false, SMAppServiceStatus::Enabled | SMAppServiceStatus::RequiresApproval) => {
-            Step::Unregister
-        }
-        (false, _) => Step::Nothing,
+        (false, State::On | State::NeedsApproval) => Step::Unregister,
+        _ => Step::Nothing,
     }
 }
 
@@ -207,9 +214,13 @@ mod tests {
             S::RequiresApproval,
             S::NotFound,
         ];
-        let on: Vec<_> = all.iter().map(|&s| step(true, s)).collect();
+        let states = all.map(state_of);
         assert_eq!(
-            on,
+            states,
+            [State::Off, State::On, State::NeedsApproval, State::Off]
+        );
+        assert_eq!(
+            states.map(|s| step(true, s)),
             [
                 Step::Register,
                 Step::Nothing,
@@ -217,9 +228,8 @@ mod tests {
                 Step::Register
             ]
         );
-        let off: Vec<_> = all.iter().map(|&s| step(false, s)).collect();
         assert_eq!(
-            off,
+            states.map(|s| step(false, s)),
             [
                 Step::Nothing,
                 Step::Unregister,
@@ -227,9 +237,7 @@ mod tests {
                 Step::Nothing
             ]
         );
-        assert_eq!(
-            all.map(state_of),
-            [State::Off, State::On, State::NeedsApproval, State::Off]
-        );
+        assert_eq!(step(true, State::NotInstalled), Step::Nothing);
+        assert_eq!(step(false, State::NotInstalled), Step::Nothing);
     }
 }

@@ -20,6 +20,8 @@
 mod linux;
 #[cfg(windows)]
 mod mf;
+#[cfg(windows)]
+pub(super) use mf::probe_adapter;
 mod software;
 #[cfg(target_os = "macos")]
 mod vt;

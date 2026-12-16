@@ -61,6 +61,16 @@ export const contract = {
       "sid": 3
     },
     {
+      "cmd": "hostMute",
+      "on": true,
+      "sid": 3
+    },
+    {
+      "cmd": "viewOnly",
+      "on": true,
+      "sid": 3
+    },
+    {
       "cmd": "mic",
       "enabled": true,
       "sid": 3
@@ -73,6 +83,21 @@ export const contract = {
     {
       "cmd": "extend",
       "on": true,
+      "sid": 3
+    },
+    {
+      "cmd": "orientExtension",
+      "landscape": false,
+      "sid": 3
+    },
+    {
+      "cmd": "virtualDisplay",
+      "settings": {
+        "follow": true,
+        "height": 2560,
+        "scale": 150,
+        "width": 1600
+      },
       "sid": 3
     },
     {

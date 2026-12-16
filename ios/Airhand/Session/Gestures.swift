@@ -3,8 +3,8 @@ import Foundation
 
 /// 把手指的动作变成远端的鼠标操作（纯逻辑，和 Android 的 Gestures.kt 是同一套规则）。
 ///
-/// **触控板**（默认用于电脑）：单指滑动移动指针（慢速精细、快速加速）；单击 = 左键，双击 = 双击；长按 = 右键；
-/// 点一下再按住拖动 = 按住左键拖动；双指点击 = 右键；双指拖动 = 滚动（松手后惯性）；双指捏合 = 放大画面。
+/// **触控板**（默认用于电脑）：单指滑动移动指针（慢速精细、快速加速）；单击 = 左键，双击 = 双击；
+/// 长按后原地松手 = 右键，长按后滑动 = 按住左键拖动；双指点击 = 右键；双指拖动 = 滚动（松手后惯性）；双指捏合 = 放大画面。
 /// **触屏**：点哪里就是哪里；长按 = 右键；单指拖动 = 按住左键拖动；双指拖动 = 滚动；双指捏合 = 放大 / 移动画面。
 /// **多点触摸**（对方是手机，能接收触摸）：每个手指原样传过去。
 /// **直通**（对方是手机，不能接收多点触摸）：一个手指传过去，双指只缩放本机的画面。
@@ -58,7 +58,7 @@ final class Gestures {
     private var kind = Kind.none
     private var startX: CGFloat = 0, startY: CGFloat = 0, startT: Double = 0
     private var lastX: CGFloat = 0, lastY: CGFloat = 0, lastT: Double = 0
-    private var moved = false, longFired = false, dragging = false, looking = false, doubleTapDrag = false
+    private var moved = false, touchRightClicked = false, dragging = false, looking = false
     private var longTimer: DispatchWorkItem?
     private var pendingDown = false
     private var downTimer: DispatchWorkItem?
@@ -72,9 +72,8 @@ final class Gestures {
     private var flingTimer: DispatchWorkItem?
     private var touchIds: [Int: Int] = [:]
     private var touchPos: [Int: CGPoint] = [:]
-    private var lastTapT: Double = -10_000, lastTapX: CGFloat = 0, lastTapY: CGFloat = 0
 
-    static let longPressMs = 450.0, tapMs = 350.0, doubleTapMs = 300.0, twoTapMs = 300.0, threeTapMs = 400.0, passthroughDelayMs = 60.0
+    static let longPressMs = 450.0, tapMs = 350.0, twoTapMs = 300.0, threeTapMs = 400.0, passthroughDelayMs = 60.0
     /// 双指滚动：每点多少滚轮单位（120 = 一格，约 13 点一格，和 Android 上约 40 像素一格差不多）
     static let wheelPerPx: CGFloat = 9
     private static let frameMs: CGFloat = 16, flingMin: CGFloat = 0.6, flingStop: CGFloat = 0.05, flingDecay: CGFloat = 0.93
@@ -107,12 +106,11 @@ final class Gestures {
         maxFingers = 1
         startX = p.x; startY = p.y; startT = t
         lastX = p.x; lastY = p.y; lastT = t
-        moved = false; longFired = false; dragging = false; looking = false; doubleTapDrag = false
+        moved = false; touchRightClicked = false; dragging = false; looking = false
         switch mode {
         case .multitouch: break
         case .trackpad:
-            doubleTapDrag = t - lastTapT < Self.doubleTapMs && hypot(p.x - lastTapX, p.y - lastTapY) < slop * 4
-            if !doubleTapDrag { longTimer = after(Self.longPressMs) { [weak self] in self?.onLongPress() } }
+            longTimer = after(Self.tapMs) { [weak self] in self?.onLongPress() }
         case .touch:
             if !relative, let r = out.toRemote(p.pt) {
                 setCursor(r.x, r.y)
@@ -140,14 +138,12 @@ final class Gestures {
     private func onLongPress() {
         longTimer = nil
         guard kind == .one, !moved, !turning, let out else { return }
-        longFired = true
         out.haptic()
-        switch mode {
-        case .trackpad: click("right")
-        case .touch:
+        // 触控板长按只振动提示，按触摸事件的时间判断拖动或右键，不依赖计时器准时回调。
+        if mode == .touch {
+            touchRightClicked = true
             out.ripple(CGPoint(x: startX, y: startY))
             click("right")
-        default: break
         }
     }
 
@@ -213,14 +209,14 @@ final class Gestures {
             longTimer?.cancel(); longTimer = nil
             switch mode {
             case .trackpad:
-                if doubleTapDrag {
-                    out.haptic()
+                if t - startT >= Self.tapMs && !turning {
+                    // 从指针当前位置直接按下左键，不能先单击，否则会取消文件多选。
                     if !relative { out.move(cursorX, cursorY) }
                     out.button("left", true)
                     dragging = true
                 }
             case .touch:
-                if !longFired {
+                if !touchRightClicked {
                     if relative && lookGain != nil {
                         looking = true
                     } else {
@@ -345,14 +341,13 @@ final class Gestures {
             case .trackpad:
                 if dragging {
                     out.button("left", false)
-                } else if !moved && !longFired && t - startT < Self.tapMs {
-                    click("left")
-                    lastTapT = t; lastTapX = p.x; lastTapY = p.y
+                } else if !moved {
+                    if t - startT < Self.tapMs { click("left") } else if !turning { click("right") }
                 }
             case .touch:
                 if dragging {
                     out.button("left", false)
-                } else if !longFired && !looking && !(turning && t - startT >= Self.tapMs) {
+                } else if !touchRightClicked && !looking && !(turning && t - startT >= Self.tapMs) {
                     out.ripple(CGPoint(x: startX, y: startY))
                     click("left")
                 }

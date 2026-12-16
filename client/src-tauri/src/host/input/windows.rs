@@ -28,7 +28,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::keymap::{self, Key, WinKey};
 
-/// 防窥模式下只放过带这个 dwExtraInfo 的 SendInput，见 `host::virtual_display::block`。
+/// 拦截本机键鼠时只放过带这个 dwExtraInfo 的 SendInput，见 `host::virtual_display::block`。
 pub(crate) const INJECTED: usize = 0x4169_7248; // "AirH"
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -101,9 +101,23 @@ struct Shared {
     _keep: mpsc::Sender<()>,
 }
 
+static ACTIVE: Mutex<Weak<Mutex<Shared>>> = Mutex::new(Weak::new());
+
+/// 只探测已确认会话接入的设备，不为屏保插设备。这里不能用 `usb::allowed`：
+/// 屏保要先确认 Windows 已在读 HID，才可以撤掉会拦住它的钩子。
+pub(crate) fn usb_ready() -> bool {
+    if !usb::active_console() {
+        return false;
+    }
+    let active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).upgrade();
+    active.is_some_and(|shared| {
+        let shared = shared.lock().unwrap_or_else(|e| e.into_inner());
+        shared.device.is_ready()
+    })
+}
+
 impl Shared {
     fn get() -> Arc<Mutex<Self>> {
-        static ACTIVE: Mutex<Weak<Mutex<Shared>>> = Mutex::new(Weak::new());
         let mut active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(existing) = active.upgrade() {
             return existing;
@@ -382,9 +396,11 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         println!("keyboard and mouse ready after {:?}", start.elapsed());
+        assert_eq!(usb_ready(), usb::active_console());
         drop(a);
         assert!(device.is_ready());
         drop(b);
+        assert!(!usb_ready());
         let end = Instant::now();
         while device.device().is_connected() {
             assert!(end.elapsed() < Duration::from_secs(5), "still attached");
@@ -416,6 +432,33 @@ mod tests {
         assert!(out.change(&mut b, ctrl, false, false).is_none());
         assert_eq!(&read(&out).unwrap()[..2], &[1, 0]);
         assert!(out.held.is_empty() && batch.is_empty());
+    }
+
+    #[test]
+    fn privacy_usb_prefers_ready_hid_and_releases_on_the_original_path() {
+        let mut out = output();
+        let mut own = HashSet::new();
+        let key = Control::Key(keymap::lookup("KeyA").unwrap());
+        let button = Control::Button(MouseButton::Left);
+        // 未就绪，屏保仍拦截本机输入。
+        assert!(out.change(&mut own, key, true, false).is_some());
+        assert_eq!(read(&out), None);
+        assert!(out.device.is_ready());
+        // 改用 USB 后，之前的软件按键仍在原路松开；新按键、鼠标不重复发 SendInput。
+        assert!(out.change(&mut own, key, false, true).is_some());
+        assert!(out.change(&mut own, key, true, true).is_none());
+        assert!(out.change(&mut own, button, true, true).is_none());
+        assert_eq!(read(&out).unwrap()[0], 1);
+        assert_eq!(&read(&out).unwrap()[..2], &[3, 1]);
+        out.device
+            .device()
+            .device()
+            .on_link(LinkEvent::Disconnected);
+        assert!(!out.device.is_ready());
+        let mut batch = Vec::new();
+        release(&mut out, &mut own, &mut batch);
+        assert_eq!(batch.len(), 2);
+        assert!(own.is_empty() && out.held.is_empty());
     }
 
     #[test]

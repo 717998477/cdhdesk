@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use airhand_mobile::ctl::{Ctl, LinkSettings};
 use airhand_mobile::host::{Host, HostConfig};
-use airhand_mobile::files;
+use airhand_mobile::{files, terminal};
 use airhand_proto::session::Codec;
 
 pub use airhand_mobile::{hex, unhex};
@@ -308,6 +308,35 @@ pub unsafe extern "C" fn ah_ctl_poll_session(
         }
         None => 0,
     }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ah_screen_create(cols: i32, rows: i32) -> i64 {
+    guard(0, || terminal::create(cols as usize, rows as usize))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn ah_screen_release(id: i64) {
+    guard((), || terminal::release(id));
+}
+
+/// # Safety
+/// `json` is a NUL-terminated UTF-8 string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ah_screen_action(id: i64, json: *const c_char) -> *mut c_char {
+    let json = unsafe { read_str(json) }.unwrap_or_default();
+    out_str(guard(None, || terminal::action(id, &json)))
+}
+
+/// # Safety
+/// `len` is writable. Release the result once with `ah_bytes_free`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ah_screen_frame(id: i64, full: bool, len: *mut usize) -> *mut u8 {
+    let Some(b) = guard(None, || terminal::frame(id, full)) else {
+        return std::ptr::null_mut();
+    };
+    unsafe { *len = b.len() };
+    Box::into_raw(b.into_boxed_slice()).cast()
 }
 
 /// 界面收到了这一帧（累积确认）

@@ -10,9 +10,9 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.4.4"
+    MARKETING_VERSION: "0.4.7"
     # 完整的版本号（带 -rc.N，MARKETING_VERSION 只能是 X.Y.Z）：检查更新时和发布比较。发布时 set-version.mjs 按 tag 改写
-    AIRHAND_VERSION: "0.4.4"
+    AIRHAND_VERSION: "0.4.7"
     CURRENT_PROJECT_VERSION: "1"
     DEVELOPMENT_TEAM: ""
     CODE_SIGN_STYLE: Manual
@@ -42,11 +42,6 @@ targets:
     preBuildScripts:
       - name: Rust core
         script: '"$PROJECT_DIR/scripts/build-rust.sh" "$PLATFORM_NAME" release'
-        basedOnDependencyAnalysis: false
-    # 远程终端的页面（client/mobile-terminal 加上 client/node_modules 里的 xterm.js）拷进 App 的 terminal 文件夹
-    postCompileScripts:
-      - name: Terminal page
-        script: 'bash "$PROJECT_DIR/scripts/terminal-page.sh"'
         basedOnDependencyAnalysis: false
     dependencies:
       - target: AirhandBroadcast

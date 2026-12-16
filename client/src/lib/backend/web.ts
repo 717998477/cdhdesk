@@ -40,7 +40,7 @@ class WebConsole extends ConsoleLink implements Backend {
   /** 最近一次读到 / 写入的本机剪贴板文本 */
   private clipSeen: string | null = null;
   /** 页面没有焦点时浏览器不让写剪贴板：先记下，回到页面时再写 */
-  private clipToWrite: { text: string; revision: number } | null = null;
+  private clipToWrite: { text: string; revision: number; source: Clip } | null = null;
   private clipRevision = 0;
   private clipWriteTask: Promise<void> | null = null;
   private clipBusy = false;
@@ -69,6 +69,7 @@ class WebConsole extends ConsoleLink implements Backend {
     const clip: Clip = { sid: null, enabled: clipboard, synced: this.clipSeen };
     this.clips.add(clip);
     const events = (ev: SessionEvent) => {
+      if (ev.type === "viewOnly" && (ev.on || ev.locked)) this.pauseClipboard(clip);
       if (ev.type === "clipboard") return this.remoteClipboard(clip, ev.text);
       if (ev.type === "closed") this.clips.delete(clip);
       onEvent(ev);
@@ -111,8 +112,8 @@ class WebConsole extends ConsoleLink implements Backend {
     }
   }
 
-  private writeClipboard(text: string): Promise<void> {
-    this.clipToWrite = { text, revision: ++this.clipRevision };
+  private writeClipboard(text: string, source: Clip): Promise<void> {
+    this.clipToWrite = { text, revision: ++this.clipRevision, source };
     return this.flushClipboard();
   }
 
@@ -144,7 +145,7 @@ class WebConsole extends ConsoleLink implements Backend {
   private remoteClipboard(clip: Clip, text: string) {
     if (!clip.enabled) return;
     clip.synced = text;
-    void this.writeClipboard(text);
+    void this.writeClipboard(text, clip);
   }
 
   /**
@@ -179,18 +180,24 @@ class WebConsole extends ConsoleLink implements Backend {
     }
   }
 
+  private pauseClipboard(clip: Clip) {
+    clip.enabled = false;
+    clip.synced = null;
+    if (this.clipToWrite?.source === clip) this.clipToWrite = null;
+  }
+
   private async clipboardSync(sid: number, enabled: boolean) {
     const clip = [...this.clips].find((c) => c.sid === sid);
     if (!clip) return;
-    clip.enabled = enabled;
-    if (enabled) {
-      // 用户刚打开同步：这时可以请求读剪贴板的权限。现有内容不发送，只同步之后的变化
-      const revision = this.clipRevision;
-      const text = await this.readClipboard(true);
-      if (revision === this.clipRevision && this.clipToWrite === null && text !== null) {
-        clip.synced = text;
-        this.clipSeen = text;
-      }
+    if (!enabled) return this.pauseClipboard(clip);
+    clip.enabled = true;
+    clip.synced = null;
+    // 不补发关闭期间复制的内容，包括恢复控制时暂时没有读取权限的情况。
+    const revision = this.clipRevision;
+    const text = await this.readClipboard(true);
+    if (clip.enabled && revision === this.clipRevision && this.clipToWrite === null && text !== null) {
+      clip.synced = text;
+      this.clipSeen = text;
     }
   }
 

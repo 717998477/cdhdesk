@@ -33,7 +33,7 @@ use airhand_proto::signal::Reclaim;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::{broadcast, mpsc, watch};
 use tokio::task::JoinHandle;
 
 use crate::ctl::LinkSettings;
@@ -59,6 +59,9 @@ pub struct HostConfig {
     pub codecs: Vec<Codec>,
     /// 能不能操作（无障碍服务开着没有）
     pub input: bool,
+    /// 与系统无障碍权限独立的本机策略。iOS 始终只能观看。
+    #[serde(default)]
+    pub view_only: bool,
     /// 能接收多点触摸（Android 8+ 的连续手势）
     #[serde(default)]
     pub touch: bool,
@@ -98,6 +101,7 @@ pub enum Op {
     Encoder { info: EncoderInfo },
     /// 无障碍服务开关变了
     Permissions { input: bool },
+    ViewOnly { on: bool },
     /// 屏幕采集失败（`None` 表示恢复了）
     Capture { failure: Option<String> },
     /// 声音采集失败（`None` 表示恢复了）
@@ -141,6 +145,7 @@ pub(crate) struct Shared {
     /// 带着走哪条通道（见 `airhand_link::host::queue`）
     pub broadcast: broadcast::Sender<Encoded>,
     controllers: Mutex<Vec<ControllerView>>,
+    view_only: watch::Sender<bool>,
     /// 配对码和配对过的控制端（认的是它们在端到端握手里的公钥，服务器冒充不了），由 Kotlin 保存
     pairing: Pairing,
     /// 本机用户自定义的控制码（`None`：让服务器随机分配），注册时带上
@@ -228,6 +233,10 @@ impl Shared {
 /// 和桌面版一样：没配对过的控制端都要输入配对码（显示在"共享本机"页），配对过的直接连上。
 /// 只凭控制码进不来：服务器知道所有控制码
 impl Gate for Shared {
+    fn view_only(&self) -> watch::Receiver<bool> {
+        self.view_only.subscribe()
+    }
+
     fn identity(&self) -> Identity {
         self.identity.clone()
     }
@@ -275,6 +284,7 @@ impl Host {
             events,
             broadcast,
             controllers: Mutex::default(),
+            view_only: watch::Sender::new(cfg.view_only || cfg.platform == Platform::Ios),
             pairing,
             want: std::sync::Arc::new(std::sync::Mutex::new(cfg.custom_code)),
             identity,
@@ -344,6 +354,11 @@ impl Host {
                 sh.info.lock().unwrap().encoder = Some(e.clone());
                 sh.broadcast(&HostMsg::Encoder(e));
             }
+            Op::ViewOnly { on } => {
+                if sh.info.lock().unwrap().platform != Platform::Ios {
+                    sh.view_only.send_replace(on);
+                }
+            }
             Op::Permissions { input } => {
                 let mut info = sh.info.lock().unwrap();
                 if info.input != input && info.platform != Platform::Ios {
@@ -368,13 +383,16 @@ impl Host {
             }
             Op::Audio { failure } => sh.audio.set_failure(failure),
             Op::Clipboard { text } => {
-                if !text.is_empty() && text.len() <= airhand_proto::session::MAX_CLIPBOARD_TEXT {
+                if !*sh.view_only.borrow()
+                    && !text.is_empty()
+                    && text.len() <= airhand_proto::session::MAX_CLIPBOARD_TEXT
+                {
                     sh.broadcast(&HostMsg::Clipboard { text });
                 }
             }
             Op::OfferFiles { files } => {
                 let provider = Arc::new(crate::files::FdFiles::new(files));
-                if !provider.is_empty() {
+                if !*sh.view_only.borrow() && !provider.is_empty() {
                     for f in sh.files.lock().unwrap().values() {
                         f.offer(provider.clone());
                     }

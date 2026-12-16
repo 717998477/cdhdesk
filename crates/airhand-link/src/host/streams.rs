@@ -46,6 +46,7 @@ use crate::secure::{self, Admission, Gate, Opener, ResponderParams, STEP_TIMEOUT
 use crate::tasks::OwnedTask;
 use crate::transport::{next_msg, open_datagram};
 use airhand_proto::files::FileMsg;
+use airhand_proto::handshake::RoutePolicy;
 use airhand_proto::session::HostMsg;
 
 /// 被控端一个会话的链路。
@@ -134,9 +135,9 @@ impl ControllerReceiver {
         let _ = self.express.acks.set(acks);
     }
 
-    /// 控制端麦克风的声音从现在起交给 `mic`（只能设一次）。之前收到的丢掉
-    pub fn set_mic(&self, mic: Arc<dyn MicSink>) {
-        let _ = self.express.mic.set(mic);
+    /// 仅在允许控制时转交麦克风数据报。
+    pub fn set_mic(&self, mic: Option<Arc<dyn MicSink>>) {
+        *self.express.mic.lock().unwrap() = mic;
     }
 
     /// 多久没收到控制端的任何消息了（包括读任务自己处理掉的 Ping、确认）
@@ -158,7 +159,7 @@ impl ControllerReceiver {
 pub(crate) struct Express {
     pong: Arc<dyn Fn(u64) + Send + Sync>,
     acks: Arc<OnceLock<Arc<dyn Acks>>>,
-    mic: Arc<OnceLock<Arc<dyn MicSink>>>,
+    mic: Arc<Mutex<Option<Arc<dyn MicSink>>>>,
     /// 上次收到控制端消息的时刻（tokio 的时钟：测试里可以拨）
     heard: Arc<Mutex<tokio::time::Instant>>,
     /// 每一路在途的帧流
@@ -185,7 +186,7 @@ impl Express {
 
     /// 控制端麦克风的一个声音包（还没有人收时丢掉）
     pub(crate) fn mic(&self, packet: Vec<u8>) {
-        if let Some(m) = self.mic.get() {
+        if let Some(m) = self.mic.lock().unwrap().as_ref() {
             m.packet(packet);
         }
     }
@@ -286,9 +287,18 @@ pub(crate) fn request(m: ControllerMsg) -> Option<Request> {
         }
         ControllerMsg::Clipboard { text } => Request::Clipboard(text),
         ControllerMsg::Audio { enabled } => Request::Audio(enabled),
+        ControllerMsg::HostMute { on } => Request::HostMute(on),
+        ControllerMsg::ViewOnly { on } => Request::ViewOnly(on),
         ControllerMsg::Mic { enabled } => Request::Mic(enabled),
         ControllerMsg::Privacy { on } => Request::Privacy(on),
         ControllerMsg::Extend { on } => Request::Extend(on),
+        ControllerMsg::OrientExtension { landscape } => Request::OrientExtension(landscape),
+        ControllerMsg::VirtualDisplay(settings) => {
+            if !settings.valid() {
+                return None;
+            }
+            Request::VirtualDisplay(settings)
+        }
         ControllerMsg::Terminal(Some(t)) => Request::Terminal(t),
         // 直连的回答交给直连任务，剪贴板里的文件交给 Files（都在读任务里）；对方版本新增的终端消息跳过
         ControllerMsg::Direct(_)
@@ -445,10 +455,12 @@ impl HostStreams {
         let (echoes_tx, echoes) = mpsc::channel(ECHO_QUEUE);
         let started = Arc::new(Notify::new());
         // 仅观看不接入文件通道；共享磁盘同理由被控端拒绝，免得只读会话能改文件。
+        // 设备操作会话（关机/重启之类）同样不接这两条。
         let view_only = admitted.mode == SessionMode::ViewOnly;
-        let disk = (!view_only).then(|| crate::disk::Disk::start(out.clone()));
+        let action_only = matches!(admitted.mode, SessionMode::DeviceAction(_));
+        let disk = (!view_only && !action_only).then(|| crate::disk::Disk::start(out.clone()));
         // 反向共享：控制端把它的盘共享过来，本机（被控端）把它挂成盘符
-        let (rdisk, rdisk_rx) = if view_only {
+        let (rdisk, rdisk_rx) = if view_only || action_only {
             (None, None)
         } else {
             let (d, rx) =
@@ -479,8 +491,8 @@ impl HostStreams {
         if let Some(rdisk) = rdisk.clone() {
             crate::host::call_remote_disk(session_id, rdisk);
         }
-        // 文件消息在读任务里直接处理，不经过平台请求的过滤。仅观看不接入文件通道。
-        let (files, files_task) = (!view_only)
+        // 文件消息在读任务里直接处理，不经过平台请求的过滤。仅观看从读任务启动前就暂停。
+        let (files, files_task) = (!action_only)
             .then(|| {
                 Files::start(
                     session_id,
@@ -492,21 +504,31 @@ impl HostStreams {
                 )
             })
             .unzip();
-        let direct = inc.direct.as_ref().map(|link| {
-            OwnedTask(tokio::spawn(direct::host::run(direct::host::Session {
-                link: link.clone(),
-                session_id,
-                paths,
-                datagrams,
-                echoes,
-                feed: inbox.feed.clone(),
-                out: out.clone(),
-                answers,
-                acks: express.acks.clone(),
-                keyframe: control_tx.downgrade(),
-                started: started.clone(),
-            })))
-        });
+        if let Some(files) = &files {
+            files.set_paused(admitted.mode == SessionMode::ViewOnly);
+        }
+        let policy = r.intro.route.unwrap_or_default();
+        // 仅中转从源头跳过候选收集和交换，不只是禁止切换媒体。
+        let direct = inc
+            .direct
+            .as_ref()
+            .filter(|_| !action_only && policy != RoutePolicy::RelayOnly)
+            .map(|link| {
+                OwnedTask(tokio::spawn(direct::host::run(direct::host::Session {
+                    policy,
+                    link: link.clone(),
+                    session_id,
+                    paths,
+                    datagrams,
+                    echoes,
+                    feed: inbox.feed.clone(),
+                    out: out.clone(),
+                    answers,
+                    acks: express.acks.clone(),
+                    keyframe: control_tx.downgrade(),
+                    started: started.clone(),
+                })))
+            });
         let reader = OwnedTask(tokio::spawn(read_all(Readers {
             session_id,
             control,
@@ -727,6 +749,9 @@ async fn read_all(r: Readers) -> Result<()> {
     let bulk = async {
         while let Some(m) = next_msg::<ControllerMsg>(&mut bulk, SessionLane::Bulk).await? {
             express.heard();
+            if files.as_ref().is_some_and(Files::paused) {
+                continue;
+            }
             let r = aux(m);
             let Some(r) = r else { continue };
             if bulk_tx.send(r).await.is_err() {
@@ -876,8 +901,33 @@ mod tests {
             Some(Request::Privacy(false))
         );
         assert_eq!(
+            request(ControllerMsg::HostMute { on: true }),
+            Some(Request::HostMute(true))
+        );
+        assert_eq!(
             request(ControllerMsg::Extend { on: true }),
             Some(Request::Extend(true))
+        );
+        assert_eq!(
+            request(ControllerMsg::OrientExtension { landscape: false }),
+            Some(Request::OrientExtension(false))
+        );
+        let settings = airhand_proto::session::VirtualDisplaySettings {
+            scale: 1,
+            ..Default::default()
+        };
+        assert_eq!(
+            request(ControllerMsg::VirtualDisplay(settings)),
+            Some(Request::VirtualDisplay(settings))
+        );
+        assert_eq!(
+            request(ControllerMsg::VirtualDisplay(
+                airhand_proto::session::VirtualDisplaySettings {
+                    scale: 99,
+                    ..settings
+                }
+            )),
+            None
         );
         let wild = QualitySettings {
             fps: 0,
@@ -1131,7 +1181,7 @@ mod tests {
             oneshot::channel().1,
             express.clone(),
         );
-        receiver.set_mic(Arc::new(Sink(got.clone())));
+        receiver.set_mic(Some(Arc::new(Sink(got.clone()))));
         // 第 3 个数据报丢了；一个伪造的、一个重放的
         let (d2, _d3, d4) = (sealed(2), sealed(3), sealed(4));
         for d in [d2, Bytes::from(vec![0u8; 60]), d4.clone(), d4] {

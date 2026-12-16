@@ -8,5 +8,8 @@
 	     缺了它 tccd 会静默拒绝 kTCCServiceMicrophone（Info.plist 里的 NSMicrophoneUsageDescription 不够）。 -->
 	<key>com.apple.security.device.audio-input</key>
 	<true/>
+	<!-- 已配对的控制端请求重启、关机时由 System Events 处理。 -->
+	<key>com.apple.security.automation.apple-events</key>
+	<true/>
 </dict>
 </plist>

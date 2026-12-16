@@ -5,16 +5,20 @@ final class AvSync {
     private struct VideoSample { var atNs: Int64; var offsetNs: Int64 }
 
     private let lock = NSLock()
-    private(set) var enabled = false
-    private(set) var extraMs = 0
+    private var enabled = false
+    private var delayMs = 0
+    var extraMs: Int { lock.withLock { delayMs } }
     private var audioNs: Int64?
     private var audioBaseNs: Int64?
     private var audioAtNs = Int64.min
     private var video: [VideoSample] = []
-    private var lastUpdateNs = Int64.min
+    private var nextSample = 0
+    private var offsets: [Int64] = []
+    private var nextCheckNs = Int64.min
     private var generation: Int64 = 0
 
     private static let ms: Int64 = 1_000_000
+    private static let maxSamples = 600
     private static let displayNs: Int64 = 8 * ms
     private static let maxVideoDelayNs: Int64 = 500 * ms
 
@@ -25,9 +29,7 @@ final class AvSync {
         audioNs = nil
         audioBaseNs = nil
         audioAtNs = .min
-        video.removeAll()
-        extraMs = 0
-        lastUpdateNs = .min
+        resetVideo()
         return generation
     }
 
@@ -35,9 +37,14 @@ final class AvSync {
         lock.lock(); defer { lock.unlock() }
         if enabled == v { return }
         enabled = v
-        extraMs = 0
-        video.removeAll()
-        lastUpdateNs = .min
+        resetVideo()
+    }
+
+    private func resetVideo() {
+        delayMs = 0
+        video.removeAll(keepingCapacity: true)
+        nextSample = 0
+        nextCheckNs = .min
     }
 
     func onAudioClock(token: Int64, hostUs: Int64, localNs: Int64, appliedMs: Double, nowNs: Int64) {
@@ -53,13 +60,20 @@ final class AvSync {
         audioAtNs = nowNs
     }
 
-    func onVideo(hostUs: Int64, arrivalNs: Int64, decodeNs: Int64) -> Int64 {
-        lock.lock()
-        video.append(VideoSample(atNs: arrivalNs, offsetNs: arrivalNs + decodeNs + Self.displayNs - hostUs * 1000))
-        while let f = video.first, f.atNs < arrivalNs - 3000 * Self.ms || video.count > 600 { video.removeFirst() }
+    /// 返回这一帧入队时的同步开关。真正送入解码器时再按最新时钟算时间。
+    func onVideo(hostUs: Int64, arrivalNs: Int64, decodeNs: Int64) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard enabled else { return false }
+        // 环形覆盖，避免每帧 removeFirst 搬动整个窗口。
+        let sample = VideoSample(atNs: arrivalNs, offsetNs: arrivalNs + decodeNs + Self.displayNs - hostUs * 1000)
+        if video.count < Self.maxSamples {
+            video.append(sample)
+        } else {
+            video[nextSample] = sample
+            nextSample = (nextSample + 1) % Self.maxSamples
+        }
         update(arrivalNs)
-        lock.unlock()
-        return decodeTimeNs(hostUs: hostUs, nowNs: arrivalNs, decodeNs: decodeNs)
+        return true
     }
 
     func decodeTimeNs(hostUs: Int64, nowNs: Int64, decodeNs: Int64) -> Int64 {
@@ -82,21 +96,26 @@ final class AvSync {
 
     private func update(_ nowNs: Int64) {
         guard currentAudio(nowNs) != nil, let base = audioBaseNs else {
-            extraMs = 0
+            delayMs = 0
             return
         }
-        if video.count < 10 || (lastUpdateNs != .min && nowNs - lastUpdateNs < 2000 * Self.ms) { return }
-        let offsets = video.map(\.offsetNs).sorted()
-        let want = min(max(Double(offsets[Int(Double(offsets.count) * 0.9)] - base) / Double(Self.ms), 0), 300)
-        var next = extraMs
-        if want > Double(extraMs + 15) {
+        guard video.count >= 10, nowNs >= nextCheckNs else { return }
+        offsets.removeAll(keepingCapacity: true)
+        for sample in video where sample.atNs >= nowNs - 3000 * Self.ms { offsets.append(sample.offsetNs) }
+        guard offsets.count >= 10 else { return }
+        // 没有调整也要限频；真的调整后仍给播放器 2 秒时间跟上。
+        nextCheckNs = nowNs + 200 * Self.ms
+        offsets.sort()
+        let want = min(max(Double(offsets[offsets.count * 9 / 10] - base) / Double(Self.ms), 0), 300)
+        var next = delayMs
+        if want > Double(delayMs + 15) {
             next = min(Int((want + 5).rounded()), 300)
-        } else if want < Double(extraMs - 30) {
+        } else if want < Double(delayMs - 30) {
             next = want > 0 ? min(Int((want + 5).rounded()), 300) : 0
         }
-        if next != extraMs {
-            extraMs = next
-            lastUpdateNs = nowNs
+        if next != delayMs {
+            delayMs = next
+            nextCheckNs = nowNs + 2000 * Self.ms
         }
     }
 }
@@ -173,10 +192,13 @@ final class JitterBuffer {
             fade = 0
         }
         anchors.append(Anchor(pos: written, hostUs: hostUs + Int64(offset) * 1_000_000 / Int64(rate)))
-        for i in 0..<frames {
-            let dst = Int((written + Int64(i)) % Int64(capacity)) * 2
-            samples[dst] = pcm[(offset + i) * 2]
-            samples[dst + 1] = pcm[(offset + i) * 2 + 1]
+        // 和声卡回调共用一把锁：整块写入，跨过环形缓冲末尾时才分两段。
+        let dst = Int(written % Int64(capacity)) * 2
+        let src = offset * 2
+        let first = min(frames * 2, samples.count - dst)
+        samples.replaceSubrange(dst..<(dst + first), with: pcm[src..<(src + first)])
+        if first < frames * 2 {
+            samples.replaceSubrange(0..<(frames * 2 - first), with: pcm[(src + first)..<(count * 2)])
         }
         written += Int64(frames)
         pruneAnchors()
@@ -213,7 +235,7 @@ final class JitterBuffer {
             if pos >= written || (pos + 1 >= written && !finishBurst) { break }
             let fraction = read - Double(pos)
             let a = Int(pos % Int64(capacity)) * 2
-            let b = Int(min(pos + 1, written - 1) % Int64(capacity)) * 2
+            let b = pos + 1 >= written ? a : (a + 2 == samples.count ? 0 : a + 2)
             var gain: Double = 1
             if fade < fadeFrames { gain = Double(fade) / Double(fadeFrames); fade += 1 }
             if rebuffer { gain *= 1 - Double(i) / Double(frames) }

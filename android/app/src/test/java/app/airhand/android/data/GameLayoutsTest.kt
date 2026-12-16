@@ -134,20 +134,22 @@ class GameLayoutsTest {
 
     /**
      * 模板在横屏手机（约 840×390 dp）上摆得下：都在屏幕里、互相不挤在一起、
-     * 不压着菜单圆钮默认的位置（右边缘、35% 高处，见 PhoneSession.MenuHandle）
+     * 不压着菜单细线的默认热区（右边缘、35% 高处，见 MenuEdgeLine）
      */
     @Test
     fun templatesFitALandscapePhone() {
         val geo = GameGeometry(1f).apply { set(0f, 0f, 840f, 390f) }
-        val handleX = 840f - 8f - 24f
-        val handleY = 0.35f * (390f - 48f) + 24f
+        val handleLeft = 840f - 24f
+        val handleTop = 0.35f * (390f - 72f)
         for (t in GameTemplate.entries) {
             val cs = t.controls()
             assertEquals("$t: id 不重复", cs.size, cs.map { it.id }.toSet().size)
             for (c in cs) {
                 val r = geo.radius(c)
                 assertTrue("$t $c 出界", geo.cx(c) - r >= 0 && geo.cx(c) + r <= 840 && geo.cy(c) - r >= 0 && geo.cy(c) + r <= 390)
-                assertTrue("$t $c 压着菜单圆钮", hypot(geo.cx(c) - handleX, geo.cy(c) - handleY) >= r + 24f)
+                val dx = (handleLeft - geo.cx(c)).coerceAtLeast(0f)
+                val dy = geo.cy(c) - geo.cy(c).coerceIn(handleTop, handleTop + 72f)
+                assertTrue("$t $c 压着菜单细线", hypot(dx, dy) >= r)
                 when (c) {
                     is GameKey -> assertTrue("$t $c", c.binds.isNotEmpty() && c.binds.all(GameBind::valid))
                     is GameStick -> assertTrue("$t $c", c.keys.size == 4 && c.keys.all(GameBind::valid))

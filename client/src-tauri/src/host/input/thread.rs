@@ -93,8 +93,12 @@ impl InjectorThread {
     }
 
     #[cfg(target_os = "linux")]
-    pub fn wayland(session: Arc<crate::host::wayland::Session>) -> Self {
-        Self::spawn(move || super::wayland::WaylandInjector::new(session))
+    pub fn wayland(session: crate::host::wayland::Share) -> Self {
+        use crate::host::wayland::Share;
+        match session {
+            Share::Portal(s) => Self::spawn(move || super::wayland::WaylandInjector::new(s)),
+            Share::Wlr(s) => Self::spawn(move || super::wlr::Input::new(&s)),
+        }
     }
 
     /// `make` 在注入线程上调用：注入器不用能在线程之间传

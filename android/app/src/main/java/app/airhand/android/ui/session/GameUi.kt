@@ -48,12 +48,10 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
@@ -62,7 +60,6 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -120,6 +117,7 @@ private fun strings(): (Int) -> String {
  * 开关（记在这台设备上）、方案列表（点一下就换上并收起菜单）、每个方案的重命名 / 复制 / 删除、新建、编辑。
  * [onEdit]：编辑这个方案（收起菜单、进入编辑）
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun GamePage(code: String, onEdit: (GameLayout) -> Unit, onClose: () -> Unit) {
     val games = AirhandApp.instance.games
@@ -175,7 +173,7 @@ fun GamePage(code: String, onEdit: (GameLayout) -> Unit, onClose: () -> Unit) {
             onDelete = { deleting = l },
         )
     }
-    Row(Modifier.padding(horizontal = 20.dp, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    FlowRow(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         OutlinedButton(onClick = { creating = true }) {
             Icon(Icons.Outlined.Add, null, Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
@@ -729,7 +727,7 @@ private fun ColumnScope.LayoutPanel(ed: LayoutEditor) {
  * [onStick] 不为 null 时（添加）最上面还有摇杆（按哪几个键、手柄的哪个摇杆）；最下面是画面上的手柄的按钮。
  * 选快捷键时 [keyboardOnly]：只列键盘上的键、一直是组合键（最多 [maxKeys] 个）；[macKeys] 控制 Mac 时 Win / Alt 写成 ⌘ / ⌥
  */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun KeyPicker(
     initial: List<String>,
@@ -744,17 +742,8 @@ internal fun KeyPicker(
     fun keyName(code: String) = keyLabel(code, macKeys, text)
     var combo by remember { mutableStateOf(keyboardOnly || initial.size > 1) }
     val chosen = remember { mutableStateListOf<String>().apply { if (keyboardOnly || initial.size > 1) addAll(initial) } }
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surfaceContainer,
-    ) {
-        Column(
-            Modifier
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 24.dp),
-        ) {
+    GlassSidePanel(onDismiss) {
+        Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     stringResource(if (onStick != null) R.string.game_add_title else R.string.game_pick_title),
@@ -769,6 +758,7 @@ internal fun KeyPicker(
                     },
                     label = { Text(stringResource(R.string.game_pick_combo)) },
                 )
+                IconButton(onClick = onDismiss) { Icon(Icons.Outlined.Close, stringResource(R.string.close)) }
             }
             if (combo) {
                 Text(
@@ -786,30 +776,32 @@ internal fun KeyPicker(
                     Button(onClick = { onPick(chosen.toList()) }, enabled = chosen.isNotEmpty()) { Text(stringResource(R.string.game_pick_ok)) }
                 }
             }
-            if (onStick != null && !combo) {
-                GroupTitle(stringResource(R.string.game_stick))
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    KeyCap(stringResource(R.string.game_stick) + " · WASD") { onStick(GameBind.WASD, null) }
-                    KeyCap(stringResource(R.string.game_stick) + " · ↑←↓→") { onStick(GameBind.ARROWS, null) }
-                    KeyCap(stringResource(R.string.game_pad_dpad)) { onStick(GameBind.DPAD, null) }
-                    KeyCap(stringResource(R.string.game_pad_left_stick)) { onStick(GameBind.WASD, PadStick.LEFT) }
-                    KeyCap(stringResource(R.string.game_pad_right_stick)) { onStick(GameBind.WASD, PadStick.RIGHT) }
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 12.dp)) {
+                if (onStick != null && !combo) {
+                    GroupTitle(stringResource(R.string.game_stick))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        KeyCap(stringResource(R.string.game_stick) + " · WASD") { onStick(GameBind.WASD, null) }
+                        KeyCap(stringResource(R.string.game_stick) + " · ↑←↓→") { onStick(GameBind.ARROWS, null) }
+                        KeyCap(stringResource(R.string.game_pad_dpad)) { onStick(GameBind.DPAD, null) }
+                        KeyCap(stringResource(R.string.game_pad_left_stick)) { onStick(GameBind.WASD, PadStick.LEFT) }
+                        KeyCap(stringResource(R.string.game_pad_right_stick)) { onStick(GameBind.WASD, PadStick.RIGHT) }
+                    }
                 }
-            }
-            GameKeys.groups.filter { !keyboardOnly || it.tokens.all(SavedShortcut::isKey) }.forEach { g ->
-                GroupTitle(stringResource(g.title))
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    g.tokens.forEach { t ->
-                        val i = chosen.indexOf(t)
-                        KeyCap(
-                            keyName(t),
-                            selected = if (combo) i >= 0 else initial == listOf(t),
-                            badge = if (combo && i >= 0) "${i + 1}" else null,
-                        ) {
-                            when {
-                                !combo -> onPick(listOf(t))
-                                i >= 0 -> chosen.removeAt(i)
-                                chosen.size < maxKeys -> chosen += t
+                GameKeys.groups.filter { !keyboardOnly || it.tokens.all(SavedShortcut::isKey) }.forEach { g ->
+                    GroupTitle(stringResource(g.title))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        g.tokens.forEach { t ->
+                            val i = chosen.indexOf(t)
+                            KeyCap(
+                                keyName(t),
+                                selected = if (combo) i >= 0 else initial == listOf(t),
+                                badge = if (combo && i >= 0) "${i + 1}" else null,
+                            ) {
+                                when {
+                                    !combo -> onPick(listOf(t))
+                                    i >= 0 -> chosen.removeAt(i)
+                                    chosen.size < maxKeys -> chosen += t
+                                }
                             }
                         }
                     }

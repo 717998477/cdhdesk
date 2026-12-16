@@ -1,16 +1,18 @@
 // 弹出窗口里的界面（对方的一个显示器放在单独的窗口里，见 lib/popout.ts）：主窗口的 React 用 portal 渲染进那个窗口，
-// 事件、状态都和主窗口共用。平时是窗口顶上的一条工具栏；全屏时和主窗口一样悬浮在顶端，鼠标碰到屏幕顶端时出现
-// （useToolbarReveal）。这里只有这个窗口自己的操作：全屏、放回主窗口；画质、声音、键盘这些还在主窗口的工具栏里。
-import { useEffect, useRef } from "react";
+// 事件、状态都和主窗口共用。平时工具栏在窗口顶上，全屏时和主窗口一样从选定的边缘唤出。
+// 画质、声音、键盘这些还在主窗口的工具栏里。
+import { useEffect } from "react";
 import { createPortal } from "react-dom";
 import { t, useT } from "../lib/i18n";
 import { sessionStateText } from "../lib/messages";
 import type { Popout } from "../lib/popout";
 import type { RemoteSession } from "../lib/session";
 import { isDesktop, useSession, useSessionTitle, useStore } from "../lib/store";
-import { IconExpand, IconPopIn, IconShrink, IconWarn } from "./Icons";
-import { useToolbarReveal } from "./SessionView";
+import { IconPopIn, IconWarn } from "./Icons";
+import { FullscreenControls, SessionToolbar } from "./SessionToolbar";
+import { SystemShortcuts } from "./SystemShortcuts";
 import { ApplicationStatus } from "./ApplicationPanel";
+import { RouteIndicator } from "./Route";
 
 /** 所有会话的弹出窗口里的界面 */
 export function Popouts() {
@@ -48,31 +50,21 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
   // 窗口标题（桌面版由 Rust 同步到系统标题栏）
   useEffect(() => p.setTitle(title), [p, title]);
   const fullscreen = p.fullscreen;
-  const bar = useRef<HTMLElement>(null);
-  const floating = fullscreen || s.application;
-  const revealed = useToolbarReveal(floating, bar, p.win);
   const live = s.state === "live";
   const st = s.stats;
   const rtt = st.rttMs != null ? Math.round(st.rttMs) : null;
 
   return (
     <>
-      {floating && <div className="hot-edge" />}
-      <header ref={bar} className={`popout-bar ${revealed ? "revealed" : ""}`}>
+      <SessionToolbar fullscreen={fullscreen} popout application={s.application}>
         <span className={`dot ${s.state}`} />
-        <span className="popout-title ellipsis">{title}</span>
+        <span className="popout-title ellipsis" title={title}>{title}</span>
         <span className="popout-stats">
           {live ? `${Math.round(st.fps)} fps · ${rtt != null ? rtt : "—"} ms` : sessionStateText(s)}
         </span>
-        <button
-          className={`tb-btn icon ${fullscreen ? "on" : ""}`}
-          title={fullscreen ? t("session.exitFullscreen") : t("session.fullscreen")}
-          aria-label={fullscreen ? t("session.exitFullscreen") : t("session.fullscreen")}
-          // 在这个窗口里的点击里进入全屏：浏览器只在用户操作里让网页全屏
-          onClick={() => void p.setFullscreen(!fullscreen, !s.viewOnly)}
-        >
-          {fullscreen ? <IconShrink size={17} /> : <IconExpand size={17} />}
-        </button>
+        {live && st.direct !== null && <RouteIndicator direct={st.direct} route={st.route} target={p} popout />}
+        <SystemShortcuts s={s} screen={p.screen} fullscreen={fullscreen} />
+        <FullscreenControls fullscreen={fullscreen} target={p} onToggle={() => void p.setFullscreen(!fullscreen)} />
         <button
           className="tb-btn icon"
           title={t("session.popIn")}
@@ -85,7 +77,7 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
         >
           <IconPopIn size={17} />
         </button>
-      </header>
+      </SessionToolbar>
       {!live && (
         <div className="stage-overlay">
           <div className="overlay-card">

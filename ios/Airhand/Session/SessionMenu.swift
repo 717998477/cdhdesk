@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 
 struct SessionMenuActions {
+    var closeMenu: () -> Void
     var keyboard: () -> Void
     var fit: () -> Void
     var rotate: (() -> Void)?
@@ -19,7 +20,6 @@ struct SessionMenu: View {
     @Bindable var session: RemoteSession
     let ui: SessionUIState
     let actions: SessionMenuActions
-    @Environment(\.dismiss) private var dismiss
 
     private var computer: Bool { !session.os.isPhone }
 
@@ -28,14 +28,46 @@ struct SessionMenu: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     header
+                    if let locked = session.viewOnlyLocked {
+                        Toggle(isOn: Binding(get: { session.viewOnly }, set: session.setViewOnly)) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Label(L.t("view_only"), systemImage: "eye")
+                                Text(locked ? session.viewOnlyLabel : L.t("view_only_hint"))
+                                    .font(.footnote).foregroundStyle(Theme.sub)
+                            }
+                        }
+                        .disabled(locked || session.viewOnlyPending || session.phase != .live)
+                    }
                     tiles
+                    if let size = session.extensionSize, size.width != size.height, session.extensionState == .on {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("\(L.t("extension_orientation")) · \(size.width) × \(size.height) px").font(.subheadline)
+                            if session.extensionRotatable {
+                                ExtensionOrientationPicker(selection: Binding(
+                                    get: { size.orientation }, set: session.setExtensionOrientation
+                                ))
+                            } else {
+                                Text(L.t(session.extensionShared ? "extension_shared" : "extension_update"))
+                                    .font(.footnote).foregroundStyle(Theme.sub)
+                            }
+                        }
+                    }
                     pages
                 }
                 .padding(.horizontal, 18)
                 .padding(.vertical, 12)
             }
             .background(Theme.bg.ignoresSafeArea())
-            .toolbar(.hidden, for: .navigationBar)
+            .navigationTitle(session.hostName)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(action: actions.closeMenu) {
+                        Label(L.t("menu_return"), systemImage: "xmark")
+                    }
+                    .labelStyle(.iconOnly)
+                }
+            }
         }
         .preferredColorScheme(.dark)
     }
@@ -46,20 +78,41 @@ struct SessionMenu: View {
         HStack(spacing: 14) {
             DeviceIcon(os: session.os, size: 48)
             VStack(alignment: .leading, spacing: 4) {
-                Text(session.hostName).font(.title3.weight(.bold)).foregroundStyle(Theme.text).lineLimit(1)
                 Text(statsLine).font(.caption).foregroundStyle(Theme.sub).lineLimit(2)
-                if let s = session.safety {
-                    Label(L.t("session_safety", s), systemImage: "checkmark.shield").font(.caption2).foregroundStyle(Theme.faint)
+                if let stats = session.stats, let details = routeDetails(stats) {
+                    Text(details).font(.caption).foregroundStyle(Theme.sub)
+                }
+                if session.phase == .live, let code = session.safety {
+                    SafetyCodeButton(code: code, remote: session.os).id(code)
                 }
             }
             Spacer(minLength: 0)
         }
-        .padding(.top, 8)
+    }
+
+    private func routeDetails(_ s: Stats) -> String? {
+        var parts: [String] = []
+        switch s.routeState {
+        case "waiting", "punching": parts.append(L.t("route_trying"))
+        case "punchFailed": parts.append(L.t("route_punch_failed"))
+        case "handshakeFailed": parts.append(L.t("route_handshake_failed"))
+        case "relayFaster": parts.append(L.t("route_relay_faster"))
+        case "measuring", "standby": parts.append(L.t("route_standby"))
+        case "lost": parts.append(L.t("route_lost"))
+        case "relayOnly": parts.append(L.t("route_relayOnly"))
+        case "noAnswer", "unavailable": parts.append(L.t("route_unavailable"))
+        default: break
+        }
+        if let family = s.family { parts.append("IPv\(family)") }
+        if let ms = s.directMs { parts.append(L.t("path_direct") + String(format: " %.1f ms", ms)) }
+        if let ms = s.relayMs { parts.append(L.t("path_relayed") + String(format: " %.1f ms", ms)) }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     private var statsLine: String {
         var parts: [String] = []
         if session.viewOnly { parts.append(L.t("view_only")) }
+        if session.extensionSize != nil { parts.append(L.t("extension_mode")) }
         if let e = session.encoder { parts.append(e.codec.short) }
         if let s = session.stats {
             parts.append("\(Int(s.fps.rounded())) fps")
@@ -143,11 +196,28 @@ struct SessionMenu: View {
                 Divider().overlay(Theme.stroke).padding(.leading, 50)
                 NavigationLink { ClipboardPage(app: app, session: session) } label: { row("doc.on.clipboard", L.t("menu_clipboard")) }
             }
-            if session.displays.count > 1 || session.extensionState != nil {
+            if session.displays.count > 1 && session.extensionSize == nil {
                 Divider().overlay(Theme.stroke).padding(.leading, 50)
                 NavigationLink { DisplaysPage(session: session) } label: {
-                    row("display.2", L.t("menu_displays"), value: session.extensionState?.active == true ? L.t("extension_toggle") : nil)
+                    row("display.2", L.t("menu_displays"))
                 }
+            }
+            if session.virtualDisplay != nil, !session.viewOnly {
+                Divider().overlay(Theme.stroke).padding(.leading, 50)
+                NavigationLink { VirtualDisplayPage(session: session) } label: {
+                    row("display", L.t("virtual_title"))
+                }
+            }
+            if session.hostMute != nil, !session.viewOnly {
+                Divider().overlay(Theme.stroke).padding(.leading, 50)
+                Toggle(isOn: Binding(get: { session.hostMute == true }, set: { session.setHostMute($0) })) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(L.t("host_mute")).foregroundStyle(Theme.text)
+                        Text(L.t(session.hostMuteFailed ? "host_mute_failed" : "host_mute_desc"))
+                            .font(.footnote).foregroundStyle(Theme.sub)
+                    }
+                }
+                .padding(.horizontal, 16).padding(.vertical, 12)
             }
             // 防窥模式：对方（Windows、Mac）说了它的状态才有；点开是开关和说明（开不了时写着为什么）
             if let p = session.privacyState, !session.viewOnly {
@@ -185,6 +255,75 @@ struct SessionMenu: View {
         .padding(.horizontal, 16)
         .frame(minHeight: 52)
         .contentShape(Rectangle())
+    }
+}
+
+/// 只显示本端算出的数字，不能把本机的安全码再画到对方一侧，让人误以为已经核对过。
+private struct SafetyCodeButton: View {
+    let code: String
+    let remote: OsKind
+    @State private var showingHelp = false
+
+    var body: some View {
+        Button { showingHelp = true } label: {
+            HStack(spacing: 6) {
+                Label(L.t("session_safety", code), systemImage: "shield")
+                Image(systemName: "info.circle").accessibilityHidden(true)
+            }
+            .font(.footnote.weight(.medium)).monospacedDigit()
+            .foregroundStyle(Theme.c3)
+            .frame(minHeight: 44).contentShape(Rectangle())
+        }
+        .accessibilityHint(L.t("safety_title"))
+        .sheet(isPresented: $showingHelp) {
+            NavigationStack {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 20) {
+                        Text(L.t("safety_intro"))
+                        Card {
+                            VStack(spacing: 14) {
+                                diagram
+                                Text(L.t("safety_relay")).font(.footnote).foregroundStyle(Theme.sub)
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
+                        Text(L.t("safety_check"))
+                        Label(L.t("safety_match"), systemImage: "checkmark.circle.fill").foregroundStyle(Theme.good)
+                        Label(L.t("safety_mismatch"), systemImage: "exclamationmark.triangle.fill").foregroundStyle(Theme.warn)
+                    }
+                    .padding(20)
+                    .frame(maxWidth: 560)
+                }
+                .background(Theme.bg.ignoresSafeArea())
+                .navigationTitle(L.t("safety_title"))
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(L.t("done")) { showingHelp = false }
+                    }
+                }
+            }
+            .preferredColorScheme(.dark)
+        }
+    }
+
+    private var diagram: some View {
+        let local = device(UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone", "settings_this_device", code)
+        let peer = device(remote.symbol, "safety_peer", L.t("safety_read_peer"))
+        let lock = Label(L.t("safety_encrypted"), systemImage: "lock.fill").font(.caption).foregroundStyle(Theme.good)
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 16) { local; lock; peer }.fixedSize(horizontal: true, vertical: false)
+            VStack(spacing: 16) { local; lock; peer }
+        }
+    }
+
+    private func device(_ icon: String, _ title: String, _ detail: String) -> some View {
+        VStack(spacing: 6) {
+            Image(systemName: icon).font(.title).foregroundStyle(Theme.c3).accessibilityHidden(true)
+            Text(L.t(title)).font(.caption).foregroundStyle(Theme.sub)
+            Text(detail).font(.headline).monospacedDigit()
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -384,16 +523,6 @@ struct DisplaysPage: View {
 
     var body: some View {
         List {
-            if let s = session.extensionState, !session.viewOnly {
-                Section {
-                    Toggle(L.t("extension_toggle"), isOn: Binding(
-                        get: { session.extensionState?.active ?? false }, set: { session.setExtension($0) }
-                    ))
-                    .disabled(!s.usable)
-                } footer: {
-                    Text(hint(s)).foregroundStyle(s == .failed ? Theme.bad : Theme.sub)
-                }
-            }
             ForEach(session.displays) { d in
                 Button { session.selectDisplay(d.index) } label: {
                     HStack {
@@ -406,7 +535,6 @@ struct DisplaysPage: View {
                         if d.index == session.currentDisplay { Image(systemName: "checkmark").foregroundStyle(Theme.c3) }
                     }
                 }
-                .disabled(session.extensionState?.active == true)
             }
         }
         .scrollContentBackground(.hidden)
@@ -416,21 +544,93 @@ struct DisplaysPage: View {
         .toolbar(.visible, for: .navigationBar)
     }
 
-    private func hint(_ s: ExtensionState) -> String {
-        switch s {
-        case .unavailable: return L.t(session.os == .mac ? "extension_unavailable_mac" : "privacy_unavailable")
-        case .off: return L.t("extension_off")
-        case .starting: return L.t("extension_starting")
-        case .on: return L.t("extension_on")
-        case .privacy: return L.t("extension_privacy")
-        case .failed: return L.t("extension_failed")
+}
+
+private struct VirtualDisplayPage: View {
+    let session: RemoteSession
+    @State private var mode = 0
+    @State private var width = ""
+    @State private var height = ""
+    @State private var scale = 0
+    @State private var invalid = false
+    @State private var screen = ExtensionResolution.localScreen()
+
+    var body: some View {
+        Form {
+            if let display = session.virtualDisplay {
+                if display.width > 0 {
+                    Text("\(display.width) × \(display.height)" + (display.actualScale > 0 ? " · \(display.actualScale)%" : ""))
+                }
+                Text(L.t("virtual_\(display.state)")).font(.footnote).foregroundStyle(Theme.sub)
+                if session.extensionSize == nil {
+                    Section(L.t("virtual_resolution")) {
+                        Picker(L.t("virtual_resolution"), selection: $mode) {
+                            Text(L.t("virtual_primary")).tag(0)
+                            Text(L.t("virtual_follow") + " · \(screen.width) × \(screen.height)").tag(1)
+                            Text(L.t("extension_custom")).tag(2)
+                        }
+                        if mode == 2 {
+                            Menu(L.t("extension_presets")) {
+                                ForEach(screen.presets, id: \.self) { size in
+                                    Button("\(size.width) × \(size.height)") { setCustom(size) }
+                                }
+                            }
+                            HStack {
+                                TextField(L.t("extension_width"), text: $width)
+                                Text("×")
+                                TextField(L.t("extension_height"), text: $height)
+                            }
+                            .keyboardType(.numberPad)
+                        }
+                        if invalid { Text(L.t("extension_invalid")).font(.footnote).foregroundStyle(Theme.bad) }
+                    }
+                }
+                Picker(L.t("virtual_scale"), selection: $scale) {
+                    Text(L.t("virtual_primary")).tag(0)
+                    Text(L.t("virtual_recommended")).tag(1)
+                    ForEach([100, 125, 150, 175, 200], id: \.self) { n in Text("\(n)%").tag(n) }
+                }
+                Button(L.t("virtual_apply")) { apply() }.disabled(!display.editable)
+            } else {
+                Text(L.t("session_reconnecting"))
+            }
         }
+        .onAppear {
+            guard let d = session.virtualDisplay else { return }
+            setCustom(d.size.valid ? d.size : screen)
+            mode = d.size.follow ? 1 : d.size.valid ? 2 : 0
+            scale = d.scale
+        }
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { _ in screen = .localScreen() }
+        .scrollDismissesKeyboard(.interactively)
+        .scrollContentBackground(.hidden)
+        .background(Theme.bg)
+        .navigationTitle(L.t("virtual_title"))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.visible, for: .navigationBar)
+    }
+
+    private func setCustom(_ size: ExtensionResolution) {
+        width = String(size.width)
+        height = String(size.height)
+        invalid = false
+    }
+
+    private func apply() {
+        let size: ExtensionResolution
+        switch mode {
+        case 0: size = ExtensionResolution(width: 0, height: 0)
+        case 1: size = screen.selecting(.follow, screen: screen)
+        default: size = ExtensionResolution(width: Int(width) ?? 0, height: Int(height) ?? 0)
+        }
+        invalid = mode != 0 && !size.valid
+        if !invalid { session.configureVirtualDisplay(size, scale: scale) }
     }
 }
 
 // ───────────────────────────── 防窥模式 ─────────────────────────────
 
-/// 防窥模式：对方所有的显示器黑屏、键盘鼠标不起作用，只有控制端看得到、操作得了（和桌面版工具栏的盾牌菜单一样）。
+/// 防窥模式：显示对方实际的屏幕和键鼠保护状态（和桌面版工具栏的盾牌菜单一样）。
 /// 开关下面写着现在怎么样：正在打开、开着、没能打开的原因、开不了的原因
 struct PrivacyPage: View {
     let session: RemoteSession
@@ -468,6 +668,7 @@ struct PrivacyPage: View {
         case .notAllowed: return L.t("privacy_not_allowed")
         case .starting: return L.t(mac ? "privacy_starting_mac" : "privacy_starting")
         case .on: return L.t("privacy_on")
+        case .screenOnly: return L.t("privacy_screen_only")
         case .failed: return L.t("privacy_failed", session.privacyDetail ?? "—")
         case .off: return L.t(mac ? "privacy_off_mac" : "privacy_off")
         }

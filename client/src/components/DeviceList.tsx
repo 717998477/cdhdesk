@@ -7,18 +7,19 @@ import { getLang, useT } from "../lib/i18n";
 import { sessionStateText } from "../lib/messages";
 import { matchPreset, presetName, presetSettings } from "../lib/presets";
 import type { DesktopMode, RemoteSession } from "../lib/session";
-import { isDesktop, useSession, useStore } from "../lib/store";
+import { isDesktop, selectedRelay, useSession, useStore } from "../lib/store";
 import devicesIllustration from "./devices.svg";
-import { IconAppWindow, IconEye, IconFolder, IconHistory, IconMonitor, IconPencil, IconSearch, IconTerminal, IconTrash } from "./Icons";
+import { IconAppWindow, IconExtension, IconEye, IconFolder, IconHistory, IconMonitor, IconPencil, IconSearch, IconTerminal, IconTrash } from "./Icons";
 import { openTransfer } from "./TransferView";
 
 /** 网页版的列表只在本次访问中有效；不为显示历史额外存储设备数据。 */
 export function DeviceList() {
   const t = useT();
-  const devices = useStore((s) => s.devices);
+  const relay = useStore(selectedRelay);
+  const devices = useStore((s) => s.devices).filter((d) => d.server === relay.server);
   const saved = useStore((s) => s.devicesSaved);
   const sessions = useStore((s) => s.sessions);
-  const disabled = useStore((s) => s.draft.busy || s.server.state !== "connected");
+  const disabled = useStore((s) => s.draft.busy || s.savingServers) || relay.status.state !== "connected";
   const preset = useStore((s) => s.draft.preset);
   const mode = useStore((s) => s.draft.mode === "terminal" ? "desktop" : s.draft.mode);
   const codec = bestCodec(useStore((s) => s.decoders));
@@ -26,7 +27,7 @@ export function DeviceList() {
   const [removed, setRemoved] = useState<SavedDevice | null>(null);
   const search = useRef<HTMLInputElement>(null);
   const web = api.kind === "web";
-  const open = new Map(sessions.filter(isDesktop).filter((s) => s.mode === mode).map((s) => [s.code, s]));
+  const open = new Map(sessions.filter(isDesktop).filter((s) => s.server === relay.server && s.mode === mode).map((s) => [s.code, s]));
   const shown = devices.filter((d) => matchDevice(d, query));
 
   useEffect(() => {
@@ -54,7 +55,7 @@ export function DeviceList() {
           </search>
         )}
       </header>
-      {removed && (
+      {removed?.server === relay.server && (
         <div className="undo-bar" role="status">
           <span className="ellipsis">{t("devices.removed", { name: deviceTitle(removed) })}</span>
           <button className="text-btn" onClick={() => {
@@ -66,12 +67,12 @@ export function DeviceList() {
       {shown.length > 0 ? (
         <ul className="device-grid" role="list">
           {shown.map((d) => (
-            <DeviceItem key={d.code} device={d} session={mode === "application" ? undefined : open.get(d.code)} disabled={disabled}
+            <DeviceItem key={`${d.server}/${d.code}`} device={d} session={mode === "application" ? undefined : open.get(d.code)} disabled={disabled}
               mode={mode}
               onOpen={() => void openSession(d.code, d.quality ?? presetSettings(preset, codec), { mode })}
               onApp={() => void openSession(d.code, d.quality ?? presetSettings(preset, codec), { mode: "application" })}
               onForget={() => {
-                forgetDevice(d.code);
+                forgetDevice(d);
                 setRemoved(d);
               }} />
           ))}
@@ -111,8 +112,8 @@ function DeviceItem({ device, session, disabled, mode, onOpen, onApp, onForget }
   useSession(session);
   const [editing, setEditing] = useState(false);
   const title = deviceTitle(device);
-  const action = mode === "application" ? t("apps.choose") : mode === "viewOnly" ? t("connect.viewOnly") : "";
-  const Icon = mode === "application" ? IconAppWindow : mode === "viewOnly" ? IconEye : IconMonitor;
+  const action = mode === "application" ? t("apps.choose") : mode === "desktop" ? "" : t(`connect.${mode}`);
+  const Icon = mode === "application" ? IconAppWindow : mode === "viewOnly" ? IconEye : mode === "extension" ? IconExtension : IconMonitor;
   const preset = device.quality && matchPreset(device.quality);
   const status = session
     ? session.state === "live" ? t("devices.open") : sessionStateText(session)
@@ -142,7 +143,7 @@ function DeviceItem({ device, session, disabled, mode, onOpen, onApp, onForget }
               }
             }}
             onBlur={(e) => {
-              if (e.currentTarget.value !== title) renameDevice(device.code, e.currentTarget.value);
+              if (e.currentTarget.value !== title) renameDevice(device, e.currentTarget.value);
               setEditing(false);
             }} />
           {meta}

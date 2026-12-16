@@ -77,11 +77,11 @@ class AudioBuffer(private val rate: Int = 48_000) {
             fade = 0
         }
         anchors.addLast(Anchor(written, hostUs + (offset * 1_000_000L / rate)))
-        for (i in 0 until frames) {
-            val dst = ((written + i) % capacity).toInt() * 2
-            samples[dst] = pcm[(offset + i) * 2]
-            samples[dst + 1] = pcm[(offset + i) * 2 + 1]
-        }
+        // 交错立体声整块写入，跨过环形缓冲末尾时才需要第二次复制。
+        val dst = (written % capacity).toInt() * 2
+        val first = min(frames * 2, samples.size - dst)
+        pcm.copyInto(samples, dst, offset * 2, offset * 2 + first)
+        if (first < frames * 2) pcm.copyInto(samples, 0, offset * 2 + first, (offset + frames) * 2)
         written += frames
         pruneAnchors()
     }
@@ -119,12 +119,23 @@ class AudioBuffer(private val rate: Int = 48_000) {
         val step = if (finishBurst) 1.0 else 1 + adjustment
         val frames = out.size / 2
         var i = 0
+        // 正常速率且对齐到整数采样时不需要插值。非尾包和下面一样留一个采样给下一块。
+        if (step == 1.0 && !rebuffer && fade >= fadeFrames && read == floor(read) &&
+            written - read >= frames + (if (finishBurst) 0 else 1)
+        ) {
+            val src = (read.toLong() % capacity).toInt() * 2
+            val first = min(frames * 2, samples.size - src)
+            samples.copyInto(out, 0, src, src + first)
+            if (first < frames * 2) samples.copyInto(out, first, 0, frames * 2 - first)
+            read += frames
+            i = frames
+        }
         while (i < frames) {
             val pos = floor(read).toLong()
             if (pos >= written || (pos + 1 >= written && !finishBurst)) break
             val fraction = read - pos
             val a = (pos % capacity).toInt() * 2
-            val b = (min(pos + 1, written - 1) % capacity).toInt() * 2
+            val b = if (pos + 1 >= written) a else if (a + 2 == samples.size) 0 else a + 2
             var gain = if (fade < fadeFrames) fade++.toDouble() / fadeFrames else 1.0
             if (rebuffer) gain *= 1 - i.toDouble() / frames
             for (channel in 0..1) {

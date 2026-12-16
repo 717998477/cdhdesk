@@ -446,7 +446,7 @@ async fn handshake(
     let (addrs, sni) = resolve(&cfg.server).await?;
     let expected = cfg.expected();
     let (endpoint, punch, conn, fp) =
-        connect_any(&cfg.server, addrs, sni, expected, mismatch).await?;
+        connect_any(&cfg.server, addrs.clone(), sni.clone(), expected, mismatch).await?;
     let (mut send, mut recv) = conn.open_bi().await?;
     let hello = ClientHello::new(role, cfg.name.clone(), cfg.os.clone()).with_token(&cfg.token);
     let mut out = framing::encode(&hello);
@@ -478,6 +478,21 @@ async fn handshake(
         }
         .into());
     }
+    let family = crate::direct::canonical(conn.remote_address()).is_ipv4();
+    let other: Vec<_> = addrs
+        .into_iter()
+        .map(crate::direct::canonical)
+        .filter(|a| a.is_ipv4() != family)
+        .take(2)
+        .collect();
+    if !other.is_empty() && endpoint.local_addr().is_ok_and(|a| a.is_ipv6()) {
+        punch.set_observer(Observer {
+            other,
+            sni,
+            fp,
+            last: Default::default(),
+        });
+    }
     Ok(Signal {
         conn,
         send,
@@ -486,6 +501,80 @@ async fn handshake(
         endpoint,
         punch,
     })
+}
+
+/// 主连接的映射由会话授权给出。仅在协商直连时，复用同一个 endpoint 从中转的另一
+/// 地址族再观察一次。即使首次信任，也只接受主连接已验证的那张证书，不使用外部 STUN。
+#[derive(Debug)]
+pub(crate) struct Observer {
+    other: Vec<SocketAddr>,
+    sni: String,
+    fp: [u8; 32],
+    last: tokio::sync::Mutex<Option<(Instant, Option<SocketAddr>)>>,
+}
+
+impl Observer {
+    pub(crate) async fn mapped(&self, endpoint: &Endpoint) -> Option<SocketAddr> {
+        // 同一 socket 上同时开始的会话共用结果；下一轮打洞重新观察。
+        let mut last = self.last.lock().await;
+        if let Some((t, result)) = *last
+            && t.elapsed() < Duration::from_secs(5)
+        {
+            return result;
+        }
+        let mut attempts = JoinSet::new();
+        let cfg = client_config(Some(self.fp), Arc::new(Seen::default())).ok()?;
+        for &addr in &self.other {
+            if let Ok(conn) = endpoint.connect_with(cfg.clone(), addr, &self.sni) {
+                attempts.spawn(observe(conn, addr.is_ipv4()));
+            }
+        }
+        let result = tokio::time::timeout(Duration::from_millis(900), async {
+            while let Some(done) = attempts.join_next().await {
+                match done {
+                    Ok(Ok(addr)) => return Some(addr),
+                    Ok(Err(e)) => tracing::debug!("alternate relay observation failed: {e:#}"),
+                    Err(_) => {}
+                }
+            }
+            None
+        })
+        .await
+        .ok()
+        .flatten();
+        *last = Some((Instant::now(), result));
+        result
+    }
+}
+
+async fn observe(connecting: quinn::Connecting, ipv4: bool) -> Result<SocketAddr> {
+    let conn = connecting.await?;
+    let (mut tx, mut rx) = conn.open_bi().await?;
+    tx.write_all(&framing::encode(&ClientHello::new(
+        Role::Observe,
+        String::new(),
+        String::new(),
+    )))
+    .await?;
+    tx.finish()?;
+    let mut buf = Vec::new();
+    anyhow::ensure!(
+        read_frame(&mut rx, MAX_SIGNAL_MSG, &mut buf).await?,
+        "missing observation"
+    );
+    let hello: ServerHello = framing::decode_known(&buf)?;
+    conn.close(0u32.into(), b"observed");
+    anyhow::ensure!(hello.version == SIGNAL_VERSION, "incompatible observation");
+    let addr = crate::direct::canonical(
+        hello
+            .observed
+            .context("relay does not report observations")?,
+    );
+    anyhow::ensure!(
+        addr.is_ipv4() == ipv4 && addr.port() != 0 && crate::direct::usable_ip(addr.ip()),
+        "invalid observation"
+    );
+    Ok(addr)
 }
 
 /// 证书固定校验器：只比较叶子证书的 SHA-256 指纹，但仍然校验 TLS 1.3 握手签名。
@@ -629,6 +718,75 @@ impl Reconnect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 另一地址族的连接必须复用打洞 socket，并且不因首次信任模式而接受另一张证书。
+    #[tokio::test]
+    async fn mapping_uses_the_same_udp_port_and_pins_the_primary_certificate() {
+        let local: SocketAddr = "127.0.0.1:0".parse().unwrap();
+        let ck = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let fp = Sha256::digest(ck.cert.der()).into();
+        let key = rustls::pki_types::PrivatePkcs8KeyDer::from(ck.signing_key.serialize_der());
+        let mut tls = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![ck.cert.der().clone()], key.into())
+        .unwrap();
+        tls.alpn_protocols = vec![ALPN.to_vec()];
+        let crypto = quinn::crypto::rustls::QuicServerConfig::try_from(tls).unwrap();
+        let server =
+            Endpoint::server(quinn::ServerConfig::with_crypto(Arc::new(crypto)), local).unwrap();
+        let addr = server.local_addr().unwrap();
+        let (socket, _, rt) = crate::direct::bind(addr).unwrap();
+        let ep = Endpoint::new_with_abstract_socket(Default::default(), None, socket, rt).unwrap();
+        let probe = |fp| Observer {
+            other: vec![addr],
+            sni: "localhost".into(),
+            fp,
+            last: Default::default(),
+        };
+        let wrong = probe([0; 32]);
+        let reject = async {
+            assert!(server.accept().await.unwrap().await.is_err());
+        };
+        let (got, ()) = tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(wrong.mapped(&ep), reject)
+        })
+        .await
+        .unwrap();
+        assert!(got.is_none());
+
+        let reply = async {
+            let conn = server.accept().await.unwrap().await.unwrap();
+            let (mut tx, mut rx) = conn.accept_bi().await.unwrap();
+            let hello: ClientHello = crate::wire::read_msg(&mut rx, MAX_SIGNAL_MSG, &mut vec![])
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                hello,
+                ClientHello::new(Role::Observe, String::new(), String::new())
+            );
+            let mut hello = ServerHello::new(None);
+            hello.observed = Some(conn.remote_address());
+            crate::wire::write_msg(&mut tx, &hello).await.unwrap();
+            tx.finish().unwrap();
+            let _ = tx.stopped().await;
+        };
+        let right = probe(fp);
+        let (got, ()) = tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(right.mapped(&ep), reply)
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            got,
+            Some(SocketAddr::new(local.ip(), ep.local_addr().unwrap().port()))
+        );
+        assert_eq!(right.mapped(&ep).await, got);
+    }
 
     #[test]
     fn fingerprint() {

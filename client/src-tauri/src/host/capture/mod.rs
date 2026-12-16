@@ -33,6 +33,8 @@ mod sck;
 #[cfg(target_os = "linux")]
 mod wayland;
 #[cfg(target_os = "linux")]
+mod wlr;
+#[cfg(target_os = "linux")]
 mod x11;
 
 use std::collections::HashMap;
@@ -48,8 +50,8 @@ use super::pace::Pacer;
 
 #[cfg(windows)]
 pub use dxgi::{D3dSource, GpuFrame, ignore_gpu_preference};
-#[cfg(all(windows, test))]
-pub(crate) use dxgi::{Rotation, create_device};
+#[cfg(windows)]
+pub(crate) use dxgi::{Rotation, adapter_luid, create_device, hardware_adapters};
 #[cfg(target_os = "macos")]
 pub use sck::GpuFrame;
 
@@ -465,7 +467,7 @@ pub(super) enum Source {
     #[cfg(windows)]
     Window(Arc<window::Target>),
     #[cfg(target_os = "linux")]
-    Wayland(Arc<super::wayland::Session>, u8),
+    Wayland(super::wayland::Share, u8),
 }
 
 /// 哪个显示器、采集时的短边上限、系统画不画光标（后两项只影响 macOS）、门户会话编号。
@@ -558,7 +560,9 @@ impl Source {
             #[cfg(windows)]
             Self::Window(target) => (0, 0, false, target.source),
             #[cfg(target_os = "linux")]
-            Self::Wayland(session, i) => (*i, 0, false, session.id),
+            Self::Wayland(super::wayland::Share::Portal(s), i) => (*i, 0, false, s.id),
+            #[cfg(target_os = "linux")]
+            Self::Wayland(super::wayland::Share::Wlr(s), i) => (*i, 0, false, s.id),
         }
     }
 
@@ -572,10 +576,14 @@ impl Source {
         match self {
             Self::Display(i) => open(*i, fps, max_short, draw, prefer_gdi),
             #[cfg(windows)]
-            Self::Window(target) => Ok(Box::new(window::WindowCapture::open(target.clone())?)),
+            Self::Window(target) => window::open(target.clone()),
             #[cfg(target_os = "linux")]
-            Self::Wayland(session, i) => {
+            Self::Wayland(super::wayland::Share::Portal(session), i) => {
                 Ok(Box::new(wayland::PipeWireCapturer::open(session, *i)?))
+            }
+            #[cfg(target_os = "linux")]
+            Self::Wayland(super::wayland::Share::Wlr(desktop), i) => {
+                Ok(Box::new(wlr::Capture::open(desktop, *i)?))
             }
         }
     }
@@ -841,7 +849,7 @@ fn open(
 ) -> anyhow::Result<Box<dyn Capturer>> {
     anyhow::ensure!(
         !super::wayland::active(),
-        "Wayland capture requires a portal session"
+        "Wayland capture requires a sharing session"
     );
     Ok(Box::new(x11::X11Capturer::open(index)?))
 }
@@ -872,6 +880,11 @@ fn open(
 
 /// 列出所有显示器。
 pub fn displays() -> Vec<DisplayInfo> {
+    try_displays().unwrap_or_default()
+}
+
+/// 补屏要区分成功列出的空桌面和枚举失败；后者不能用来决定是否重启设备。
+pub(super) fn try_displays() -> Option<Vec<DisplayInfo>> {
     #[cfg(windows)]
     {
         super::dpi_aware(|| {
@@ -887,20 +900,19 @@ pub fn displays() -> Vec<DisplayInfo> {
     {
         if super::wayland::active() {
             // 门户只在授权之后才给这个会话的屏幕列表（见 session::Desktop）。
-            return Vec::new();
+            return Some(Vec::new());
         }
-        super::x11::displays().unwrap_or_else(|e| {
-            warn!("can't list displays: {e:#}");
-            Vec::new()
-        })
+        super::x11::displays()
+            .inspect_err(|e| warn!("can't list displays: {e:#}"))
+            .ok()
     }
     #[cfg(target_os = "macos")]
     {
-        super::macos::display_infos()
+        Some(super::macos::display_infos())
     }
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
-        Vec::new()
+        None
     }
 }
 
@@ -919,6 +931,71 @@ pub(crate) fn raise_priority() {
 #[cfg(test)]
 mod tests {
     use anyhow::Context;
+
+    /// 用合成画面跑真实的编码管线，不打开系统显示器。另一个订阅者一直在看，
+    /// 暂停的会话既不能影响它，也不能在恢复后接着发旧编码器的增量帧。
+    #[tokio::test]
+    async fn suspending_video_releases_capture_and_resumes_with_a_keyframe() {
+        use super::super::pipeline::{Config, Pipeline};
+        use super::*;
+        use airhand_link::{flow::Flow, host::queue};
+        use airhand_proto::{media::VideoHeader, session::QualitySettings};
+        use tokio::sync::mpsc;
+
+        let settings = QualitySettings::default();
+        let source = Source::Display(u8::MAX);
+        let key = source.key(settings.max_short, false);
+        let shared = Arc::new(CaptureShared {
+            key,
+            slot: FrameSlot::new(),
+            stop: AtomicBool::new(false),
+            subs: Mutex::default(),
+        });
+        HUB.lock().unwrap().insert(key, Arc::downgrade(&shared));
+        let _other = source.subscribe(settings.fps, settings.max_short, false);
+        let (out, _control, _bulk) = queue::channel();
+        let (video, mut rx) = mpsc::channel(4);
+        let flow = Arc::new(Flow::default());
+        let start = || {
+            Pipeline::start(Config {
+                stream: 0,
+                display: source.clone(),
+                settings,
+                video: video.clone(),
+                out: out.clone(),
+                flow: flow.clone(),
+                cursor: Arc::default(),
+            })
+        };
+        for color in [0, 255] {
+            shared.slot.publish(CaptureUpdate {
+                frame: Some(Arc::new(Frame::from_pixels(
+                    640,
+                    480,
+                    vec![color; 640 * 480 * 4],
+                    Instant::now(),
+                ))),
+                ..Default::default()
+            });
+            assert!(rx.try_recv().is_err());
+            let next = flow.next_seq();
+            let mut slot = Some(start());
+            let packet = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            let header = VideoHeader::decode(&packet[4..]).unwrap();
+            assert!(header.key && header.reference.is_none());
+            assert_eq!(header.seq, next);
+            assert_eq!(shared.subs.lock().unwrap().len(), 2);
+            // 不确认最后一帧。暂停仍应退出并清空在途窗口，但不重置帧序号。
+            Pipeline::suspend(&mut slot).await;
+            assert!(slot.is_none() && flow.next_seq() > next);
+            assert!(flow.wait_room(1 << 30, &AtomicBool::new(false), Duration::ZERO));
+            assert_eq!(shared.subs.lock().unwrap().len(), 1);
+            while rx.try_recv().is_ok() {}
+        }
+    }
 
     /// NV12 → BGRA：每行有填充（CoreVideo 按 64 字节对齐）时和紧密排列的结果一样；BT.709 有限范围的红、蓝
     #[test]

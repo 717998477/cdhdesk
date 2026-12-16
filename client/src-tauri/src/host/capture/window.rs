@@ -1,8 +1,10 @@
 //! Windows Graphics Capture 按 HWND 采集，不能用显示器截图裁剪：窗口被遮住时会把别的程序传出去。
 //! 窗口句柄只留在本机。每一次选择都有独立的采集源、关闭通知和首帧状态。
 
+mod helper;
+
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, LazyLock, mpsc};
 use std::time::Duration;
 
 use airhand_proto::session::{AppWindow, ApplicationState};
@@ -13,12 +15,13 @@ use windows::Graphics::Capture::{
 };
 use windows::Graphics::DirectX::{Direct3D11::IDirect3DDevice, DirectXPixelFormat};
 use windows::Graphics::SizeInt32;
-use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
+use windows::Win32::Foundation::{HWND, LPARAM, LUID, POINT, RECT};
 use windows::Win32::Graphics::Direct3D11::{D3D11_TEXTURE2D_DESC, ID3D11Texture2D};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
 };
-use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIDevice, IDXGIFactory1};
+use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIDevice, IDXGIFactory4};
+use windows::Win32::System::Com::CoIncrementMTAUsage;
 use windows::Win32::System::WinRT::Direct3D11::{
     CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess,
 };
@@ -37,11 +40,18 @@ use super::dxgi::{self, D3dSource, GpuFrame, Rotation};
 use super::{CaptureUpdate, Capturer, FramePool};
 use crate::host::{desktop, dpi_aware};
 
+pub(crate) use helper::helper_main;
+
 struct Runtime;
 
 impl Runtime {
     fn init() -> Result<Self> {
-        unsafe { RoInitialize(RO_INIT_MULTITHREADED)? };
+        // windows-rs 给 IsSupported / CreateFreeThreaded 缓存的敏捷工厂与进程同寿。
+        // 两次会话之间即使最后一个采集线程退出，也不能让其所在的 MTA 被拆掉。
+        static MTA: LazyLock<windows::core::Result<()>> =
+            LazyLock::new(|| unsafe { CoIncrementMTAUsage().map(|_| ()) });
+        MTA.clone().context("CoIncrementMTAUsage")?;
+        unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.context("RoInitialize")?;
         Ok(Self)
     }
 }
@@ -52,12 +62,36 @@ impl Drop for Runtime {
     }
 }
 
+fn probe() -> Result<()> {
+    let _runtime = Runtime::init()?;
+    ensure!(
+        GraphicsCaptureSession::IsSupported().context("GraphicsCaptureSession::IsSupported")?,
+        "Windows Graphics Capture is not supported"
+    );
+    factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()
+        .context("IGraphicsCaptureItemInterop")?;
+    Ok(())
+}
+
+/// 检测和采集必须使用同一种身份。SYSTEM 即便在控制台会话里也可能激活不了 WGC。
 pub(crate) fn supported() -> bool {
-    let Ok(_runtime) = Runtime::init() else {
-        return false;
+    let result = if crate::winsvc::is_agent() {
+        // Gate 在异步握手中同步调用；等助手时让出运行时的工作线程。
+        tokio::task::block_in_place(helper::probe_as_user)
+    } else {
+        probe()
     };
-    GraphicsCaptureSession::IsSupported().unwrap_or(false)
-        && factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>().is_ok()
+    result
+        .inspect_err(|e| tracing::warn!("window capture is unavailable: {e:#}"))
+        .is_ok()
+}
+
+pub(super) fn open(target: Arc<Target>) -> Result<Box<dyn Capturer>> {
+    if crate::winsvc::is_agent() {
+        Ok(Box::new(helper::Capture::open(target)?))
+    } else {
+        Ok(Box::new(WindowCapture::open(target, None)?))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -255,7 +289,23 @@ impl Target {
 
 const FORMAT: DirectXPixelFormat = DirectXPixelFormat::B8G8R8A8UIntNormalized;
 
-pub(super) struct WindowCapture {
+/// 助手和被控端的显卡偏好不一定相同。共享纹理必须在同一块显卡上打开。
+fn source(luid: Option<u64>) -> Result<Arc<D3dSource>> {
+    let dxgi: IDXGIFactory4 = unsafe { CreateDXGIFactory1()? };
+    let adapter = match luid {
+        Some(id) => unsafe {
+            dxgi.EnumAdapterByLuid(LUID {
+                LowPart: id as u32,
+                HighPart: (id >> 32) as i32,
+            })?
+        },
+        None => unsafe { dxgi.EnumAdapters1(0)? },
+    };
+    let (device, ctx, _) = dxgi::create_device(&adapter)?;
+    Ok(Arc::new(D3dSource::new(device, ctx)?))
+}
+
+struct WindowCapture {
     target: Arc<Target>,
     item: GraphicsCaptureItem,
     stream: CaptureStream,
@@ -268,20 +318,19 @@ pub(super) struct WindowCapture {
 }
 
 impl WindowCapture {
-    pub(super) fn open(target: Arc<Target>) -> Result<Self> {
+    fn open(target: Arc<Target>, luid: Option<u64>) -> Result<Self> {
         let runtime = Runtime::init()?;
-        let factory = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
+        let factory = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()
+            .context("IGraphicsCaptureItemInterop")?;
         ensure!(
             desktop::user_desktop() && target.window.visible(),
             "window is unavailable"
         );
-        let item: GraphicsCaptureItem = unsafe { factory.CreateForWindow(target.window.hwnd())? };
+        let item: GraphicsCaptureItem =
+            unsafe { factory.CreateForWindow(target.window.hwnd()) }.context("CreateForWindow")?;
         let size = item.Size()?;
         check_size(size)?;
-        let dxgi: IDXGIFactory1 = unsafe { CreateDXGIFactory1()? };
-        let adapter = unsafe { dxgi.EnumAdapters1(0)? };
-        let (device, ctx, _) = dxgi::create_device(&adapter)?;
-        let source = Arc::new(D3dSource::new(device, ctx)?);
+        let source = source(luid)?;
         let device: IDirect3DDevice = unsafe {
             CreateDirect3D11DeviceFromDXGIDevice(&source.device().cast::<IDXGIDevice>()?)?.cast()?
         };
@@ -350,8 +399,13 @@ fn check_size(size: SizeInt32) -> Result<()> {
     Ok(())
 }
 
-impl Capturer for WindowCapture {
-    fn next(&mut self, timeout: Duration, pool: &mut FramePool, _: bool) -> Result<CaptureUpdate> {
+impl WindowCapture {
+    /// 在还持有 WGC 帧时直接复制到本地帧池或给被控端的共享纹理。
+    fn copy_next<T>(
+        &mut self,
+        timeout: Duration,
+        copy: impl FnOnce(&Arc<D3dSource>, &ID3D11Texture2D, u32, u32) -> Result<T>,
+    ) -> Result<Option<T>> {
         if self.stream.arrived.recv_timeout(timeout).is_err() {
             // 静止的窗口可能只在调整大小时更新那一帧（它被旧纹理截断了），
             // Recreate 之后不再更新。只在这种情况下重启同一 item 的采集，得到完整首帧。
@@ -359,11 +413,11 @@ impl Capturer for WindowCapture {
                 self.resized = false;
                 self.stream = CaptureStream::start(&self.device, &self.item, self.size)?;
             }
-            return Ok(CaptureUpdate::default());
+            return Ok(None);
         }
         // 事件可能合并，也可能在 Recreate 之后才到。只取最新帧。
         let Ok(mut frame) = self.stream.pool.TryGetNextFrame() else {
-            return Ok(CaptureUpdate::default());
+            return Ok(None);
         };
         if self.stream.arrived.try_recv().is_ok()
             && let Ok(new) = self.stream.pool.TryGetNextFrame()
@@ -373,7 +427,7 @@ impl Capturer for WindowCapture {
         let size = frame.ContentSize()?;
         let state = self.target.state();
         if size.Width <= 0 || size.Height <= 0 || state == ApplicationState::Minimized {
-            return Ok(CaptureUpdate::default());
+            return Ok(None);
         }
         ensure!(
             matches!(state, ApplicationState::Active | ApplicationState::Inactive),
@@ -385,7 +439,7 @@ impl Capturer for WindowCapture {
             self.stream.pool.Recreate(&self.device, FORMAT, 2, size)?;
             self.size = size;
             self.resized = true;
-            return Ok(CaptureUpdate::default());
+            return Ok(None);
         }
         let (w, h) = (size.Width as u32, size.Height as u32);
         let access: IDirect3DDxgiInterfaceAccess = frame.Surface()?.cast()?;
@@ -396,23 +450,42 @@ impl Capturer for WindowCapture {
             (desc.Width, desc.Height) == (w, h),
             "unexpected capture texture size"
         );
-        let mut output = pool.checkout_with(w, h, |f| {
-            Arc::ptr_eq(f.d3d(), &self.source) && f.texture_size() == (w, h)
-        });
-        let f = Arc::get_mut(&mut output).expect("checked out");
-        if f.gpu.is_none() {
-            f.gpu = Some(GpuFrame::new(self.source.clone(), w, h, Rotation::None)?);
-        }
-        unsafe {
-            self.source
-                .context()
-                .CopyResource(f.gpu.as_ref().unwrap().texture(), &tex)
-        };
-        pool.keep(&output);
         self.resized = false;
-        self.target.ready.store(true, Ordering::Release);
+        copy(&self.source, &tex, w, h).map(Some)
+    }
+}
+
+fn copy_frame(
+    pool: &mut FramePool,
+    source: &Arc<D3dSource>,
+    tex: &ID3D11Texture2D,
+    w: u32,
+    h: u32,
+) -> Result<Arc<super::Frame>> {
+    let mut output = pool.checkout_with(w, h, |f| {
+        Arc::ptr_eq(f.d3d(), source) && f.texture_size() == (w, h)
+    });
+    let f = Arc::get_mut(&mut output).expect("checked out");
+    if f.gpu.is_none() {
+        f.gpu = Some(GpuFrame::new(source.clone(), w, h, Rotation::None)?);
+    }
+    unsafe {
+        source
+            .context()
+            .CopyResource(f.gpu.as_ref().unwrap().texture(), tex)
+    };
+    pool.keep(&output);
+    Ok(output)
+}
+
+impl Capturer for WindowCapture {
+    fn next(&mut self, timeout: Duration, pool: &mut FramePool, _: bool) -> Result<CaptureUpdate> {
+        let frame = self.copy_next(timeout, |src, tex, w, h| copy_frame(pool, src, tex, w, h))?;
+        if frame.is_some() {
+            self.target.ready.store(true, Ordering::Release);
+        }
         Ok(CaptureUpdate {
-            frame: Some(output),
+            frame,
             ..Default::default()
         })
     }
@@ -435,8 +508,16 @@ impl Drop for CaptureStream {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::host::capture::{Frame, Source};
+    use crate::host::user_process::test_child;
     use std::time::Instant;
-    use windows::Win32::Graphics::Gdi::UpdateWindow;
+    use windows::Win32::Graphics::Gdi::{
+        BLACKNESS, GetDC, PatBlt, ReleaseDC, UpdateWindow, WHITENESS,
+    };
+    use windows::Win32::System::Threading::{
+        GetExitCodeProcess, GetProcessId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        PROCESS_SYNCHRONIZE, WaitForSingleObject,
+    };
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DestroyWindow, DispatchMessageW, HWND_TOP, MSG, PM_REMOVE, PeekMessageW,
         SWP_NOACTIVATE, SetWindowPos, WINDOW_STYLE, WS_EX_NOACTIVATE, WS_POPUP, WS_VISIBLE,
@@ -458,6 +539,15 @@ mod tests {
         assert!(!valid(800, 0));
         assert!(!valid(16384, 16384));
         assert!(!valid(i32::MAX, i32::MAX));
+    }
+
+    /// 每次握手可能在不同线程，期间没有采集线程保持 WinRT 运行。
+    #[test]
+    #[ignore]
+    fn window_capture_can_probe_between_sessions() {
+        for _ in 0..3 {
+            assert!(std::thread::spawn(supported).join().unwrap());
+        }
     }
 
     struct TestWindow(HWND);
@@ -483,6 +573,16 @@ mod tests {
                 Self(hwnd)
             }
         }
+
+        fn repaint(&self, white: bool) {
+            unsafe {
+                let dc = GetDC(Some(self.0));
+                let color = if white { WHITENESS } else { BLACKNESS };
+                let ok = PatBlt(dc, 0, 0, 320, 240, color);
+                ReleaseDC(Some(self.0), dc);
+                assert!(ok.as_bool());
+            }
+        }
     }
     impl Drop for TestWindow {
         fn drop(&mut self) {
@@ -494,10 +594,75 @@ mod tests {
     #[test]
     #[ignore]
     fn window_capture_survives_occlusion_and_resize() {
-        dpi_aware(check_capture);
+        dpi_aware(|| {
+            check_capture(|target| {
+                let sub = Source::Window(target).subscribe(30, 0, false);
+                let mut seq = 0;
+                move || {
+                    sub.slot()
+                        .wait_change(seq, 0, Duration::from_millis(25), false);
+                    let (s, f) = sub.slot().try_newer(seq, false)?;
+                    seq = s;
+                    Some(f)
+                }
+            });
+        });
     }
 
-    fn check_capture() {
+    /// AIRHAND_TEST_EXE 指向刚构建的 airhand.exe。与上面相同的检查，但跨真实进程和两台 D3D 设备。
+    #[test]
+    #[ignore]
+    fn window_capture_helper_survives_occlusion_and_resize() {
+        helper::check_probe(test_child("--capture-window probe").unwrap()).unwrap();
+        let mut process = None;
+        dpi_aware(|| {
+            check_capture(|target| {
+                let child = test_child("--capture-window").unwrap();
+                process = Some(crate::host::user_process::Owned(unsafe {
+                    OpenProcess(
+                        PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+                        false,
+                        GetProcessId(child.process.0),
+                    )
+                    .unwrap()
+                }));
+                let mut cap = helper::Capture::start(target, child).unwrap();
+                let mut pool = FramePool::default();
+                move || {
+                    cap.next(Duration::from_millis(25), &mut pool, false)
+                        .unwrap()
+                        .frame
+                }
+            });
+        });
+        // 断开不会留下助手，也不应靠强制终止才能退出。
+        let process = process.unwrap();
+        let mut code = 0;
+        unsafe {
+            assert_eq!(WaitForSingleObject(process.0, 1000).0, 0);
+            GetExitCodeProcess(process.0, &mut code).unwrap();
+        }
+        assert_eq!(code, 0);
+    }
+
+    #[test]
+    #[ignore]
+    fn window_capture_helper_rejects_a_different_window_identity() {
+        let white = TestWindow::new(6);
+        let mut window = Window::identify(white.0);
+        window.tid = window.tid.wrapping_add(1);
+        let target = Target::new(window, 1);
+        let child = test_child("--capture-window").unwrap();
+        let mut cap = helper::Capture::start(target.clone(), child).unwrap();
+        let mut pool = FramePool::default();
+        let limit = Instant::now() + Duration::from_secs(5);
+        while let Ok(update) = cap.next(Duration::from_millis(50), &mut pool, false) {
+            assert!(update.frame.is_none() && Instant::now() < limit);
+        }
+        assert!(!target.ready());
+    }
+
+    fn check_capture<F: FnMut() -> Option<Arc<Frame>>>(start: impl FnOnce(Arc<Target>) -> F) {
         assert!(supported() && desktop::user_desktop());
         let white = TestWindow::new(6); // SS_WHITERECT
         let black = TestWindow::new(4); // SS_BLACKRECT
@@ -506,9 +671,8 @@ mod tests {
             target.point(0.5, 0.5).is_none(),
             "do not click the window on top"
         );
-        let sub = super::super::Source::Window(target.clone()).subscribe(30, 0, false);
-        let mut seq = 0;
-        let mut check = |width, height| {
+        let mut next = start(target.clone());
+        let mut check = |width, height, white: bool| {
             let limit = Instant::now() + Duration::from_secs(5);
             loop {
                 unsafe {
@@ -519,34 +683,43 @@ mod tests {
                 }
                 assert!(
                     Instant::now() < limit,
-                    "no {width}x{height} frame, state: {:?}, seq: {seq}, bounds: {:?}",
+                    "no {width}x{height} frame (white={white}), state: {:?}, bounds: {:?}",
                     target.state(),
                     target.window.bounds()
                 );
-                sub.slot()
-                    .wait_change(seq, 0, Duration::from_millis(25), false);
-                if let Some((s, f)) = sub.slot().try_newer(seq, false) {
-                    seq = s;
+                if let Some(f) = next() {
+                    assert!(target.ready() && f.gpu.is_some());
                     if (f.width, f.height) != (width, height) {
                         continue;
                     }
                     let pos = ((height / 2 * width + width / 2) * 4) as usize;
                     let center = &f.pixels().unwrap()[pos..pos + 3];
-                    assert!(
-                        center.iter().all(|v| *v > 230),
-                        "expected white, got {center:?}"
-                    );
-                    break;
+                    if center
+                        .iter()
+                        .all(|v| if white { *v > 230 } else { *v < 25 })
+                    {
+                        return f;
+                    }
                 }
             }
         };
-        check(320, 240);
+        let first = check(320, 240, true);
         drop(black);
+        // 尺寸不变时复用共享纹理；编码器还在用的帧不能被覆盖。
+        white.repaint(false);
+        check(320, 240, false);
+        let pos = (120 * 320 + 160) * 4;
+        assert!(
+            first.uncached().pixels().unwrap()[pos..pos + 3]
+                .iter()
+                .all(|v| *v > 230)
+        );
+        white.repaint(true);
         unsafe {
             SetWindowPos(white.0, Some(HWND_TOP), 50, 50, 400, 280, SWP_NOACTIVATE).unwrap();
             let _ = UpdateWindow(white.0);
         }
-        check(400, 280);
+        check(400, 280, true);
         assert_eq!(target.point(0.25, 0.75), Some(POINT { x: 150, y: 259 }));
         drop(white);
         assert_eq!(target.state(), ApplicationState::Closed);

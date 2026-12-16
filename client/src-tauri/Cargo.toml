@@ -1,7 +1,7 @@
 [package]
 name = "airhand"
 description = "Airhand remote desktop client (controller and host in one program)"
-version = "0.6.1"
+version = "0.6.2"
 edition = "2024"
 license = "MIT"
 default-run = "airhand"
@@ -25,7 +25,7 @@ airhand-link = { path = "../../crates/airhand-link", features = ["console"] }
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "process"] }
 # 控制台窗口连本机的 WebSocket（只监听 127.0.0.1，见 src/console.rs）
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
@@ -119,6 +119,7 @@ windows = { version = "0.62", features = [
   "Win32_System_Variant",
   "Win32_Media_MediaFoundation",
   "Win32_Media_Audio",
+  "Win32_Media_Audio_Endpoints",
   "Win32_System_StationsAndDesktops",
   "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_WindowsAndMessaging",
@@ -147,6 +148,16 @@ airhand-dock = { git = "https://github.com/sqlpxc/airhand-dock", tag = "v0.4.0" 
 libc = "0.2"
 # 和 Tauri（gtk 0.18）用同一个版本：全屏时暂停 webview 上的信号处理函数（见 fullscreen.rs）
 glib = "0.18"
+# Wayland 被控端：通过桌面门户（GDBus）申请共享屏幕和键鼠权限；管线用 GStreamer 的 pipewiresrc
+gio = "0.18"
+# 原生 Wayland 被控端（用户选择 wlr 时）：屏幕复制、输出布局、虚拟键鼠
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+wayland-protocols-misc = { version = "0.3", features = ["client"] }
+xkbcommon = { version = "0.9", default-features = false }
+memmap2 = "0.9"
+rustix = { version = "1", features = ["fs", "event", "time"] }
 x11rb = { version = "0.13", features = ["shm", "damage", "xfixes", "randr", "xtest", "xkb"] }
 # 剪贴板里的文件：对方复制的文件放在一个 FUSE 文件系统里，粘贴时才取（见 src/clipfiles/linux.rs）。
 # 不链接 libfuse：经 fusermount3 挂载
@@ -209,7 +220,7 @@ objc2-video-toolbox = { version = "0.3", default-features = false, features = [
   "VTVideoEncoderList", "objc2-core-media", "objc2-core-video",
 ] }
 
-[target.'cfg(target_os = "macos")'.dev-dependencies]
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dev-dependencies]
 tempfile = "3"
 
 [profile.release]

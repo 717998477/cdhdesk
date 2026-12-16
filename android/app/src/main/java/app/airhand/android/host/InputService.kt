@@ -17,6 +17,7 @@ import android.util.Log
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import app.airhand.android.AirhandApp
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -148,6 +149,10 @@ class Injector(private val svc: AccessibilityService) {
 
     fun handle(events: JSONArray) {
         handler.post {
+            if (AirhandApp.instance.settings.value.hostViewOnly) {
+                releaseAll()
+                return@post
+            }
             screen()
             for (i in 0 until events.length()) {
                 try {

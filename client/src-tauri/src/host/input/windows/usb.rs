@@ -15,14 +15,16 @@ use crate::host::{dock, virtual_display};
 /// USB 硬件总是送到物理控制台，不能把 RDP、已切走的用户或打不开的桌面的输入送过去。
 /// 防窥钩子也分不清 USB 键鼠和本机的硬件；这时只用带记号的 SendInput。
 pub(super) fn allowed(on_desktop: bool) -> bool {
+    on_desktop && !virtual_display::blocking_input() && active_console()
+}
+
+pub(super) fn active_console() -> bool {
     static SESSION: LazyLock<Option<u32>> = LazyLock::new(|| {
         let mut session = 0;
         unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session) }.ok()?;
         Some(session)
     });
-    on_desktop
-        && !virtual_display::blocking_input()
-        && SESSION.is_some_and(|id| id == unsafe { WTSGetActiveConsoleSessionId() })
+    SESSION.is_some_and(|id| id != u32::MAX && id == unsafe { WTSGetActiveConsoleSessionId() })
 }
 
 pub(super) fn start(device: KeyboardMouse) -> Sender<()> {

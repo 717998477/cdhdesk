@@ -307,7 +307,7 @@ pub fn toggle(app: &AppHandle) {
     }
     let handle = app.clone();
     // 对话框是模态的：等这次菜单事件处理完，再在主线程上弹出来
-    let _ = app.run_on_main_thread(move || {
+    dispatch2::DispatchQueue::main().exec_async(move || {
         let Some(mtm) = objc2::MainThreadMarker::new() else {
             return;
         };

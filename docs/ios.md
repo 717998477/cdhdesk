@@ -18,10 +18,14 @@ The UI follows the system language (Chinese / English), dark theme.
 - **Pairing code**: the first connection to a device asks for the 6-digit pairing code it shows; afterwards it remembers this iPhone / iPad. If its identity changed (reinstalled, or impersonated) you pair again
 - **My devices**: devices you connected to are saved — one tap to connect. Offline devices show “Offline · connects when it's back” and open automatically when they come online. Long-press to rename, copy the code, or delete (with undo)
 - **Links**: `airhand://connect/123456?pairing=654321` connects with one tap (`pairing` is optional)
-- **View only**: tap this before entering or pasting a code or tapping a saved device. Watch and listen, adjust quality or switch displays without sending input or syncing the clipboard. The app remembers your choice. To interact again, tap **Control** before connecting
+- **View only**: choose this before connecting, or toggle it in the session menu. Watch and listen, adjust quality or switch displays without sending input or syncing the clipboard. You can't resume control if the host allows viewing only or is an iPhone or iPad.
 - **Terminal**: select this before entering a code, or tap the terminal icon next to a saved device to open a command line without streaming the screen. The filled button shows what a completed code opens. See [Remote terminal](usage.md#remote-terminal) for the key bar, gestures and copying
-- The remote screen is full-screen with a single **draggable round button** (snaps to the left / right edge). It opens the menu: the remote's name, codec, frame rate, latency, bitrate, direct or relayed path and safety code at the top; then keyboard, sound, microphone, input mode, lock mouse, fit screen, rotate (iPhone), send files, gestures, home, disconnect; and pages for shortcuts, quality (presets, codec, A/V sync), clipboard, displays (switch monitors or use a [wireless second display](usage.md#wireless-second-display)), privacy mode (when the remote is Windows or a Mac) and game controls
-- On iPhone the screen follows the remote's orientation (landscape for computers), and the menu can rotate it; iPad rotates freely
+- **[Extend display](usage.md#wireless-second-display)**: use native pixels, scaled landscape or portrait presets, or a custom width and height. Under **Second display orientation** in the session menu, switch between landscape and portrait or select **Auto-rotate**.
+- The remote screen is full-screen. The **menu button** snaps to the left or right edge when you finish dragging it and shrinks to a thin line after a short pause. Hover over the line to expand it. Tap the button or line to open the menu, or drag either to move it
+- Tap **×** at the top right to close just the menu, even in landscape. **Home** keeps the session connected; tap its card to return. **Disconnect** ends the remote desktop session without another prompt.
+- Tap **Safety code** for an illustrated guide. This is not a password. Compare all six digits with the other device in person or by phone. Disconnect immediately if they differ.
+- The menu shows the remote's name, codec, frame rate, latency, bitrate, direct or relayed path and safety code at the top; then keyboard, sound, microphone, input mode, lock mouse, fit screen, rotate (iPhone), send files, gestures, home, disconnect; and pages for shortcuts, quality (presets, codec, A/V sync), clipboard, displays (switch monitors), privacy mode (when the remote is Windows or a Mac) and game controls
+- In a regular session, iPhone follows the remote screen by default. Choose **Settings → Remote control → Screen orientation → Follow iPhone** to use the phone's orientation and system rotation lock instead. **Rotate** in the menu overrides this temporarily. Disconnecting or going home releases the session's orientation lock. iPad still rotates freely.
 
 ### Gestures
 
@@ -31,12 +35,14 @@ Two **input modes** (switch any time in the menu; the default is set in Settings
 |---|---|---|---|
 | One-finger slide | Move the pointer (slow = precise, fast = accelerated) | Drag with the left button | Every finger is passed through (if the remote takes multi-touch) |
 | Tap | Left click, tap twice = double-click | Click there | 〃 |
-| Long press | Right click | Right-click there | 〃 |
-| Tap, then hold and drag | Drag with the left button | — | 〃 |
+| Long press | Right-click on release | Right-click there | 〃 |
+| Hold, then slide | Drag with the left button (select text, move windows or files) | — | 〃 |
 | Two-finger tap | Right click | Right click | 〃 |
 | Two-finger drag | Scroll (natural, with inertia) | Scroll | 〃 |
 | Pinch | Zoom, the picture follows the pointer | Zoom / move the picture | 〃 |
 | Three-finger tap | Show / hide the keyboard | Same | 〃 (keyboard is in the menu) |
+
+To drag multiple files in trackpad mode, move the pointer over any selected file **without tapping first**. Hold for about 0.35 seconds, then slide. Lift your finger to drop the files. Devices with haptic feedback give a light tap when you can start dragging.
 
 After zooming in, Airhand asks the remote for a sharper picture once your fingers stop (720p / 1080p / 1440p / 4K steps, up to the remote's native resolution), and goes back to the quality setting when you zoom out.
 
@@ -49,8 +55,10 @@ After zooming in, Airhand asks the remote for a sharper picture once your finger
 - **Clipboard**: text copied on the remote lands in this device's clipboard; the menu can send this device's text to the remote clipboard or type it (iOS asks once to allow pasting)
 - **Files**: files copied on the remote show a prompt; “Save to Files” transfers them into Files › On My iPhone › Airhand. “Send files” puts files from this device on the remote clipboard to paste there (only a list is sent until pasted)
 - **Sound** with adaptive jitter buffer; **A/V sync** for videos; **microphone** forwarding to Windows, macOS 14.2+ and Linux hosts, with system echo cancellation
-- **Privacy mode** (Windows and Mac hosts): blanks all of the remote monitors and disables its keyboard and mouse, so only you can see and control it. The page shows the current state (turning on, on, why it isn't available), and a failure also pops up a message. It turns off by itself after you disconnect and stays on while reconnecting. See [Usage → Privacy mode](usage.md#privacy-mode)
+- **Privacy mode** (Windows and Mac hosts): for automatic activation, choose **Settings → This device → Privacy mode → Turn on when remote desktop starts** on the **host computer**. You can still switch it on or off from your phone. Wait until the page reports that privacy mode is on. A failure also pops up a message. See [Usage → Privacy mode](usage.md#privacy-mode)
 - A quick trip to another app keeps the session; after a longer time in the background iOS suspends the app and the session reconnects when you return (with its resume token — no pairing code needed). On the home page the picture drops to 5 fps; the card at the top returns to it
+
+**[Windows virtual display settings](usage.md#windows-virtual-display-settings)**: in the session menu, choose **Virtual display settings**. For isolation and headless desktops, follow the iPhone or iPad’s orientation, choose a preset or enter a size. Adjust Windows scale separately. Choose the size before enabling isolation when possible. The privacy screen does not switch monitors.
 
 ### Game controls
 
@@ -83,10 +91,9 @@ Settings, saved devices, the end-to-end identity, control code, pairing state an
 
 ## Building
 
-On a Mac with Xcode 27+ (which needs Apple silicon and macOS 26.6 or later; the app still runs on iOS 17+), Rust with `rustup target add aarch64-apple-ios aarch64-apple-ios-sim`, [XcodeGen](https://github.com/yonaskolb/XcodeGen), and Node.js: the remote terminal's page uses the desktop console's xterm.js from `client/node_modules`, so run `npm ci --omit=dev --ignore-scripts` in `client/` once:
+On a Mac with Xcode 27+ (which needs Apple silicon and macOS 26.6 or later; the app still runs on iOS 17+), Rust with `rustup target add aarch64-apple-ios aarch64-apple-ios-sim`, and [XcodeGen](https://github.com/yonaskolb/XcodeGen):
 
 ```bash
-(cd client && npm ci --omit=dev --ignore-scripts)
 cd ios
 # IPA without a real signature (ad-hoc signed, entitlements included): build/Airhand.ipa
 AIRHAND_SERVER=relay.example.com:4433 AIRHAND_SERVER_FP=<fingerprint> scripts/build-ipa.sh
@@ -94,7 +101,7 @@ AIRHAND_SERVER=relay.example.com:4433 AIRHAND_SERVER_FP=<fingerprint> scripts/bu
 TEAM_ID=<team id> EXPORT_METHOD=development AIRHAND_SERVER=... AIRHAND_SERVER_FP=... scripts/build-ipa.sh
 ```
 
-`EXPORT_METHOD` can also be `ad-hoc`, `app-store-connect` (TestFlight / App Store) or `enterprise`. For development, run `xcodegen generate` and open `ios/Airhand.xcodeproj`; a build phase compiles the Rust core (`ios/native`) for the current SDK with `scripts/build-rust.sh`, and another copies the terminal page (`client/mobile-terminal` plus xterm.js) into the app with `scripts/terminal-page.sh`.
+`EXPORT_METHOD` can also be `ad-hoc`, `app-store-connect` (TestFlight / App Store) or `enterprise`. For development, run `xcodegen generate` and open `ios/Airhand.xcodeproj`; a build phase compiles the Rust core (`ios/native`), including the native terminal emulator, for the current SDK with `scripts/build-rust.sh`.
 
 iOS only runs signed apps: use your developer account, Xcode with a free Apple ID (re-install every 7 days; if the App Group capability isn't available, remote control still works but sharing doesn't), or re-sign the unsigned IPA with tools like Sideloadly / AltStore (the app and its extension must share one App Group).
 

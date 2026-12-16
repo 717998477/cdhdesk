@@ -30,9 +30,10 @@
 // 不管哪种模式，锁定期间按键的状态只跟着按下 / 松开走，不看单纯移动的 buttons（Windows 上锁定时它是 0，见 buttonsAfter）。
 //
 // 怎么放开鼠标（解除锁定）：
-// * 浏览器自己的 Esc：只在 Esc 没被键盘锁定时有用。全屏时键盘整个被锁定（见 actions.ts），
+// * 浏览器自己的 Esc：只在 Esc 没被键盘锁定时有用。全屏时默认锁定整个键盘（见 keyboard-lock.ts），
 //   Esc 交给网页、发给对方（游戏要用），浏览器不再用它解除锁定，而这时指针也碰不到顶端、叫不出工具栏；
 // * 所以锁定时长按 Esc（ESC_HOLD_MS）由这里自己解除：短按照常马上发给对方，按住期间不发自动重复。
+//   Windows 窗口模式下还会放开系统快捷键（见 keyboard-lock.ts）。
 // 放开之后：自动模式到下一次点击之前不再自动锁定，游戏模式点一下画面重新锁定。
 //
 // Ctrl+Alt+Shift+M：进入 / 退出游戏模式（退出时回到之前的自动或桌面模式）。
@@ -43,7 +44,9 @@
 // 画面可能在主窗口打开的弹出窗口里（一个显示器单独一个窗口，见 popout.ts）：那里的画面另有一个 RemoteInput。
 // 指针锁定、设备像素比例都按画面所在的窗口算（element.ownerDocument），不是主窗口的。
 import type { InputEvent, MouseButton, MouseMode } from "./api";
+import { LocalCursor } from "./cursor.ts";
 import { isPasteKey } from "./files.ts";
+import { pageFullscreen } from "./keyboard-lock.ts";
 
 /** 指针在网页里的位置 */
 type Point = Pick<MouseEvent, "clientX" | "clientY">;
@@ -97,6 +100,7 @@ type Lockable = HTMLElement & { requestPointerLock(options?: { unadjustedMovemen
 export type Locate = (clientX: number, clientY: number) => { x: number; y: number; stream: number };
 
 export class RemoteInput {
+  readonly cursor: LocalCursor;
   /** 画面（几路画面拼在一起时是包着它们的元素）：事件挂在它上面，锁定指针也是它 */
   private canvas: HTMLElement;
   /** 画面所在的网页（主窗口的，或者弹出窗口的）：指针锁定在它上面；测试里没有时为 null */
@@ -173,6 +177,7 @@ export class RemoteInput {
   /** `locate`：指针在第几路画面上（多屏）；不给就是整个元素都是第 0 路画面 */
   constructor(canvas: HTMLElement, connected: () => boolean, send: (events: InputEvent[]) => void, locate?: Locate) {
     this.canvas = canvas; this.connected = connected; this.send = send;
+    this.cursor = new LocalCursor(canvas);
     this.locate = locate ?? null;
     this.doc = canvas.ownerDocument ?? (typeof document !== "undefined" ? document : null);
     this.bind();
@@ -182,6 +187,7 @@ export class RemoteInput {
   set interactive(v: boolean) {
     this._interactive = v;
     if (!v) {
+      this.cursor.leave();
       this.cancelEscHold();
       this.unlock();
       this.swallowing = false;
@@ -252,9 +258,11 @@ export class RemoteInput {
     this.scheduled = false;
     this.queue = [];
     this.pressed.clear();
+    this.swallowed.clear();
     this.buttons = 0;
     this.wheel = { x: 0, y: 0 };
     this.lastPointer = null;
+    this.cursor.leave();
     this.frac = { x: 0, y: 0 };
     this.remoteHidden = false;
     this.remoteHiddenNow = false;
@@ -266,7 +274,9 @@ export class RemoteInput {
   }
   dispose() { this.reset(); this.abort.abort(); }
   releaseAll() {
+    this.cancelEscHold();
     this.pressed.clear();
+    this.swallowed.clear();
     this.buttons = 0;
     this.enqueue([{ type: "releaseAll" }], true);
     this.settleRemoteCursor();
@@ -281,6 +291,7 @@ export class RemoteInput {
     if (at) this.lastPointer = { clientX: at.clientX, clientY: at.clientY };
     if (!this._interactive || this.relative || this.gamePaused || !this.lastPointer) return;
     this.enqueue([{ type: "mouseMove", ...this.pos(this.lastPointer) }], false);
+    if (at) this.cursor.repoint(this.lastPointer);
   }
 
   enqueue(events: InputEvent[], urgent: boolean) {
@@ -372,6 +383,11 @@ export class RemoteInput {
       this.escTimer = undefined;
       // 这期间可能已经解除了（例如游戏打开菜单，光标出现了）
       if (this.relative) this.release();
+      const page = this.doc && pageFullscreen(this.doc);
+      if (page?.windowedLocked) {
+        this.canvas.blur(); // 触发下面的 releaseAll；下次点画面才重新接管
+        page.releaseWindowed();
+      }
     }, ESC_HOLD_MS);
   }
   private cancelEscHold() {
@@ -491,6 +507,8 @@ export class RemoteInput {
       // 绝对坐标：先移到按下 / 松开的位置
       this.lastPointer = { clientX: e.clientX, clientY: e.clientY };
       this.enqueue([{ type: "mouseMove", ...this.pos(e) }, ...buttons], urgent || buttons.length > 0);
+      // 先量画面（pos），再改光标的 transform，避免一次移动里写完样式又读取布局。
+      if (e.pointerType === "mouse") this.cursor.move(this.lastPointer);
     }
     // 松开最后一个键（照上面的方式发出去之后）：按着键期间光标出现了的，现在解除
     if (buttons.length) this.settleRemoteCursor();
@@ -503,6 +521,15 @@ export class RemoteInput {
       c.addEventListener(name, fn as EventListener, { ...opts, signal });
     const doc = this.doc;
     if (doc) {
+      // 切到别的程序或系统收回键盘锁时，画面元素不一定收到 blur / keyup。
+      const releaseHeld = () => {
+        this.cursor.leave();
+        if (!this.pressed.size && !this.buttons && !this.swallowed.size) return;
+        this.releaseAll();
+      };
+      doc.defaultView?.addEventListener("blur", releaseHeld, { signal });
+      doc.addEventListener("visibilitychange", () => { if (doc.hidden) releaseHeld(); }, { signal });
+      doc.addEventListener("fullscreenchange", () => { if (!doc.fullscreenElement) releaseHeld(); }, { signal });
       doc.addEventListener("pointerlockchange", () => this.onLockChange(), { signal });
       doc.addEventListener("pointerlockerror", () => {
         this.lockPending = false;
@@ -510,6 +537,10 @@ export class RemoteInput {
         this.onModeChange?.();
       }, { signal });
     }
+    on("pointerenter", e => {
+      if (this._interactive && e.pointerType === "mouse") this.cursor.move({ clientX: e.clientX, clientY: e.clientY });
+    });
+    on("pointerleave", e => { if (e.pointerType === "mouse") this.cursor.leave(); });
     on("pointermove", e => { if (this._interactive) this.pointer(e, false, true); });
     on("pointerdown", e => {
       if (!this._interactive) return;
@@ -537,7 +568,10 @@ export class RemoteInput {
       }
       this.pointer(e, true);
     });
-    on("pointercancel", () => this.releaseAll());
+    on("pointercancel", e => {
+      if (e.pointerType === "mouse") this.cursor.leave();
+      this.releaseAll();
+    });
     on("contextmenu", e => e.preventDefault());
     on("auxclick", e => e.preventDefault());
     on("wheel", e => {
@@ -573,7 +607,7 @@ export class RemoteInput {
         return;
       }
       // 锁定时的 Esc（全屏时浏览器不再用它解除锁定）：照常发给对方，按住够久就解除，松开之前不发自动重复
-      if (code === "Escape" && (this.escHeld || this.locked)) {
+      if (code === "Escape" && (this.escHeld || this.locked || (doc && pageFullscreen(doc).windowedLocked))) {
         if (e.repeat) return;
         this.holdEsc();
       }
@@ -602,7 +636,7 @@ export class RemoteInput {
       events.push({ type: "key", code: this.outgoingCode(code), down: false });
       this.enqueue(events, true);
     });
-    on("blur", () => { this.cancelEscHold(); this.releaseAll(); });
+    on("blur", () => this.releaseAll());
   }
 
   private tapCaps() {

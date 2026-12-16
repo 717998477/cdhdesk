@@ -8,6 +8,7 @@ pub(crate) mod clock;
 mod cursor;
 #[cfg(windows)]
 pub(crate) mod desktop;
+mod device_action;
 #[cfg(any(windows, target_os = "linux"))]
 pub(crate) mod dock;
 pub mod encoder;
@@ -25,6 +26,8 @@ mod power;
 pub(crate) mod sck;
 mod session;
 pub(crate) mod terminal;
+#[cfg(windows)]
+mod user_process;
 pub mod virtual_display;
 #[cfg(target_os = "linux")]
 pub(crate) mod wayland;
@@ -290,6 +293,15 @@ impl HostService {
         let always_virtual = cfg!(windows).then(virtual_display::always_virtual);
         // 使用虚拟声卡（同上，只有 Windows 有）
         let virtual_sound = cfg!(windows).then(|| crate::config::settings().virtual_sound);
+        #[cfg(windows)]
+        let virtual_display_gpu =
+            virtual_display::available().then(virtual_display::gpu::preference);
+        #[cfg(not(windows))]
+        let virtual_display_gpu = None;
+        #[cfg(any(windows, target_os = "macos"))]
+        let privacy_settings = Some(virtual_display::settings::current());
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let privacy_settings = None;
         hub.send_if_modified(|s| {
             let changed = s.host.lock_on_end != lock_on_end
                 || s.host.prevent_sleep != prevent_sleep
@@ -301,6 +313,15 @@ impl HostService {
             s.host.remote_terminal = remote_terminal;
             s.host.always_virtual = always_virtual;
             s.host.virtual_sound = virtual_sound;
+            || {
+                s.host.virtual_display_gpu != virtual_display_gpu
+                    || s.host.privacy_settings != privacy_settings
+            };
+            s.host.lock_on_end = lock_on_end;
+            s.host.prevent_sleep = prevent_sleep;
+            s.host.remote_terminal = remote_terminal;
+            s.host.virtual_display_gpu = virtual_display_gpu;
+            s.host.privacy_settings = privacy_settings;
             changed
         });
         let gate = DesktopGate::load(hub.clone());
@@ -351,6 +372,7 @@ impl Drop for HostService {
     fn drop(&mut self) {
         // 中止任务会依次释放会话、QUIC 连接（自动向服务器发送关闭帧）
         self.task.abort();
+        terminal::kill_all();
     }
 }
 
@@ -368,6 +390,8 @@ async fn run(
         code: code.clone(),
     });
     let mut links = config::watch_link();
+    let host_terms = terminal::host();
+    let mut terminals = host_terms.subscribe();
     loop {
         let link = links.borrow_and_update().clone();
         {
@@ -395,6 +419,16 @@ async fn run(
                 tokio::select! {
                     // 不会结束（一直重连）
                     () = &mut host => break,
+                    Ok(()) = terminals.changed() => {
+                        let list = host_terms.list();
+                        events.hub.send_if_modified(|s| {
+                            if s.host.terminals == list {
+                                return false;
+                            }
+                            s.host.terminals = list;
+                            true
+                        });
+                    }
                     Some(cmd) = cmds.recv() => {
                         let _ = tx.send(cmd);
                     }
@@ -463,7 +497,7 @@ impl HostEvents for TrayStatus {
     }
 
     fn kicked(&self, cmd: HostCmd) {
-        // 断线后留着等控制端接回来的终端也结束（开着的随会话结束）
+        // 包括已经断开的终端
         terminal::kill_all();
         // 更换控制码：配对码也换一个，配对过的控制端全部忘掉（被断开的人不能拿着旧的配对连回来）
         if cmd == HostCmd::NewCode {

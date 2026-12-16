@@ -173,11 +173,16 @@ pub(super) fn failed(inner: &Inner, fetch: u32, error: FileError) {
 
 pub(super) fn close(inner: &Inner) {
     let mut r = inner.remote.lock().unwrap();
+    r.offers.clear();
+    r.cleared = true;
     r.lists.clear();
     for (_, s) in r.slots.drain() {
         let _ = s.tx.try_send(Delivery::Error(FileError::Closed));
     }
     r.permits.close();
+    if !*inner.closed.borrow() {
+        r.permits = Arc::new(Semaphore::new(MAX_FETCHES));
+    }
 }
 
 impl RemoteOffer {
@@ -269,6 +274,9 @@ impl RemoteOffer {
         let (tx, rx) = oneshot::channel();
         let req = {
             let mut r = self.inner.remote.lock().unwrap();
+            if !r.offers.contains(&self.clip) {
+                return Err(FileError::Expired);
+            }
             r.next_req = r.next_req.wrapping_add(1);
             let req = r.next_req;
             r.lists.insert(req, tx);
@@ -435,6 +443,9 @@ impl RemoteFile {
         let until = (self.pos + WINDOW).min(self.size);
         let fetch = {
             let mut r = self.inner.remote.lock().unwrap();
+            if !r.offers.contains(&self.clip) {
+                return Err(FileError::Expired);
+            }
             r.next_fetch = r.next_fetch.wrapping_add(1).max(1);
             let fetch = r.next_fetch;
             r.slots.insert(

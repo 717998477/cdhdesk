@@ -1,7 +1,8 @@
 // 全局状态：标签（主页 / 多屏总览 / 会话）、设置页、我的设备、本机（被控端）、服务器状态等。
-// "我的设备"保存在 config.toml 里（见 actions.ts 的 saveDevices）；画面增强、本地光标、滚屏方式是这台电脑自己显示的偏好，
+// "我的设备"和桌面版的软件光标开关保存在 config.toml 里；画面增强、本地光标、滚屏方式、悬浮条位置是这台电脑自己显示的偏好，
 // 和对方无关，存在 WebView / 浏览器的 localStorage 里；其余只在控制台打开期间有效。
 import { useCallback, useSyncExternalStore } from "react";
+import { api } from "./api";
 import type {
   AccountDevice,
   AccountView,
@@ -11,16 +12,22 @@ import type {
   HostState,
   Problem,
   QualitySettings,
+  Relay,
+  RoutePolicy,
   SavedDevice,
+  ServerConfig,
   ServerState,
+  SessionLink,
   UpdateStatus,
 } from "./api";
-import { fmtCode } from "./devices";
+import type { ExtensionChoice, ResolutionDraft } from "./connection-form";
+import { fmtCode, sameDevice } from "./devices";
 import { ENHANCE_LEVELS, type EnhanceLevel } from "./enhance";
 import { SCROLL_STYLES, type ScrollStyle } from "./scroll-style";
 import { DEFAULT_PRESET, type PresetId } from "./presets";
 import type { DesktopMode, RemoteSession } from "./session";
 import type { TerminalSession } from "./terminal";
+import { TOOLBAR_EDGES, type ToolbarEdge } from "./toolbar";
 
 /** 一个标签里的连接：桌面（画面）或者终端（见 terminal.ts） */
 export type Session = RemoteSession | TerminalSession;
@@ -42,6 +49,8 @@ export interface Draft {
   pairing: string;
   /** 当前选择的连接方式。 */
   mode: DesktopMode | "terminal";
+  resolution: ResolutionDraft;
+  resolutionError: boolean;
   busy: boolean;
   /** 保存类型而不是文字：切换语言后错误提示也跟着变 */
   error: Problem | null;
@@ -49,10 +58,12 @@ export interface Draft {
 
 /** 本次关闭的会话（Ctrl+Shift+T 重新打开最近关闭的一个）。终端没有画质（settings 为 null） */
 export interface Recent {
+  server: string;
   code: string;
   name: string;
   settings: QualitySettings | null;
   mode: Draft["mode"];
+  extension?: ExtensionChoice;
 }
 
 const sessionMode = (s: Session): Draft["mode"] =>
@@ -66,12 +77,27 @@ export type Confirm =
   | { kind: "close"; sessions: number }
   | { kind: "newCode" }
   | { kind: "forgetPaired"; n: number }
+  | { kind: "endTerminal"; n: number; session?: TerminalSession }
   | { kind: "quit" };
+
+export interface RelayState extends Relay {
+  link: SessionLink | null;
+  status: ServerState;
+  /** 在自动重试的 connecting 阶段仍保留上一次错误。 */
+  problem: Problem | null;
+  dispose?: () => void;
+}
+
+function idleRelay(r: Relay): RelayState {
+  return { ...r, link: null, status: { state: "connecting" }, problem: null };
+}
 
 interface State {
   /** 顺序就是标签的顺序（桌面和终端都在里面） */
   sessions: Session[];
   view: View;
+  /** 控制台最小化或网页隐藏，只影响视频，不改变选中的标签。 */
+  consoleHidden: boolean;
   /** 从哪里打开的设置（关掉设置时回去） */
   settingsFrom: View;
   settingsSection: SettingsSection;
@@ -85,17 +111,10 @@ interface State {
   /** 我的设备能不能保存（桌面版：config.toml）；网页版只在本页面的内存里 */
   devicesSaved: boolean;
   confirm: Confirm;
-  server: ServerState;
-  /**
-   * 最近一次连不上服务器的原因。断开后会自动重试（状态在 disconnected 和 connecting 之间来回），
-   * 重试期间也保留它，界面就不会一会儿显示错误、一会儿又消失；连上后清除
-   */
-  serverProblem: Problem | null;
-  /**
-   * 刚在控制台里换了服务器设置：和控制端服务的连接会断开一下、马上重连（见 src-tauri/src/console.rs），
-   * 这期间不算离线。连上服务器、出了别的问题（新服务器连不上等）、或者过了一会儿就不再是
-   */
-  switchingServer: boolean;
+  /** 第一项是主服务器。选择只影响主页，不改变任何已打开的会话。 */
+  servers: RelayState[];
+  selectedServer: string;
+  savingServers: boolean;
   app: AppInfo | null;
   /** 本机的被控端（桌面版）；网页版、还没读到时为 null */
   host: HostState | null;
@@ -103,6 +122,9 @@ interface State {
   update: UpdateStatus | null;
   decoders: Codec[];
   immersive: boolean;
+  toolbarEdge: ToolbarEdge;
+  /** 发起会话和重连时读取；修改设置不会打断当前连接。 */
+  route: RoutePolicy;
   /** 画面增强（所有会话通用，见 enhance.ts） */
   enhance: EnhanceLevel;
   /**
@@ -110,6 +132,8 @@ interface State {
    * 关掉时只看画面里的。所有会话通用，默认打开（见 session.ts 的 applyCursor）
    */
   localCursor: boolean;
+  /** 在本机用图片代替系统指针，不改变发给对方的坐标或画质设置。 */
+  softwareCursor: boolean;
   /** 原始大小显示、画面比窗口大时画面怎么跟着指针移动（所有会话通用，见 scroll-style.ts） */
   scrollStyle: ScrollStyle;
   /** 客户端锁定的设置（桌面版；见 src-tauri/src/clientlock.rs） */
@@ -131,7 +155,29 @@ interface State {
 const MAX_RECENT = 8;
 const ENHANCE_KEY = "airhand.enhance";
 const LOCAL_CURSOR_KEY = "airhand.localCursor";
+const SOFTWARE_CURSOR_KEY = "airhand.softwareCursor";
 const SCROLL_STYLE_KEY = "airhand.scrollStyle";
+const TOOLBAR_EDGE_KEY = "airhand.toolbarEdge";
+const ROUTE_KEY = "airhand.route";
+
+function loadRoute(): RoutePolicy {
+  try {
+    const v = globalThis.localStorage?.getItem(ROUTE_KEY);
+    return v === "preferDirect" || v === "relayOnly" ? v : "auto";
+  } catch {
+    return "auto";
+  }
+}
+
+/** 没设置过或无法读取时，仍然从顶部唤出。 */
+function loadToolbarEdge(): ToolbarEdge {
+  try {
+    const v = globalThis.localStorage?.getItem(TOOLBAR_EDGE_KEY);
+    return TOOLBAR_EDGES.find((edge) => edge === v) ?? "top";
+  } catch {
+    return "top";
+  }
+}
 
 /** 上次选的画面增强（读不到就是关） */
 export function loadEnhance(): EnhanceLevel {
@@ -149,6 +195,17 @@ export function loadLocalCursor(): boolean {
     return globalThis.localStorage?.getItem(LOCAL_CURSOR_KEY) !== "0";
   } catch {
     return true;
+  }
+}
+
+/** 桌面版的 WebView 是临时的，和外观一样从配置文件注入；网页版才读浏览器存储。 */
+function loadSoftwareCursor(): boolean {
+  const saved = (globalThis as { __AIRHAND_SOFTWARE_CURSOR__?: boolean }).__AIRHAND_SOFTWARE_CURSOR__;
+  if (typeof saved === "boolean") return saved;
+  try {
+    return globalThis.localStorage?.getItem(SOFTWARE_CURSOR_KEY) === "1";
+  } catch {
+    return false;
   }
 }
 
@@ -176,6 +233,8 @@ export const emptyDraft = (): Draft => ({
   preset: DEFAULT_PRESET,
   pairing: "",
   mode: "desktop",
+  resolution: { local: true, width: "", height: "" },
+  resolutionError: false,
   busy: false,
   error: null,
 });
@@ -183,6 +242,7 @@ export const emptyDraft = (): Draft => ({
 let state: State = {
   sessions: [],
   view: "home",
+  consoleHidden: false,
   settingsFrom: "home",
   settingsSection: "general",
   draft: emptyDraft(),
@@ -191,16 +251,19 @@ let state: State = {
   devices: [],
   devicesSaved: false,
   confirm: null,
-  server: { state: "connecting" },
-  serverProblem: null,
-  switchingServer: false,
+  servers: [{ ...idleRelay({ server: "", name: "", fingerprint: "" }), link: api }],
+  selectedServer: "",
+  savingServers: false,
   app: null,
   host: null,
   update: null,
   decoders: ["h264"],
   immersive: false,
+  toolbarEdge: loadToolbarEdge(),
+  route: loadRoute(),
   enhance: loadEnhance(),
   localCursor: loadLocalCursor(),
+  softwareCursor: loadSoftwareCursor(),
   scrollStyle: loadScrollStyle(),
   lock: null,
   locked: false,
@@ -213,20 +276,16 @@ let state: State = {
 
 const listeners = new Set<() => void>();
 
-/** 换了服务器设置之后最多这么久不算离线（见 switchingServer） */
-const SWITCHING_MS = 15_000;
-let switchingTimer: ReturnType<typeof setTimeout> | undefined;
-
 function set(patch: Partial<State>) {
   state = { ...state, ...patch };
   syncVisibility();
   for (const l of listeners) l();
 }
 
-/** 只有正在显示的会话保持全帧率；只有当前查看的会话（不含多屏总览）播放声音 */
+/** 视频还要看窗口是否隐藏；声音、麦克风和手柄归属只跟随标签。 */
 function syncVisibility() {
   for (const s of state.sessions) {
-    s.setVisible(state.view === "grid" || state.view === s.id);
+    if (isDesktop(s)) s.setVisible(state.view === "grid" || state.view === s.id, state.consoleHidden);
     s.setForeground(state.view === s.id);
   }
 }
@@ -242,8 +301,89 @@ export const showGrid = (st: State) => {
  * 只有第一次连接（还没出过问题）时是连接中
  */
 export type ServerStatus = "connected" | "connecting" | "offline";
-export const serverStatus = (st: State): ServerStatus =>
-  st.server.state === "connected" ? "connected" : st.serverProblem ? "offline" : "connecting";
+export const serverStatus = (r: RelayState): ServerStatus =>
+  r.status.state === "connected" ? "connected" : r.problem ? "offline" : "connecting";
+
+export const selectedRelay = (st: State) => st.servers.find((r) => r.server === st.selectedServer)!;
+
+/** 标签栏显示当前会话的服务器；主页显示下一次连接选择的服务器。 */
+export function visibleRelay(st: State) {
+  const server = st.sessions.find((s) => s.id === st.view)?.server;
+  return st.servers.find((r) => r.server === server) ?? selectedRelay(st);
+}
+
+/** 每条连接独立订阅，不能让另一台服务器的同码上线通知触发重试。 */
+export function observeServer(link: SessionLink) {
+  const update = (status: ServerState) => {
+    const old = state.servers.find((r) => r.link === link);
+    if (!old) return;
+    const problem = status.state === "disconnected" ? status.reason : status.state === "connected" ? null : old.problem;
+    set({ servers: state.servers.map((r) => r === old ? { ...r, status, problem } : r) });
+    if (status.state === "connected" && old.status.state !== "connected") {
+      for (const s of state.sessions) if (s.server === old.server) s.serverConnected();
+    }
+  };
+  let initial = true;
+  void link.serverStatus().then((s) => { if (initial) update(s); });
+  const unStatus = link.onServerStatus((s) => { initial = false; update(s); });
+  const unOnline = link.onHostOnline((code) => {
+    const server = state.servers.find((r) => r.link === link)?.server;
+    for (const s of state.sessions) if (s.server === server) s.hostOnline(code);
+  });
+  return () => { initial = false; unStatus(); unOnline(); };
+}
+
+/** 只为主页选中的服务器和还有标签的服务器保留连接。主连接还负责 appInfo，始终保留。 */
+function activeLinks(servers: RelayState[], selected: string, sessions: Session[]) {
+  return servers.map((r) => {
+    if (r.server === selected && !r.link) {
+      const link = api.serverSettings!.open(r.server);
+      const unlisten = observeServer(link);
+      return { ...r, link, dispose: () => { unlisten(); link.dispose(); } };
+    }
+    if (r.dispose && r.server !== selected && !sessions.some((s) => s.server === r.server)) {
+      r.dispose();
+      const { name, server, fingerprint, remembered } = r;
+      return idleRelay({ name, server, fingerprint, remembered });
+    }
+    return r;
+  });
+}
+
+function selection(servers: RelayState[], selectedServer: string) {
+  const draft = state.selectedServer && state.selectedServer !== selectedServer
+    ? { ...state.draft, code: "", pairing: "", error: null, resolutionError: false }
+    : state.draft;
+  return { servers: activeLinks(servers, selectedServer, state.sessions), selectedServer, draft };
+}
+
+function selectServer(server: string) {
+  if (state.draft.busy || state.savingServers || server === state.selectedServer) return;
+  if (state.servers.some((r) => r.server === server)) set(selection(state.servers, server));
+}
+
+/** 仅地址或固定指纹变了才需要换连接；保存列表、修改名字不影响现有的 Worker。 */
+function configureServers(app: AppInfo, cfg?: ServerConfig, select?: string) {
+  const [primary, ...previous] = state.servers;
+  const server = cfg?.server ?? app.server;
+  // 主服务器的状态由原 WebSocket 上的订阅负责。保存命令返回时它可能已经重连。
+  const main = { ...primary, server, fingerprint: cfg?.fingerprint ?? "" };
+  const extras = (cfg?.relays ?? []).map((r) => {
+    const old = previous.find((x) => x.server === r.server && x.fingerprint === r.fingerprint);
+    return old ? { ...old, ...r } : idleRelay(r);
+  });
+  for (const old of previous) {
+    if (old.link && !extras.some((x) => x.link === old.link)) old.dispose?.();
+  }
+  const servers = [main, ...extras];
+  const wanted = select ?? state.selectedServer;
+  const next = servers.some((r) => r.server === wanted) ? wanted : server;
+  set({
+    app: cfg ? { ...app, server, pinned: !!cfg.fingerprint } : app,
+    ...selection(servers, next),
+    recent: state.recent.filter((entry) => servers.some((r) => r.server === entry.server)),
+  });
+}
 
 /** 标签栏从左到右的顺序（设置不是标签） */
 export function tabOrder(st: State = state): View[] {
@@ -260,35 +400,9 @@ export const store = {
     listeners.add(fn);
     return () => listeners.delete(fn);
   },
-  setServer: (server: ServerState) => {
-    const was = state.server.state;
-    // 换服务器时和控制端服务断开的那一下不算问题；连上了、或者新服务器有问题，就照常显示
-    const lost = server.state === "disconnected" && server.reason.kind === "consoleLost";
-    const switchingServer = state.switchingServer && (server.state === "connecting" || lost);
-    const serverProblem =
-      server.state === "disconnected"
-        ? switchingServer
-          ? null
-          : server.reason
-        : server.state === "connected"
-          ? null
-          : state.serverProblem;
-    set({ server, serverProblem, switchingServer });
-    if (server.state === "connected" && was !== "connected") for (const s of state.sessions) s.serverConnected();
-  },
-  /** 刚在控制台里换了服务器设置：之前的问题是旧服务器的，不算了；重连期间不算离线（见 switchingServer） */
-  serverSwitched: () => {
-    clearTimeout(switchingTimer);
-    switchingTimer = setTimeout(() => {
-      if (state.switchingServer) set({ switchingServer: false });
-    }, SWITCHING_MS);
-    set({ switchingServer: true, serverProblem: null });
-  },
-  /** 在等的被控端重新上线了（见 RemoteSession.hostOnline） */
-  hostOnline: (code: number) => {
-    for (const s of state.sessions) s.hostOnline(code);
-  },
-  setApp: (app: AppInfo) => set({ app }),
+  configureServers,
+  selectServer,
+  setSavingServers: (savingServers: boolean) => set({ savingServers }),
   setHost: (host: HostState) => set({ host }),
   setLock: (lock: ClientLockView | null) => {
     // 关掉锁定、清掉密码时界面也解开
@@ -303,12 +417,24 @@ export const store = {
   setWakingDevice: (wakingDevice: string | null) => set({ wakingDevice }),
   setUpdate: (update: UpdateStatus) => set({ update }),
   setDecoders: (decoders: Codec[]) => set({ decoders }),
+  setConsoleHidden: (consoleHidden: boolean) => {
+    if (consoleHidden !== state.consoleHidden) set({ consoleHidden });
+  },
   setView: (view: View) => {
     if (view === "settings") return store.openSettings();
     const isSession = state.sessions.some((s) => s.id === view);
     set({ view: isSession || view === "grid" ? view : "home", immersive: isSession ? state.immersive : false });
   },
   setImmersive: (immersive: boolean) => set({ immersive }),
+  setRoute: (route: RoutePolicy) => {
+    saveLocal(ROUTE_KEY, route);
+    set({ route });
+  },
+  setToolbarEdge: (toolbarEdge: ToolbarEdge) => {
+    if (toolbarEdge === state.toolbarEdge) return;
+    saveLocal(TOOLBAR_EDGE_KEY, toolbarEdge);
+    set({ toolbarEdge });
+  },
   /** 画面增强：记下来，所有会话马上按它重画 */
   setEnhance: (enhance: EnhanceLevel) => {
     if (enhance === state.enhance) return;
@@ -321,6 +447,13 @@ export const store = {
     if (localCursor === state.localCursor) return;
     saveLocal(LOCAL_CURSOR_KEY, localCursor ? "1" : "0");
     set({ localCursor });
+    for (const s of state.sessions.filter(isDesktop)) s.refreshCursor();
+  },
+  setSoftwareCursor: (softwareCursor: boolean) => {
+    if (softwareCursor === state.softwareCursor) return;
+    if (api.saveSoftwareCursor) void api.saveSoftwareCursor(softwareCursor).catch(console.warn);
+    else saveLocal(SOFTWARE_CURSOR_KEY, softwareCursor ? "1" : "0");
+    set({ softwareCursor });
     for (const s of state.sessions.filter(isDesktop)) s.refreshCursor();
   },
   /** 滚屏方式：记下来，下一次移动指针时生效 */
@@ -358,8 +491,9 @@ export const store = {
     set({
       sessions: [...state.sessions, s],
       view: s.id,
-      draft: { ...emptyDraft(), preset: state.draft.preset, mode: isDesktop(s) && s.viewOnly ? "viewOnly" : "desktop" },
-      recent: state.recent.filter((r) => r.code !== s.code || r.mode !== sessionMode(s)),
+      draft: { ...emptyDraft(), preset: state.draft.preset, resolution: state.draft.resolution,
+        mode: isDesktop(s) && (s.initialMode === "viewOnly" || s.extension) ? s.initialMode : "desktop" },
+      recent: state.recent.filter((r) => !sameDevice(r, s) || r.mode !== sessionMode(s)),
     }),
   /** 关闭会话标签（断开连接）。和浏览器一样，关掉当前标签后显示右边的，没有就显示左边的 */
   remove: (id: string) => {
@@ -371,14 +505,15 @@ export const store = {
     const settings = isDesktop(s) ? s.settings : null;
     const mode = sessionMode(s);
     const recent = [
-      { code: s.code, name: s.hostName, settings, mode },
-      ...state.recent.filter((r) => r.code !== s.code || r.mode !== mode),
+      { server: s.server, code: s.code, name: s.hostName, settings, mode, extension: isDesktop(s) ? s.extension : undefined },
+      ...state.recent.filter((r) => !sameDevice(r, s) || r.mode !== mode),
     ].slice(0, MAX_RECENT);
     let { view } = state;
     if (view === id || (view === "grid" && !sessions.some(isDesktop))) {
       view = sessions[idx]?.id ?? sessions[idx - 1]?.id ?? "home";
     }
-    set({ sessions, view, recent, immersive: view === state.view ? state.immersive : false });
+    const servers = activeLinks(state.servers, state.selectedServer, sessions);
+    set({ sessions, servers, view, recent, immersive: view === state.view ? state.immersive : false });
   },
   /** 拖动标签：把会话移到第 `to` 个（只在会话之间排序） */
   move: (id: string, to: number) => {
@@ -412,8 +547,9 @@ export function useStore<T>(select: (s: State) => T): T {
 
 /** 会话显示的名字：在我的设备里起过名字就用它，否则用对方的设备名，都没有就是控制码 */
 export function useSessionTitle(s: Session): string {
-  const alias = useStore((st) => st.devices.find((d) => d.code === s.code)?.alias ?? null);
-  return alias || s.hostName || fmtCode(s.code);
+  const alias = useStore((st) => st.devices.find((d) => sameDevice(d, s))?.alias ?? null);
+  const name = alias || s.hostName || fmtCode(s.code);
+  return s.kind === "terminal" && s.number !== null ? `#${s.number} · ${name}` : name;
 }
 
 /** 订阅单个会话的变化 */

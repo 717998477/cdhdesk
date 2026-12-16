@@ -1,6 +1,6 @@
-//! Wayland 被控端：每个确认了握手的控制端各自申请一次桌面门户授权。屏幕和输入必须在
+//! Wayland 被控端：每个确认了握手的控制端各有一个会话。默认向桌面门户申请，屏幕和输入必须在
 //! 同一个 RemoteDesktop 会话里；只有 ScreenCast 的桌面可以只看。绝不拿另一个控制端的
-//! 授权，也不在拒绝 / 撤销后改用 XWayland 或反复弹窗。
+//! 授权，也不在拒绝 / 撤销后换后端或反复弹窗。只有本机明确选择 wlr 才直接连合成器。
 //!
 //! GDBus 的信号交给订阅时的 GLib 主循环。单独开一条总线连接和一个线程，不依赖托盘的
 //! 主循环（headless_host 也能用）。会话丢掉接收端时关连接，连还没回答的授权对话框也会撤下。
@@ -17,6 +17,12 @@ use gio::{DBusCallFlags, DBusConnection, DBusConnectionFlags, DBusSignalFlags};
 use glib::Variant;
 use glib::variant::{Handle, ObjectPath};
 use tokio::sync::mpsc;
+
+use crate::config::wayland::{self, Grant, Mode};
+
+#[cfg(test)]
+mod portal_test;
+pub(crate) mod wlr;
 
 const BUS: &str = "org.freedesktop.portal.Desktop";
 const PATH: &str = "/org/freedesktop/portal/desktop";
@@ -39,22 +45,46 @@ pub fn active() -> bool {
     })
 }
 
-pub struct Portal {
+pub struct Sharing {
     pub view: Vec<StreamView>,
     pub audio: bool,
-    pub session: Option<Arc<Session>>,
+    pub session: Option<Share>,
     events: Option<mpsc::UnboundedReceiver<Event>>,
 }
 
+#[derive(Clone)]
+pub enum Share {
+    Portal(Arc<Session>),
+    Wlr(Arc<wlr::Desktop>),
+}
+
+impl Share {
+    pub fn displays(&self) -> Vec<DisplayInfo> {
+        match self {
+            Self::Portal(session) => session.displays(),
+            Self::Wlr(desktop) => desktop.displays.clone(),
+        }
+    }
+
+    pub fn devices(&self) -> u32 {
+        match self {
+            Self::Portal(session) => session.devices,
+            Self::Wlr(desktop) => desktop.devices(),
+        }
+    }
+}
+
 pub enum Event {
-    Started(Arc<Session>),
+    Waiting,
+    Started(Share),
+    Layout(Arc<wlr::Desktop>),
     /// 本机用户取消了授权，或从系统界面停止了共享
     Closed,
     /// 没有可用的门户、PipeWire 插件等
     Failed,
 }
 
-impl Portal {
+impl Sharing {
     pub fn new(view: Vec<StreamView>, audio: bool) -> Self {
         Self {
             view,
@@ -64,21 +94,20 @@ impl Portal {
         }
     }
 
-    pub fn confirmed(&mut self, view_only: bool) {
+    pub fn confirmed(&mut self, view_only: bool, controller: Option<[u8; 32]>) {
         let (tx, rx) = mpsc::unbounded_channel();
         self.events = Some(rx);
+        let mode = wayland::current();
         if let Err(e) = std::thread::Builder::new()
-            .name("airhand-portal".into())
+            .name("airhand-wayland".into())
             .spawn(move || {
-                let context = glib::MainContext::new();
-                let result = context.block_on(run(&tx, view_only));
-                if let Err(e) = result {
+                if let Err(e) = serve(&tx, view_only, controller, mode) {
                     tracing::warn!("can't share the Wayland desktop: {e:#}");
                     let _ = tx.send(Event::Failed);
                 }
             })
         {
-            tracing::warn!("can't start the portal thread: {e}");
+            tracing::warn!("can't start the Wayland thread: {e}");
         }
     }
 
@@ -86,19 +115,32 @@ impl Portal {
         let Some(rx) = &mut self.events else {
             return std::future::pending().await;
         };
-        let event = rx.recv().await.unwrap_or_else(|| {
-            // 监视线程异常退出也不能让已经授权的会话继续。
-            if self.session.is_some() {
-                Event::Closed
-            } else {
-                Event::Failed
-            }
-        });
-        if !matches!(event, Event::Started(_)) {
+        let event = match rx.recv().await {
+            // 监视线程异常退出、合成器断开等也不能让已经授权的会话继续。
+            None | Some(Event::Failed) if self.session.is_some() => Event::Closed,
+            other => other.unwrap_or(Event::Failed),
+        };
+        if matches!(event, Event::Closed | Event::Failed) {
             self.events = None;
         }
         event
     }
+}
+
+fn serve(
+    tx: &mpsc::UnboundedSender<Event>,
+    view_only: bool,
+    controller: Option<[u8; 32]>,
+    mode: Mode,
+) -> Result<()> {
+    if mode == Mode::Wlr && wlr::run(tx, view_only)? {
+        return Ok(());
+    }
+    if tx.send(Event::Waiting).is_err() {
+        return Ok(());
+    }
+    let remember = controller.filter(|_| mode == Mode::Remember);
+    glib::MainContext::new().block_on(run(tx, view_only, remember))
 }
 
 /// 选中的一块屏幕。门户的 size 是合成器的逻辑尺寸，和视频的像素尺寸可能不同。
@@ -278,7 +320,11 @@ fn token() -> Variant {
     format!("airhand_{:016x}", rand::random::<u64>()).to_variant()
 }
 
-async fn run(tx: &mpsc::UnboundedSender<Event>, view_only: bool) -> Result<()> {
+async fn run(
+    tx: &mpsc::UnboundedSender<Event>,
+    view_only: bool,
+    remember: Option<[u8; 32]>,
+) -> Result<()> {
     gstreamer::init()?;
     ensure!(
         gstreamer::ElementFactory::find("pipewiresrc").is_some(),
@@ -317,12 +363,18 @@ async fn run(tx: &mpsc::UnboundedSender<Event>, view_only: bool) -> Result<()> {
         biased;
         _ = tx.closed() => Ok(()),
         _ = end.recv() => { let _ = tx.send(Event::Closed); Ok(()) },
-        r = share(&bus, closed, view_only) => match r {
-            Ok(Some(session)) => {
+        r = share(&bus, closed, view_only, remember) => match r {
+            Ok(Some((session, grant))) => {
                 let handle = session.handle.clone();
-                let _ = tx.send(Event::Started(Arc::new(session)));
+                let _ = tx.send(Event::Started(Share::Portal(Arc::new(session))));
                 tokio::select! {
-                    _ = end.recv() => { let _ = tx.send(Event::Closed); }
+                    _ = end.recv() => {
+                        let _ = tx.send(Event::Closed);
+                        // 本机停止共享、门户退出：下一次需要重新批准。
+                        if let Some(grant) = grant && grant.replace(None).is_err() {
+                            tracing::warn!("can't forget the Wayland grant");
+                        }
+                    }
                     _ = tx.closed() => {
                         let _ = bus.call_sync(Some(BUS), &handle, SESSION, "Close", None, None,
                             DBusCallFlags::NONE, 1000, gio::Cancellable::NONE);
@@ -339,11 +391,33 @@ async fn run(tx: &mpsc::UnboundedSender<Event>, view_only: bool) -> Result<()> {
     result
 }
 
+fn persistence_supported(interface: &str, version: u32) -> bool {
+    matches!(interface, CAST if version >= 4) || matches!(interface, DESKTOP if version >= 2)
+}
+
+// 合并会话只能在 RemoteDesktop.SelectDevices 里传，不能再给 ScreenCast.SelectSources。
+fn persistence_options(
+    options: &mut HashMap<&str, Variant>,
+    interface: &str,
+    step: &str,
+    grant: Option<&Grant>,
+) {
+    if interface == step
+        && let Some(grant) = grant
+    {
+        options.insert("persist_mode", 2u32.to_variant());
+        if let Some(token) = &grant.token {
+            options.insert("restore_token", token.to_variant());
+        }
+    }
+}
+
 async fn share(
     bus: &DBusConnection,
     closed: mpsc::UnboundedSender<()>,
     view_only: bool,
-) -> Result<Option<Session>> {
+    remember: Option<[u8; 32]>,
+) -> Result<Option<(Session, Option<Grant>)>> {
     let devices = if view_only {
         0 // 只打开 ScreenCast，不请求键鼠权限。
     } else {
@@ -374,8 +448,20 @@ async fn share(
             let _ = closed.send(());
         },
     );
+    let grant = if let Some(key) = remember
+        && persistence_supported(interface, property(bus, interface, "version").unwrap_or(0))
+    {
+        Grant::take(&key, view_only, devices != 0).unwrap_or_else(|_| {
+            tracing::warn!("can't load the Wayland grant; requesting a fresh one-time share");
+            None
+        })
+    } else {
+        None
+    };
     if devices != 0 {
-        let options = HashMap::from([("types", devices.to_variant()), ("handle_token", token())]);
+        let mut options =
+            HashMap::from([("types", devices.to_variant()), ("handle_token", token())]);
+        persistence_options(&mut options, interface, DESKTOP, grant.as_ref());
         if request(
             bus,
             DESKTOP,
@@ -396,6 +482,7 @@ async fn share(
     if embedded {
         options.insert("cursor_mode", EMBEDDED.to_variant());
     }
+    persistence_options(&mut options, interface, CAST, grant.as_ref());
     if request(bus, CAST, "SelectSources", (&handle, options).to_variant())
         .await?
         .is_none()
@@ -431,18 +518,32 @@ async fn share(
             .map(|(node, props)| Stream::new(node, props))
             .collect(),
     };
+    if let Some(grant) = &grant
+        && let Some(token) = result.get("restore_token").and_then(Variant::str)
+        && grant.replace(Some(token)).is_err()
+    {
+        tracing::warn!("can't save the new Wayland grant");
+    }
     tracing::info!(
         screens = session.streams.len(),
         devices = session.devices,
         embedded,
         "Wayland desktop shared"
     );
-    Ok(Some(session))
+    Ok(Some((session, grant)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn portal_persistence_requires_the_right_interface_version() {
+        assert!(!persistence_supported(CAST, 3));
+        assert!(persistence_supported(CAST, 4));
+        assert!(!persistence_supported(DESKTOP, 1));
+        assert!(persistence_supported(DESKTOP, 2));
+    }
 
     #[test]
     fn portal_geometry_is_logical_and_optional() {
@@ -466,9 +567,10 @@ mod tests {
     #[tokio::test]
     #[ignore]
     async fn wayland_capture() {
-        let mut portal = Portal::new(Vec::new(), false);
-        portal.confirmed(false);
-        let Event::Started(session) = portal.next().await else {
+        let mut portal = Sharing::new(Vec::new(), false);
+        portal.confirmed(false, None);
+        assert!(matches!(portal.next().await, Event::Waiting));
+        let Event::Started(Share::Portal(session)) = portal.next().await else {
             panic!("no portal session")
         };
         println!(
@@ -476,7 +578,7 @@ mod tests {
             session.displays(),
             session.devices
         );
-        let source = crate::host::capture::Source::Wayland(session, 0);
+        let source = crate::host::capture::Source::Wayland(Share::Portal(session), 0);
         let sub = source.subscribe(30, 0, false);
         let slot = sub.slot();
         slot.wait_change(0, u64::MAX, Duration::from_secs(10), false);

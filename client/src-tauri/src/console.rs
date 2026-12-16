@@ -7,8 +7,8 @@
 //! * 地址里带着随机的令牌，只有控制台页面拿得到；还只接受控制台页面的 Origin：本机的其它程序、浏览器里的网页都连不上来；
 //! * 每条连接就是一个控制台，有自己的控制端服务和到中转服务器的连接（控制台自己显示它的状态）；关掉控制台时一起断开。
 //!   本机的被控端不受影响，一直运行；
-//! * 控制台里换了服务器设置（见 [`config::set_server`]）时断开：控制台马上重新连上来，用新的设置连服务器，
-//!   它的会话自己重试。
+//! * 每台中转服务器一条 WebSocket。只允许选择配置中已有的服务器，证书设置由 Rust 读取。
+//!   其他服务器的会话、二进制通道和会话编号互不影响。
 
 use std::net::Ipv4Addr;
 use std::sync::Arc;
@@ -61,6 +61,42 @@ impl Gate {
     }
 }
 
+/// 不带参数是主服务器。指定了附加服务器时，任何解析错误都不能回退到主服务器。
+fn target(req: &Request) -> Result<Option<String>, ()> {
+    let Some(query) = req.uri().query() else {
+        return Ok(None);
+    };
+    let url = tauri::Url::parse(&format!("ws://localhost/?{query}")).map_err(|_| ())?;
+    let mut pairs = url.query_pairs();
+    match pairs.next() {
+        Some((key, server)) if key == "relay" && !server.is_empty() && pairs.next().is_none() => {
+            Ok(Some(server.into_owned()))
+        }
+        _ => Err(()),
+    }
+}
+
+fn remember_relay(app: &AppHandle, server: &str, fingerprint: [u8; 32]) {
+    #[cfg(windows)]
+    {
+        let state = app.state::<AppState>();
+        if state.service_mode {
+            if let Err(e) = state.send_to_service(crate::winsvc::ipc::ToAgent::RememberRelay {
+                server: server.to_string(),
+                fingerprint,
+            }) {
+                warn!("can't send the relay certificate to the service: {e:?}");
+            }
+            return;
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = app;
+    if let Err(e) = config::relays::remember(server, &fingerprint) {
+        warn!("can't remember the relay certificate: {e:#}");
+    }
+}
+
 /// 开始监听，返回控制台连过来的地址 `ws://127.0.0.1:端口/令牌`
 pub async fn listen(app: AppHandle) -> std::io::Result<String> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
@@ -94,10 +130,14 @@ pub async fn listen(app: AppHandle) -> std::io::Result<String> {
 async fn connection(tcp: TcpStream, gate: Arc<Gate>, app: AppHandle) {
     // 输入事件、画面确认都是小消息，不能被 Nagle 算法攒着（本机回环也一样）
     let _ = tcp.set_nodelay(true);
+    let mut relay = None;
     // 拒绝时的回应是 tungstenite 定的类型
     #[allow(clippy::result_large_err)]
     let check = |req: &Request, res: Response| {
-        if gate.allows(req) {
+        if gate.allows(req)
+            && let Ok(selected) = target(req)
+        {
+            relay = selected;
             return Ok(res);
         }
         warn!(origin = ?req.headers().get(ORIGIN), "rejected a console connection");
@@ -118,10 +158,26 @@ async fn connection(tcp: TcpStream, gate: Arc<Gate>, app: AppHandle) {
     };
     let mut status = state.hub.subscribe();
     let mut links = config::watch_link();
+    let mut relays = config::relays::watch();
+    let link = if let Some(server) = &relay {
+        let handle = app.clone();
+        let Some(link) = config::relays::link(&relays.borrow_and_update(), server, move |s, fp| {
+            remember_relay(&handle, s, fp)
+        }) else {
+            return;
+        };
+        link
+    } else {
+        links.borrow_and_update().clone()
+    };
+    let choice = config::ServerChoice::of(&link);
+    let mut info = crate::app_info();
+    info.server.clone_from(&choice.server);
+    info.pinned = link.pinned();
     let setup = Setup {
-        link: links.borrow_and_update().clone(),
+        link,
         identity,
-        info: serde_json::to_value(crate::app_info()).unwrap_or_default(),
+        info: serde_json::to_value(info).unwrap_or_default(),
         // 控制台自己显示和服务器的连接，托盘只显示被控端的
         report: None,
         clipboard: Some(|| Box::new(clipboard::ClipSync::new())),
@@ -140,8 +196,10 @@ async fn connection(tcp: TcpStream, gate: Arc<Gate>, app: AppHandle) {
         },
         // 关掉了控制台：控制端服务和它的会话马上停下
         _ = status.wait_for(|s| !s.console) => {}
-        // 换了服务器设置：断开，控制台重新连上来时用新的
-        Ok(()) = links.changed() => info!("the relay server settings changed, reconnecting the console"),
+        _ = links.changed(), if relay.is_none() => info!("the primary relay changed"),
+        // 重命名、记下证书、编辑其他服务器都不需要重连。
+        _ = relays.wait_for(|list| !list.iter().any(|r| r.server == choice.server && r.fingerprint == choice.fingerprint)),
+            if relay.is_some() => info!("the selected relay changed"),
     }
 }
 
@@ -186,6 +244,19 @@ mod tests {
         assert!(!same(b"abc", b"abd"));
         assert!(!same(b"abc", b"abcd"));
         assert!(!same(b"", b"a"));
+    }
+
+    #[test]
+    fn relay_selection_never_falls_back_on_malformed_queries() {
+        let parse = |path: &str| target(&Request::builder().uri(path).body(()).unwrap());
+        assert_eq!(parse("/token"), Ok(None));
+        assert_eq!(
+            parse("/token?relay=%5B%3A%3A1%5D%3A4433"),
+            Ok(Some("[::1]:4433".into()))
+        );
+        assert!(parse("/token?relay=").is_err());
+        assert!(parse("/token?relay=a&relay=b").is_err());
+        assert!(parse("/token?server=a").is_err());
     }
 
     /// 只有带着令牌、从控制台页面发来的握手才接受

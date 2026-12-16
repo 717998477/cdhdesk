@@ -13,7 +13,10 @@ use airhand_link::host::{
     Acks, Admitted, Encoded, Outbox, Platform, Request, SendError, Senders, Start, serve,
 };
 use airhand_proto::SessionLane;
-use airhand_proto::session::{ByeReason, HostHello, HostMsg, InputEvent, Notice};
+use airhand_proto::handshake::{DeviceAction, SessionMode};
+use airhand_proto::session::{
+    ByeReason, DeviceActionStatus, HostHello, HostMsg, InputEvent, Notice, SystemAction,
+};
 use anyhow::{Result, bail};
 use bytes::Bytes;
 use serde_json::json;
@@ -32,6 +35,10 @@ pub async fn run(inc: Incoming, shared: Arc<Shared>) -> Result<()> {
         &*shared,
         video::QUEUE,
         audio::QUEUE,
+        |admitted, action| {
+            shared.admitted(id, ip, admitted);
+            std::future::ready(device_action(&shared, action))
+        },
         move |admitted, senders| {
             // 控制端确认了握手才在列表里显示它、提醒本机用户（Platform::confirmed）
             let view_only = admitted.mode == airhand_proto::handshake::SessionMode::ViewOnly;
@@ -41,6 +48,31 @@ pub async fn run(inc: Incoming, shared: Arc<Shared>) -> Result<()> {
         },
     )
     .await
+}
+
+/// 只提交 Android 无障碍服务已经声明可用的操作。手机不能直接重启、关机。
+fn device_action(shared: &Shared, action: DeviceAction) -> DeviceActionStatus {
+    use airhand_proto::session::Platform;
+    let action = match action {
+        DeviceAction::LockScreen => SystemAction::LockScreen,
+        DeviceAction::PowerMenu => SystemAction::PowerMenu,
+        DeviceAction::Restart | DeviceAction::Shutdown => return DeviceActionStatus::Unavailable,
+    };
+    let info = shared.info.lock().unwrap();
+    if *shared.view_only.borrow()
+        || info.platform != Platform::Android
+        || !info.input
+        || !info.actions.contains(&action)
+    {
+        return DeviceActionStatus::Unavailable;
+    }
+    drop(info);
+    let event = json!({ "type": "input", "events": [InputEvent::System { action }] });
+    if shared.events.push(event.to_string()) {
+        DeviceActionStatus::Accepted
+    } else {
+        DeviceActionStatus::Failed
+    }
 }
 
 /// 手机上的一个会话
@@ -158,12 +190,9 @@ impl Platform for Phone {
                 current_display: 0,
                 codecs: info.codecs.clone(),
                 platform: info.platform,
-                touch: !self.view_only && info.touch,
-                actions: if self.view_only {
-                    vec![]
-                } else {
-                    info.actions.clone()
-                },
+                // 设备能力不随观看模式变化；实际权限由 ViewOnly 消息控制。
+                touch: info.touch,
+                actions: info.actions.clone(),
                 // 只有一块屏幕：一路画面
                 shown: vec![0],
                 streams: 1,
@@ -190,8 +219,7 @@ impl Platform for Phone {
                 })))?;
             }
         }
-        sh.video
-            .subscribe(self.id, self.video.clone(), start.settings);
+        sh.video.set_settings(self.id, &self.video, start.settings);
         if start.audio {
             sh.audio
                 .subscribe(self.id, self.audio.clone(), self.out.clone());
@@ -202,9 +230,39 @@ impl Platform for Phone {
     async fn request(&mut self, req: Request) -> Result<()> {
         let sh = &self.shared;
         match req {
+            Request::ViewOnly(on) => {
+                self.view_only = on;
+                if let Some((_, a)) = &mut self.publish {
+                    a.mode = if on {
+                        SessionMode::ViewOnly
+                    } else {
+                        SessionMode::Desktop
+                    };
+                } else {
+                    if let Some(c) = sh
+                        .controllers
+                        .lock()
+                        .unwrap()
+                        .iter_mut()
+                        .find(|c| c.id == self.id)
+                    {
+                        c.view_only = on;
+                    }
+                    sh.report_controllers();
+                }
+                if on {
+                    sh.event(json!({ "type": "input", "events": [InputEvent::ReleaseAll] }));
+                } else if !sh.info.lock().unwrap().input {
+                    self.out
+                        .send(&HostMsg::Notice(Some(Notice::MissingPermissions {
+                            screen: false,
+                            input: true,
+                        })))?;
+                }
+            }
             // 晚到太久的输入已经换成了"释放所有按键"
             Request::Input(events) => sh.event(json!({ "type": "input", "events": events })),
-            Request::Settings(s) => sh.video.set_settings(self.id, s),
+            Request::Settings(s) => sh.video.set_settings(self.id, &self.video, s),
             Request::Keyframe(Some((0, after))) => sh.video.request_keyframe(self.id, Some(after)),
             Request::Keyframe(None) => sh.video.request_keyframe(self.id, None),
             // 手机只有一块屏幕、一路画面
@@ -223,7 +281,11 @@ impl Platform for Phone {
             // 手机不接控制端的麦克风：没有 Platform::mic，也不发 HostMsg::Mic，控制端不会显示麦克风
             Request::Mic(_) => {}
             // 手机被控端没有防窥模式和扩展屏：不发状态，控制端不会显示开关
-            Request::Privacy(_) | Request::Extend(_) => {}
+            Request::Privacy(_)
+            | Request::Extend(_)
+            | Request::OrientExtension(_)
+            | Request::VirtualDisplay(_)
+            | Request::HostMute(_) => {}
             // 手机开不了终端（Gate::terminal 默认不提供，终端会话进不来；终端的请求也不会到平台）
             Request::Terminal(_) => {}
         }
@@ -277,6 +339,52 @@ mod tests {
     use crate::host::{Host, HostConfig};
     use airhand_link::host::queue;
     use std::time::Duration;
+
+    #[test]
+    fn phone_actions_require_input_permission_and_platform_support() {
+        let cfg: HostConfig = serde_json::from_value(json!({
+            "server": "127.0.0.1:1", "version": "test", "displays": [], "codecs": [],
+            "input": false, "actions": ["lockScreen"]
+        }))
+        .unwrap();
+        let host = Host::start(cfg).unwrap();
+        let sh = &host.shared;
+        assert_eq!(
+            device_action(sh, DeviceAction::LockScreen),
+            DeviceActionStatus::Unavailable
+        );
+        sh.info.lock().unwrap().input = true;
+        host.call(r#"{"op":"viewOnly","on":true}"#).unwrap();
+        assert_eq!(
+            device_action(sh, DeviceAction::LockScreen),
+            DeviceActionStatus::Unavailable
+        );
+        host.call(r#"{"op":"viewOnly","on":false}"#).unwrap();
+        for action in [
+            DeviceAction::Restart,
+            DeviceAction::Shutdown,
+            DeviceAction::PowerMenu,
+        ] {
+            assert_eq!(device_action(sh, action), DeviceActionStatus::Unavailable);
+        }
+        assert_eq!(
+            device_action(sh, DeviceAction::LockScreen),
+            DeviceActionStatus::Accepted
+        );
+        sh.info.lock().unwrap().platform = airhand_proto::session::Platform::Ios;
+        assert_eq!(
+            device_action(sh, DeviceAction::LockScreen),
+            DeviceActionStatus::Unavailable
+        );
+        let input: Vec<_> = std::iter::from_fn(|| host.poll_event(Duration::ZERO))
+            .map(|s| serde_json::from_str::<serde_json::Value>(&s).unwrap())
+            .filter(|e| e["type"] == "input")
+            .collect();
+        assert_eq!(
+            input,
+            [json!({"type": "input", "events": [{"type":"system", "action":"lockScreen"}]})]
+        );
+    }
 
     #[tokio::test]
     async fn cancellation_releases_subscriptions() {
@@ -410,6 +518,10 @@ mod tests {
             .await
             .unwrap();
         assert!(bulk.try_recv().is_none());
+        phone.request(Request::ViewOnly(false)).await.unwrap();
+        assert_eq!(lists(&host)[0]["list"][0]["viewOnly"], false);
+        phone.request(Request::ViewOnly(true)).await.unwrap();
+        assert_eq!(lists(&host)[0]["list"][0]["viewOnly"], true);
         drop(phone);
         while let Some(event) = host.poll_event(Duration::ZERO) {
             let v: serde_json::Value = serde_json::from_str(&event).unwrap();

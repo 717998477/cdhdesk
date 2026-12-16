@@ -1,5 +1,5 @@
 // 桌面端把本机和连接表单并列；控制端没有被控服务，用相同位置展示最近连接。
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { api, type HostState } from "../lib/api";
 import { fmtCode, hostAction } from "../lib/actions";
 import { useT, type MsgKey } from "../lib/i18n";
@@ -8,8 +8,10 @@ import { store, useStore } from "../lib/store";
 import { AccountDevices } from "./AccountPanel";
 import { ConnectCard } from "./ConnectCard";
 import { DeviceList } from "./DeviceList";
-import { IconCheck, IconCopy, IconInfo, IconMonitor, IconRefresh, IconShieldCheck, IconWarn } from "./Icons";
+import { IconCheck, IconCopy, IconInfo, IconMonitor, IconRefresh, IconShieldCheck, IconTerminal, IconWarn } from "./Icons";
 import { PairingCode } from "./PairingCode";
+
+const LocalTerminals = lazy(() => import("./LocalTerminals"));
 
 export function HomeView() {
   const host = useStore((s) => s.host);
@@ -44,14 +46,38 @@ function ThisDevice({ host }: { host: HostState | null }) {
   const name = useStore((s) => s.app?.hostname);
   const status = hostStatus(host);
   const running = host?.runtime === "running";
+  const [viewing, setViewing] = useState(false);
+  const count = host?.terminals.length ?? 0;
+  useEffect(() => {
+    if (!count) setViewing(false);
+  }, [count]);
   return (
     <section className="card host-card" aria-labelledby="host-title">
       <header className="card-head">
         <h2 id="host-title" className="card-title"><IconMonitor size={21} />{t("host.title")}</h2>
         <span className={`status-pill ${status.tone}`}><span className="dot" />{t(status.label)}</span>
       </header>
-      {name && <p className="host-name ellipsis" title={name}>{name}</p>}
+      <div className="host-access">
+        {name && <p className="host-name ellipsis" title={name}>{name}</p>}
+        {running && host.viewOnly != null && (
+          <button className="text-btn" onClick={() => store.openSettings("host")}>
+            {t(host.viewOnly ? "host.accessView" : "host.accessControl")}
+          </button>
+        )}
+      </div>
       {running && host.controllers.length > 0 && <Controllers host={host} />}
+      {running && count > 0 && (
+        <>
+          <button className="ghost-btn small" onClick={() => setViewing(true)}>
+            <IconTerminal size={17} />{t("terminal.viewLocal", { n: count })}
+          </button>
+          {viewing && (
+            <Suspense fallback={<span className="spinner tiny" />}>
+              <LocalTerminals terminals={host.terminals} onClose={() => setViewing(false)} />
+            </Suspense>
+          )}
+        </>
+      )}
       {host && <HostAlerts host={host} />}
       {running && <Codes host={host} />}
       {running && host.controllers.length === 0 && (
@@ -87,11 +113,11 @@ function HostAlerts({ host }: { host: HostState }) {
           <span className="alert-text">{t("host.elsewhere")}</span>
         </div>
       )}
-      {host.permissions && (
+      {host.permissions && (!host.viewOnly || host.permissions.screen) && (
         <div className="alert warn stack" role="alert">
           <div className="alert-title">
             <IconWarn size={16} />
-            {t("host.perm.title")}
+            {t(host.viewOnly ? "host.perm.view" : "host.perm.title")}
           </div>
           {host.permissions.screen && (
             <div className="alert-row">
@@ -101,7 +127,7 @@ function HostAlerts({ host }: { host: HostState }) {
               </button>
             </div>
           )}
-          {host.permissions.input && (
+          {host.permissions.input && !host.viewOnly && (
             <div className="alert-row">
               <span>{t("host.perm.input")}</span>
               <button className="ghost-btn small" onClick={() => hostAction({ cmd: "openPermission", pane: "input" })}>
@@ -123,6 +149,7 @@ function HostAlerts({ host }: { host: HostState }) {
 
 function Codes({ host }: { host: HostState }) {
   const t = useT();
+  const primary = useStore((st) => st.servers.length > 1 ? st.servers[0].server : null);
   const { code, pairing } = host;
   const [copied, setCopied] = useState<"code" | "pairing" | "failed" | null>(null);
   useEffect(() => {
@@ -145,6 +172,7 @@ function Codes({ host }: { host: HostState }) {
       <div className="code-main">
         <div className="code-label">
           <span>{t("host.code")}</span>
+          {primary && <span className="field-hint ellipsis" title={primary}>{primary}</span>}
           <button className="icon-btn" title={t("host.newCode")} aria-label={t("host.newCode")} disabled={!code}
             onClick={() => store.setConfirm({ kind: "newCode" })}><IconRefresh size={16} /></button>
         </div>
@@ -210,6 +238,7 @@ function Controllers({ host }: { host: HostState }) {
                 {c.terminal && <span className="badge">{t("host.viaTerminal")}</span>}
                 {c.files && <span className="badge">{t("host.viaFiles")}</span>}
                 {c.application && <span className="badge">{t("connect.application")}</span>}
+                {c.extension && <span className="badge">{t("connect.extension")}</span>}
                 {c.viewOnly && <span className="badge">{t("connect.viewOnly")}</span>}
               </span>
               <span className="controller-sub">

@@ -32,7 +32,7 @@ class ShareFilesActivity : Activity() {
         val ok = send != null && uris.isNotEmpty() && ClipFiles.offer(this, uris, send)
         Toast.makeText(
             this,
-            if (ok) R.string.clip_files_offered else R.string.clip_files_no_target,
+            app.getText(if (ok) R.string.clip_files_offered else R.string.clip_files_no_target),
             Toast.LENGTH_LONG,
         ).show()
         finish()

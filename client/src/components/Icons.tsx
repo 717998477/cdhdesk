@@ -1,5 +1,6 @@
 // 内联线性图标（24×24，currentColor），不依赖任何图标库
 import type { SVGProps } from "react";
+import type { ToolbarEdge } from "../lib/toolbar";
 
 type P = SVGProps<SVGSVGElement> & { size?: number };
 
@@ -88,6 +89,10 @@ export const IconMonitor = (p: P) =>
       <path d="M8 20.5h8M12 16.5v4" />
     </>,
   );
+export const IconExtension = (p: P) => base(p, <>
+  <rect x="2" y="4" width="20" height="13" rx="2" />
+  <path d="M8 21h8M12 17v4M9 10.5h6M12 7.5v6" />
+</>);
 export const IconClose = (p: P) => base(p, <path d="M6 6l12 12M18 6L6 18" />);
 /** 放到单独的窗口里（弹出窗口） */
 export const IconPopOut = (p: P) =>
@@ -183,6 +188,11 @@ export const IconLock = (p: P) =>
   );
 export const IconExpand = (p: P) => base(p, <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />);
 export const IconShrink = (p: P) => base(p, <path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" />);
+export const IconToolbar = ({ edge, ...p }: P & { edge: ToolbarEdge }) =>
+  base(p, <>
+    <rect x="3" y="4" width="18" height="16" rx="2.5" />
+    <path strokeWidth={2.5} d={{ top: "M8 8h8", bottom: "M8 16h8", left: "M7 9v6", right: "M17 9v6" }[edge]} />
+  </>);
 export const IconPower = (p: P) => base(p, <path d="M12 3v8M6.4 6.6a8 8 0 1 0 11.2 0" />);
 export const IconRefresh = (p: P) =>
   base(p, <path d="M20 11a8 8 0 0 0-14.6-4.5M4 4v4h4M4 13a8 8 0 0 0 14.6 4.5M20 20v-4h-4" />);

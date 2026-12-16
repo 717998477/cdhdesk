@@ -3,6 +3,7 @@ package app.airhand.android.data
 import app.airhand.android.core.Codec
 import app.airhand.android.core.Preset
 import app.airhand.android.core.Quality
+import app.airhand.android.core.RoutePolicy
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -10,6 +11,27 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SettingsTest {
+    @Test fun routePreferenceDefaultsAndRoundTrips() {
+        assertEquals(RoutePolicy.AUTO, Settings.parse(JSONObject()).route)
+        assertEquals(RoutePolicy.AUTO, Settings.parse(JSONObject().put("route", "unknown")).route)
+        for (route in RoutePolicy.entries) {
+            assertEquals(route, Settings.parse(Settings(route = route).toJson()).route)
+        }
+    }
+
+    @Test fun languageFollowsSystemUnlessExplicitlyChosen() {
+        assertEquals(AppLanguage.SYSTEM, Settings.parse(JSONObject()).language)
+        assertEquals(AppLanguage.SYSTEM, Settings.parse(JSONObject().put("language", "unknown")).language)
+        assertEquals(AppLanguage.ENGLISH, AppLanguage.of("en-US"))
+        assertEquals(AppLanguage.CHINESE, AppLanguage.of("zh"))
+        assertEquals(AppLanguage.CHINESE, AppLanguage.of("zh-CN"))
+        for (language in AppLanguage.entries) {
+            val saved = Settings(language = language).toJson()
+            assertEquals(language, Settings.parse(saved).language)
+            assertEquals(language != AppLanguage.SYSTEM, saved.has("language"))
+        }
+    }
+
     @Test fun customQualityPreservesPreferencesAndMigratesOldPresets() {
         val old = Settings.parse(JSONObject().put("preset", "native").put("codec", "AV1"))
         assertEquals(Preset.NATIVE.quality(Codec.AV1), old.quality())
@@ -36,6 +58,21 @@ class SettingsTest {
         assertFalse(Settings.parse(JSONObject()).preferViewOnly)
         val viewer = Settings(preferViewOnly = true)
         assertEquals(viewer, Settings.parse(viewer.toJson()))
+        assertFalse(viewer.hostViewOnly)
+        val host = Settings(hostViewOnly = true)
+        assertEquals(host, Settings.parse(host.toJson()))
+        assertFalse(host.preferViewOnly)
+    }
+
+    @Test
+    fun tvDefaultsToAutoCropAndKeepsSavedModes() {
+        assertEquals(ScaleMode.AUTO, Settings().tvScale)
+        assertEquals(ScaleMode.AUTO, Settings.parse(JSONObject()).tvScale)
+        assertEquals(ScaleMode.AUTO, Settings.parse(JSONObject().put("tvScale", "unknown")).tvScale)
+        assertEquals(ScaleMode.FIT, Settings.parse(JSONObject().put("tvScale", "fit")).tvScale)
+        for (mode in ScaleMode.entries) {
+            assertEquals(mode, Settings.parse(Settings(tvScale = mode).toJson()).tvScale)
+        }
     }
 
     /** 拖动窗口时显示本地光标：默认打开（保存的设置里没有这一项也是打开），关掉之后记得住 */
@@ -73,7 +110,7 @@ class SettingsTest {
         assertEquals(600, Settings.parse(JSONObject().put("touchScrollSpeed", 600)).touchScrollSpeed)
     }
 
-    /** 顶部状态浮窗、自动旋转与双击浮标开关键盘：默认值与持久化 */
+    /** 顶部状态浮窗、自动旋转与双击侧边线开关键盘：默认值与持久化 */
     @Test
     fun displayAndInteractionPreferences() {
         val def = Settings()

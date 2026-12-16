@@ -9,6 +9,10 @@
 
 mod image;
 
+// Windows 隐私屏保接收的也是不可信的 RGBA8 PNG，复用尺寸、分配和格式检查。
+#[cfg(windows)]
+pub(crate) use image::decode as decode_png;
+
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -533,6 +537,10 @@ impl ClipSync {
 
 /// 控制端会话用它同步本机剪贴板（见 `airhand_link::controller::Frontend::Desktop`）
 impl airhand_link::controller::ClipboardSync for ClipSync {
+    fn reset(&mut self) {
+        *self = Self::new();
+    }
+
     fn poll(&mut self) -> Option<Clip> {
         ClipSync::poll(self)
     }

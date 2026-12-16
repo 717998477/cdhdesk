@@ -87,7 +87,7 @@ export function AccountDevices() {
   const sessionBusy = useStore((s) => s.draft.busy);
   const decoders = useStore((s) => s.decoders);
   const preset = useStore((s) => s.draft.preset);
-  const online = useStore((s) => s.server.state === "connected");
+  const online = useStore((s) => s.servers[0]?.status.state === "connected");
   const [user, setUser] = useState("");
   const [password, setPassword] = useState("");
   const [mode, setMode] = useState<"in" | "up">("in");

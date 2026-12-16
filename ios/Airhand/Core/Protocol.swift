@@ -77,11 +77,14 @@ enum Commands {
     /// `privacy`：要不要防窥模式（重连时带上现在的开关，对方一开始就保持着，它的屏幕不会在重连的间隙露出来）；
     /// `terminal`：终端会话（不要画面和声音，只开终端，见 TerminalSession.swift）
     static func connect(code: String, resume: String?, settings: Quality, hostKey: String?, pairing: String?, audio: Bool,
-                        privacy: Bool = false, terminal: Bool = false, viewOnly: Bool = false) -> JSON {
+                        privacy: Bool = false, terminal: Bool = false, viewOnly: Bool = false, extensionSize: ExtensionResolution? = nil,
+                        route: RoutePolicy = .auto) -> JSON {
         var c: JSON = ["cmd": "connect", "code": code, "resume": Resume.toJson(resume), "hostKey": hostKey ?? NSNull(),
                        "pairing": pairing ?? NSNull(), "settings": settings.json, "audio": audio, "privacy": privacy]
+        if route != .auto { c["route"] = route.rawValue }
         if terminal { c["terminal"] = true }
         if viewOnly { c["viewOnly"] = true }
+        if let size = extensionSize { c["extension"] = ["width": size.width, "height": size.height] }
         return c
     }
 
@@ -90,18 +93,30 @@ enum Commands {
     static func keyframe(_ sid: UInt32) -> JSON { cmd("keyframe", sid) }
     static func display(_ sid: UInt32, _ index: Int) -> JSON { var c = cmd("display", sid); c["index"] = index; return c }
     static func audio(_ sid: UInt32, _ on: Bool) -> JSON { var c = cmd("audio", sid); c["enabled"] = on; return c }
+    static func hostMute(_ sid: UInt32, _ on: Bool) -> JSON { var c = cmd("hostMute", sid); c["on"] = on; return c }
+    static func viewOnly(_ sid: UInt32, _ on: Bool) -> JSON { var c = cmd("viewOnly", sid); c["on"] = on; return c }
     static func mic(_ sid: UInt32, _ on: Bool) -> JSON { var c = cmd("mic", sid); c["enabled"] = on; return c }
     /// 打开 / 关闭对方的防窥模式（对方说过它的状态之后才有用，见 `RemoteSession.setPrivacy`）
     static func privacy(_ sid: UInt32, _ on: Bool) -> JSON { var c = cmd("privacy", sid); c["on"] = on; return c }
     static func extend(_ sid: UInt32, _ on: Bool) -> JSON { var c = cmd("extend", sid); c["on"] = on; return c }
+    static func orientExtension(_ sid: UInt32, _ landscape: Bool) -> JSON {
+        var c = cmd("orientExtension", sid); c["landscape"] = landscape; return c
+    }
+    static func virtualDisplay(_ sid: UInt32, _ size: ExtensionResolution, _ scale: Int) -> JSON {
+        var c = cmd("virtualDisplay", sid)
+        let settings: JSON = ["width": size.width, "height": size.height, "follow": size.follow, "scale": scale]
+        c["settings"] = settings
+        return c
+    }
     static func clipboard(_ sid: UInt32, _ text: String) -> JSON { var c = cmd("clipboard", sid); c["text"] = text; return c }
     static func disconnect(_ sid: UInt32) -> JSON { cmd("disconnect", sid) }
 
     // ── 远程终端（见 TerminalSession.swift 和 Rust 的 airhand_proto::terminal）──
 
     /// 开第 `term` 个终端。`resume`：接回断线前的那个（对方给的凭证，收到了哪里）
-    static func terminalOpen(_ sid: UInt32, _ term: Int, cols: Int, rows: Int, resume: (token: String, offset: Int64)?) -> JSON {
-        var c = cmd("terminalOpen", sid)
+    static func terminalOpen(_ sid: UInt32, _ term: Int, cols: Int, rows: Int, resume: (token: String, offset: Int64)?, screen: Int64? = nil) -> JSON {
+        var c = cmd(screen == nil ? "terminalOpen" : "openScreen", sid)
+        if let screen { c["screen"] = screen }
         c["term"] = term
         c["size"] = ["cols": cols, "rows": rows]
         c["resume"] = resume.map { ["token": $0.token, "offset": $0.offset] as JSON } ?? NSNull()
@@ -216,6 +231,13 @@ final class InputSender {
         } else if schedule {
             queue.asyncAfter(deadline: .now() + .milliseconds(8)) { self.flush() }
         }
+    }
+
+    func clear() {
+        lock.lock()
+        pending.removeAll()
+        scheduled = false
+        lock.unlock()
     }
 
     private func flush() {

@@ -2,18 +2,8 @@ import Foundation
 import Observation
 import UIKit
 
-/// 远程终端（终端会话，见 Rust 的 `airhand_proto::terminal`）：不传画面，在对方电脑上开一个终端，用 xterm.js 显示
-/// （TerminalWebView）。和桌面控制台的 `client/src/lib/terminal.ts`、Android 的 TerminalSession.kt 是同一套做法。
-///
-/// * 连接、断线重连、等对方上线和 RemoteSession 一样（重连凭证、配对码），只是连接选项里带着 `terminal`：
-///   对方不采集画面。第一次就没连上（控制码不对、要配对码、对方没开远程终端……）是 `.failed`，回到首页说明原因；
-/// * 会话断了（网络断了）对方把终端留着（最多 30 分钟）、里面的程序照常运行；重连之后带着对方给的凭证（token）和
-///   收到了哪里再开，就接回原来的终端，断开期间的输出补上；
-/// * 流量控制：页面里的 xterm 处理完一段输出才确认（terminalAck）。对方发出去、没确认的输出有上限，
-///   `cat` 大文件时输出不会在中间越积越多，Ctrl+C 也马上起作用。
-///
-/// 连接在自己的线程上；终端的状态（开着第几个、收到了哪里……）都在主线程上改，和页面的消息一个顺序。
-/// 同一时间一个终端会话（和远程画面的会话互不影响），属于整个应用：离开终端界面再回来还是它。
+/// 一台电脑一条连接。每个标签独立持有 Rust 终端屏幕、重连位置和流量窗口。
+/// pump 所在的线程解析终端输出，主线程只收到处理后的字节数、响铃和应答。
 @Observable
 final class TerminalSession {
     /// 终端现在怎么样（会话连着的时候）：正在开 / 接回、开着、里面的程序退出了、开不了
@@ -25,7 +15,7 @@ final class TerminalSession {
         var detail: String?
     }
 
-    /// 页面上的手势，界面来处理
+    /// 画布上的手势，界面来处理
     enum Gesture { case tap, longPress, bell }
 
     let code: String
@@ -38,13 +28,56 @@ final class TerminalSession {
     private(set) var rttMs: Double?
     /// 安全码（连上之后才有）：对方屏幕上显示的是同一个
     private(set) var safety: String?
-    private(set) var termState: TermState = .opening
-    /// 里面的程序的退出码（`.exited`，不知道时为 nil）
-    private(set) var exitCode: Int?
-    private(set) var termError: TermError?
+    @Observable
+    final class Tab: Identifiable {
+        let id: Int
+        var label: String
+        var unread = false
+        var state: TermState = .opening
+        var exitCode: Int?
+        var error: TermError?
+        var screen: Int64
+        @ObservationIgnored var cols: Int
+        @ObservationIgnored var rows: Int
+        @ObservationIgnored var term = 0
+        @ObservationIgnored var token: String?
+        @ObservationIgnored var received: Int64 = 0
+        @ObservationIgnored var replay: Int64 = 0
+        @ObservationIgnored var acked: Int64 = 0
+        @ObservationIgnored var ack: DispatchWorkItem?
+        @ObservationIgnored var timeout: DispatchWorkItem?
+
+        init(_ number: Int, cols: Int, rows: Int) {
+            id = number
+            label = "#\(number)"
+            self.cols = cols
+            self.rows = rows
+            screen = Native.screenCreate(cols, rows)
+        }
+
+        func cancelTimers() {
+            ack?.cancel()
+            ack = nil
+            timeout?.cancel()
+            timeout = nil
+        }
+
+        func dispose() {
+            cancelTimers()
+            Native.screenRelease(screen)
+            screen = 0
+        }
+    }
+
+    static let maxTabs = 8
+    private(set) var tabs: [Tab]
+    private(set) var active: Tab
+    var termState: TermState { active.state }
+    var exitCode: Int? { active.exitCode }
+    var termError: TermError? { active.error }
     private(set) var fontSize: Int
-    /// 显示终端的页面：会话一开始就建好，界面只是把它放进来。页面的进程没了时换一个新的（`pageGone`），界面跟着换
-    private(set) var web: TerminalWebView
+    @ObservationIgnored var refresh: (() -> Void)?
+    @ObservationIgnored var presented = false
 
     @ObservationIgnored var onPhase: ((RemoteSession.Phase) -> Void)?
     @ObservationIgnored var onGesture: ((Gesture) -> Void)?
@@ -68,20 +101,8 @@ final class TerminalSession {
 
     // ── 终端的状态（主线程）──
 
-    /// 这个会话里的终端的编号（每开一次、接回一次加一）
-    @ObservationIgnored private var termId = 0
-    /// 接回终端用的凭证（对方开好时给的）
-    @ObservationIgnored private var token: String?
-    /// 交给页面的输出到了哪里（下一个字节的位置）：接回终端时从这里接着要
-    @ObservationIgnored private var received: Int64 = 0
-    /// 页面量出来的终端大小（字符数），还没量时是 0
-    @ObservationIgnored private var cols = 0
-    @ObservationIgnored private var rows = 0
-    @ObservationIgnored private var openTimeout: DispatchWorkItem?
-    /// 软键盘挡住了页面底下多高（点）
-    @ObservationIgnored private var inset = 0
-    /// 新的页面量出大小之后让程序重画（`pageGone`）
-    @ObservationIgnored private var redraw = false
+    @ObservationIgnored private var nextTerm = 0
+    @ObservationIgnored private var nextNumber = 1
 
     /// 终端会话用不上画质，Rust 那边要一个：按默认的
     private static let settings = Quality(fps: 30, kbps: 4000, maxShort: 1080, adaptive: true, codec: .h264)
@@ -89,8 +110,6 @@ final class TerminalSession {
     static let maxPaste = 512 * 1024
     /// 一条输入最多这么多个字（长的粘贴分几条发）
     private static let inputChunk = 16 * 1024
-    /// "复制文字"最多拿最近这么多行
-    private static let copyLines = 2000
     static let fontRange = 8...28
 
     init(app: AppModel, code: String, pairing: String?) {
@@ -105,13 +124,35 @@ final class TerminalSession {
         hostOs = saved?.hostOs ?? ""
         let font = min(max(app.settings.terminalFont, Self.fontRange.lowerBound), Self.fontRange.upperBound)
         fontSize = font
-        web = TerminalWebView(fontSize: font)
-        wire(web)
+        let b = UIScreen.main.bounds
+        let tab = Tab(1, cols: min(max(Int((b.width - 8) / (CGFloat(font) * 0.6)), 20), 500),
+                      rows: min(max(Int((b.height - 220) / (CGFloat(font) * 1.3)), 5), 300))
+        tabs = [tab]
+        active = tab
     }
 
-    private func wire(_ w: TerminalWebView) {
-        w.onMessage = { [weak self] m in self?.pageMessage(m) }
-        w.onGone = { [weak self] in self?.pageGone() }
+    func select(_ tab: Tab) {
+        guard !closed, tabs.contains(where: { $0 === tab }) else { return }
+        tab.unread = false
+        active = tab
+    }
+
+    func addTab() {
+        guard !closed, nextTerm > 0, phase == .live, tabs.count < Self.maxTabs else { return }
+        nextNumber += 1
+        let tab = Tab(nextNumber, cols: active.cols, rows: active.rows)
+        tabs.append(tab)
+        select(tab)
+        open(tab)
+    }
+
+    func closeTab(_ tab: Tab) {
+        guard !closed, let index = tabs.firstIndex(where: { $0 === tab }) else { return }
+        if tab.state == .open { command { Commands.terminalClose($0, tab.term) } }
+        if tabs.count == 1 { app?.closeTerminal(self); return }
+        tabs.remove(at: index)
+        if active === tab { select(tabs[min(index, tabs.count - 1)]) }
+        tab.dispose()
     }
 
     func start() {
@@ -171,8 +212,9 @@ final class TerminalSession {
             if closed { break }
             let h = client.handle
             // 终端会话用不上画质和声音（对方不采集画面）
+            let route = DispatchQueue.main.sync { app?.settings.route ?? .auto }
             let cmd = Commands.connect(code: code, resume: resume, settings: Self.settings, hostKey: hostKey, pairing: pairing,
-                                       audio: false, terminal: true)
+                                       audio: false, terminal: true, route: route)
             let r = Json.parse(Native.ctlCall(h, Json.string(cmd))) ?? ["err": ["kind": "failed", "detail": "bad reply"]]
             if closed {
                 if let ok = r.obj("ok"), let s = ok.int("sid") { _ = Native.ctlCall(h, Json.string(Commands.disconnect(UInt32(s)))) }
@@ -189,7 +231,6 @@ final class TerminalSession {
                     // 对方断开了我们、换了控制码：终端也结束了，凭证不再有用
                     if end.problem.kind == "kicked" || end.problem.kind == "codeChanged" {
                         resume = nil
-                        ui { self.token = nil }
                     }
                     setPhase(.ended(end.problem))
                     break
@@ -263,7 +304,15 @@ final class TerminalSession {
             if !os.isEmpty { self.hostOs = os }
             // 和桌面一样：只记下这台电脑和重连凭证
             self.app?.devices.connected(code: self.code, name: name, os: os, resume: r, hostKey: key)
-            self.openTerminal()
+            if self.nextTerm == 0 {
+                // 新页面先等被控端的列表；旧版不会发列表。
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+                    guard let self, self.handle == h, self.sid == Int64(s) else { return }
+                    self.restore([])
+                }
+            } else {
+                self.tabs.forEach { self.open($0) }
+            }
         }
         setPhase(.live)
         Log.info("terminal session connected to \(code) (\(name), \(os))")
@@ -296,243 +345,198 @@ final class TerminalSession {
             let name = e.str("hostname") ?? ""
             ui {
                 self.platform = p
-                // 对方是 Windows：输出来自 ConPTY（换行、改大小时的重排由它做）
-                self.web.call("windows", p == .windows)
                 if !name.isEmpty, self.saved?.alias.isEmpty != false { self.hostName = name }
             }
         case "stats":
             let rtt = e.dbl("rttMs")
             ui { self.rttMs = rtt }
-        case "terminalOpened":
-            let term = e.int("term") ?? 0
-            let tok = e.str("token") ?? ""
-            let offset = (e["offset"] as? NSNumber)?.int64Value ?? 0
-            let resumed = e.bool("resumed")
-            ui { self.onOpened(term, tok, offset, resumed) }
-        case "terminalOutput":
-            let term = e.int("term") ?? 0
-            let data = e.str("data") ?? ""
-            let bytes = (e["bytes"] as? NSNumber)?.int64Value ?? 0
-            ui { self.onOutput(term, data, bytes) }
-        case "terminalExited":
-            let term = e.int("term") ?? 0
-            let code = e.int("code")
-            ui { self.onExited(term, code) }
-        case "terminalFailed":
-            let term = e.int("term") ?? 0
-            let error = e.str("error").flatMap { $0.isEmpty ? nil : $0 } ?? "unavailable"
-            let err = TermError(error: error, detail: e.str("detail"))
-            ui { self.onFailed(term, err) }
+        case "terminalAvailable":
+            let tokens = (e["terminals"] as? [JSON] ?? []).prefix(Self.maxTabs).compactMap { $0.str("token") }
+            let connectedSid = sid
+            ui { if self.sid == connectedSid { self.restore(tokens) } }
+        case "terminalOpened", "terminalUpdate", "terminalExited", "terminalFailed":
+            guard let term = e.int("term") else { return }
+            ui {
+                if let tab = self.tabs.first(where: { $0.term == term }) { self.event(e, tab) }
+            }
         default: break
         }
     }
 
     // ───────────────────────────── 终端（主线程）─────────────────────────────
 
-    /// 会话连上了：开终端，断线前开着的就接回来。程序退出了、开不了的不再开（用户点"重新打开"才开新的）
-    private func openTerminal() {
-        guard sid >= 0, termState != .exited, termState != .failed else { return }
-        termState = .opening
-        termId += 1
-        let id = termId
-        let (c, r) = size()
-        let back: (token: String, offset: Int64)? = token.map { (token: $0, offset: received) }
-        command { Commands.terminalOpen($0, id, cols: c, rows: r, resume: back) }
-        openTimeout?.cancel()
-        let w = DispatchWorkItem { [weak self] in
-            guard let self, self.termId == id, self.termState == .opening, self.sid >= 0 else { return }
-            // 对方的 Airhand 多半太旧，不认识终端的消息
-            self.termError = TermError(error: "unavailable", detail: "no answer (the remote Airhand may be too old for terminals)")
-            self.termState = .failed
+    /// 新页面恢复这个控制端留在被控端的标签；网络重连时沿用现有屏幕和字节位置。
+    private func restore(_ tokens: [String]) {
+        guard !closed, nextTerm == 0, sid >= 0 else { return }
+        for _ in tokens.dropFirst() {
+            nextNumber += 1
+            tabs.append(Tab(nextNumber, cols: active.cols, rows: active.rows))
         }
-        openTimeout = w
+        for (tab, token) in zip(tabs, tokens) { tab.token = token }
+        tabs.forEach { open($0) }
+    }
+
+    /// 标签 id 不变；线上的 term 每次重新分配，过期的消息不再匹配。
+    private func open(_ tab: Tab) {
+        guard sid >= 0, tab.screen != 0, tab.state != .exited, tab.state != .failed else { return }
+        tab.cancelTimers()
+        tab.state = .opening
+        nextTerm += 1
+        let id = nextTerm
+        tab.term = id
+        let back = tab.token.map { (token: $0, offset: tab.received) }
+        command { Commands.terminalOpen($0, id, cols: tab.cols, rows: tab.rows, resume: back, screen: tab.screen) }
+        let w = DispatchWorkItem { [weak self, weak tab] in
+            guard let self, let tab, tab.term == id, tab.state == .opening, self.sid >= 0 else { return }
+            tab.error = TermError(error: "unavailable", detail: "no answer (the remote Airhand may be too old for terminals)")
+            tab.state = .failed
+        }
+        tab.timeout = w
         DispatchQueue.main.asyncAfter(deadline: .now() + 15, execute: w)
     }
 
-    /// 终端的大小：页面量出来的；还没量（终端界面还没打开）时按屏幕的大小估一个，打开之后再改
-    private func size() -> (Int, Int) {
-        if cols > 0, rows > 0 { return (cols, rows) }
-        let b = UIScreen.main.bounds
-        let font = Double(fontSize)
-        // 等宽字大约 0.6 个字号宽，一行大约 1.3 个字号高；上下还有状态栏、标题栏、快捷键栏
-        let c = Int((Double(b.width) - 8) / (font * 0.6))
-        let r = Int((Double(b.height) - 190) / (font * 1.3))
-        return (min(max(c, 20), 500), min(max(r, 5), 300))
-    }
-
-    private func onOpened(_ term: Int, _ tok: String, _ offset: Int64, _ resumed: Bool) {
-        guard term == termId else { return }
-        if resumed && offset > received {
-            // 断开太久，中间有一段输出对方没留住
-            web.call("note", L.t("terminal_gap"))
-        } else if !resumed && token != nil {
-            // 原来的终端已经不在了，这是新开的
-            web.call("note", L.t("terminal_new_shell"))
-        }
-        openTimeout?.cancel()
-        token = tok
-        received = offset
-        web.call("begin", termId, offset)
-        termState = .open
-        // 对方开的时候按的是那时的大小：期间可能变了
-        sendResize()
-    }
-
-    private func onOutput(_ term: Int, _ data: String, _ bytes: Int64) {
-        guard term == termId else { return }
-        received += bytes
-        web.call("write", data, received, termId)
-    }
-
-    private func onExited(_ term: Int, _ code: Int?) {
-        guard term == termId else { return }
-        exitCode = code
-        termState = .exited
-        token = nil
-    }
-
-    private func onFailed(_ term: Int, _ err: TermError) {
-        guard term == termId else { return }
-        openTimeout?.cancel()
-        if err.error == "expired", token != nil {
-            // 要接回的终端不在了（断开太久、对方重启过）：开一个新的
-            token = nil
-            web.call("note", L.t("terminal_expired"))
-            openTerminal()
-            return
-        }
-        termError = err
-        termState = .failed
-    }
-
-    /// 程序退出了 / 开不了之后，开一个新的终端
-    func restart() {
-        token = nil
-        exitCode = nil
-        termError = nil
-        termState = .opening
-        web.call("reset")
-        openTerminal()
-    }
-
-    private func sendResize() {
-        guard sid >= 0, termState == .open, cols > 0, rows > 0 else { return }
-        let (id, c, r) = (termId, cols, rows)
-        command { Commands.terminalResize($0, id, cols: c, rows: r) }
-    }
-
-    // ── 页面发来的（主线程）──
-
-    private func pageMessage(_ m: JSON) {
-        switch m.str("t") {
-        case "ready":
-            if m.bool("measured") { onSize(m.int("cols") ?? 0, m.int("rows") ?? 0) }
-        case "data":
-            if let d = m.str("d"), !d.isEmpty { onData(d) }
-        case "size":
-            onSize(m.int("cols") ?? 0, m.int("rows") ?? 0)
-        case "ack":
-            let term = m.int("term") ?? 0
-            let offset = (m["offset"] as? NSNumber)?.int64Value ?? 0
-            guard term == termId, sid >= 0, termState == .open else { return }
-            command { Commands.terminalAck($0, term, offset) }
-        case "tap": onGesture?(.tap)
-        case "longPress": onGesture?(.longPress)
-        case "bell": onGesture?(.bell)
-        case "font":
-            if let s = m.int("size") { fontChanged(s) }
+    private func event(_ e: JSON, _ tab: Tab) {
+        switch e.str("type") {
+        case "terminalOpened":
+            guard tab.state == .opening else { return }
+            tab.cancelTimers()
+            let offset = (e["offset"] as? NSNumber)?.int64Value ?? 0
+            if e.bool("resumed"), offset > tab.received { app?.show("\(tab.label) · " + L.t("terminal_gap")) }
+            if !e.bool("resumed"), tab.token != nil { app?.show("\(tab.label) · " + L.t("terminal_new_shell")) }
+            tab.token = e.str("token")
+            if tab.label == "#\(tab.id)", let number = e.int("number") { tab.label = "#\(number)" }
+            tab.replay = (e["replay"] as? NSNumber)?.int64Value ?? 0
+            tab.received = offset
+            tab.acked = offset
+            tab.state = .open
+            sendResize(tab)
+        case "terminalUpdate":
+            guard tab.state == .open else { return }
+            tab.received += (e["bytes"] as? NSNumber)?.int64Value ?? 0
+            if tab.received - tab.acked >= 32 * 1024 {
+                tab.ack?.cancel()
+                acknowledge(tab)
+            } else if tab.ack == nil {
+                let term = tab.term
+                let w = DispatchWorkItem { [weak self, weak tab] in
+                    if let tab, tab.term == term, tab.state == .open { self?.acknowledge(tab) }
+                }
+                tab.ack = w
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.03, execute: w)
+            }
+            if tab.received > tab.replay, let reply = e.str("reply"), !reply.isEmpty { send(reply, tab) }
+            if tab === active {
+                refresh?()
+                if e.bool("bell") { onGesture?(.bell) }
+            } else if !tab.unread {
+                tab.unread = true
+            }
+        case "terminalExited":
+            tab.cancelTimers()
+            tab.token = nil
+            tab.exitCode = e.int("code")
+            tab.state = .exited
+        case "terminalFailed":
+            tab.cancelTimers()
+            let error = e.str("error") ?? "unavailable"
+            if error == "expired" { tab.token = nil }
+            tab.error = TermError(error: error, detail: e.str("detail"))
+            tab.state = .failed
         default: break
         }
     }
 
-    private func onData(_ d: String) {
-        guard sid >= 0, termState == .open else { return }
-        let id = termId
-        var rest = Substring(d)
+    private func acknowledge(_ tab: Tab) {
+        tab.ack = nil
+        tab.acked = tab.received
+        command { Commands.terminalAck($0, tab.term, tab.received) }
+    }
+
+    /// 程序退出了 / 开不了之后，开一个新的终端
+    func restart(_ tab: Tab) {
+        guard !closed, tab.screen != 0 else { return }
+        tab.dispose()
+        tab.screen = Native.screenCreate(tab.cols, tab.rows)
+        tab.token = nil
+        tab.received = 0
+        tab.exitCode = nil
+        tab.error = nil
+        tab.state = .opening
+        open(tab)
+    }
+
+    private func sendResize(_ tab: Tab) {
+        guard tab.state == .open else { return }
+        command { Commands.terminalResize($0, tab.term, cols: tab.cols, rows: tab.rows) }
+    }
+
+    func resize(_ cols: Int, _ rows: Int) {
+        let tab = active
+        guard !closed, cols != tab.cols || rows != tab.rows else { return }
+        tab.cols = cols
+        tab.rows = rows
+        _ = Native.screenAction(tab.screen, ["op": "resize", "cols": cols, "rows": rows])
+        sendResize(tab)
+        refresh?()
+    }
+
+    private func send(_ d: String, _ tab: Tab) {
+        guard sid >= 0, tab.state == .open else { return }
+        var rest = d.unicodeScalars[...]
         while !rest.isEmpty {
-            let part = String(rest.prefix(Self.inputChunk))
-            rest = rest.dropFirst(part.count)
-            command { Commands.terminalInput($0, id, part) }
+            let end = rest.index(rest.startIndex, offsetBy: Self.inputChunk, limitedBy: rest.endIndex) ?? rest.endIndex
+            let part = String(rest[..<end])
+            rest = rest[end...]
+            command { Commands.terminalInput($0, tab.term, part) }
         }
     }
 
-    private func onSize(_ c: Int, _ r: Int) {
-        guard c > 0, r > 0 else { return }
-        cols = c
-        rows = r
-        if redraw, r > 1, sid >= 0, termState == .open {
-            // 大小变一下（再变回来）：程序收到 SIGWINCH 会重画整个屏幕
-            redraw = false
-            let id = termId
-            command { Commands.terminalResize($0, id, cols: c, rows: r - 1) }
-        }
-        sendResize()
+    private func input(_ action: JSON) {
+        guard !closed, sid >= 0, phase == .live, active.state == .open else { return }
+        send(Native.screenAction(active.screen, action), active)
+        refresh?()
     }
 
-    private func fontChanged(_ size: Int) {
-        let s = min(max(size, Self.fontRange.lowerBound), Self.fontRange.upperBound)
-        fontSize = s
-        if app?.settings.terminalFont != s { app?.settings.terminalFont = s }
-    }
-
-    /// 页面的进程没了（系统在后台收回了内存、崩溃了）：换一个新的页面，终端照常。之前显示的没了，交给旧页面、
-    /// 还没确认的输出也没了：都确认掉（不然对方的窗口满了就不再发），再让终端里的程序重画一遍
-    private func pageGone() {
-        guard !closed else { return }
-        Log.warn("the terminal page is gone, starting a new one")
-        let old = web
-        let w = TerminalWebView(fontSize: fontSize)
-        wire(w)
-        web = w
-        old.release()
-        w.call("windows", platform == .windows)
-        w.call("inset", inset)
-        w.call("note", L.t("terminal_redrawn"))
-        w.call("begin", termId, received)
-        if sid >= 0, termState == .open {
-            let (id, at) = (termId, received)
-            command { Commands.terminalAck($0, id, at) }
-            redraw = true
-        }
-    }
-
-    // ───────────────────────────── 输入（界面调用，主线程）─────────────────────────────
-
-    /// 快捷键栏 / 外接键盘的特殊键（W3C 的 KeyboardEvent.key，见 client/mobile-terminal/keys.js）
     func key(_ name: String, ctrl: Bool = false, alt: Bool = false, shift: Bool = false) {
-        web.call("key", name, ["ctrl": ctrl, "alt": alt, "shift": shift])
+        let mods = (ctrl ? 4 : 0) + (alt ? 2 : 0) + (shift ? 1 : 0)
+        input(["op": "key", "name": name, "mods": mods])
     }
 
     /// 软键盘 / 外接键盘打的字
     func text(_ s: String, ctrl: Bool = false, alt: Bool = false) {
         guard !s.isEmpty else { return }
-        web.call("text", s, ["ctrl": ctrl, "alt": alt, "shift": false])
+        input(["op": "text", "text": s, "mods": (ctrl ? 4 : 0) + (alt ? 2 : 0)])
     }
 
-    /// 粘贴（太长的截掉：本机和对方之间的队列放不下）
     func paste(_ s: String) {
         guard !s.isEmpty else { return }
-        web.call("paste", String(s.prefix(Self.maxPaste)))
+        guard s.utf16.count <= Self.maxPaste else { app?.show(L.t("terminal_too_long")); return }
+        input(["op": "paste", "text": s, "enter": false])
     }
 
     func setFont(_ size: Int) {
         let s = min(max(size, Self.fontRange.lowerBound), Self.fontRange.upperBound)
-        web.call("font", s)
-        fontChanged(s)
+        if fontSize != s { fontSize = s }
+        if app?.settings.terminalFont != s { app?.settings.terminalFont = s }
     }
 
-    /// 软键盘挡住的高度（点，就是页面的 CSS 像素）：终端不改大小，页面把光标所在的行挪到键盘上面
-    func setInset(_ points: Int) {
-        guard points != inset else { return }
-        inset = points
-        web.call("inset", points)
+    func scroll(_ lines: Int, x: Int, y: Int) {
+        input(["op": "scroll", "lines": lines, "x": max(0, x), "y": max(0, y)])
     }
 
     /// 回到最新的输出
-    func scrollToBottom() { web.call("bottom") }
+    func scrollToBottom() { input(["op": "bottom"]) }
 
     /// 最近的输出的文字（"复制文字"）
-    func copyText(_ done: @escaping (String) -> Void) { web.copyText(Self.copyLines, done) }
+    func copyText(_ done: @escaping (String) -> Void) {
+        let screen = active.screen
+        DispatchQueue.global(qos: .userInitiated).async {
+            let text = Native.screenAction(screen, ["op": "copy"])
+            DispatchQueue.main.async { [weak self] in
+                if self?.active.screen == screen { done(text) }
+            }
+        }
+    }
 
     // ───────────────────────────── 其他 ─────────────────────────────
 
@@ -549,21 +553,19 @@ final class TerminalSession {
     /// 立即重试（等对方上线时用户点了"重试"）
     func retryNow() { signal() }
 
-    /// 结束：关掉终端（里面的程序随之结束），再断开。主线程上调用
+    /// 断开并释放本地屏幕，终端继续在被控端运行。只有 closeTab 才结束程序。
     func close() {
         if closed { return }
-        let (h, s, id) = (handle, sid, termId)
+        let (h, s) = (handle, sid)
         closed = true
         signal()
         handlerIds.forEach { client.removeHandler($0) }
-        openTimeout?.cancel()
+        tabs.forEach { $0.dispose() }
         if h != 0, s >= 0 {
             DispatchQueue.global().async {
-                _ = Native.ctlCall(h, Json.string(Commands.terminalClose(UInt32(s), id)))
                 _ = Native.ctlCall(h, Json.string(Commands.disconnect(UInt32(s))))
             }
         }
-        web.release()
         if case .failed = phase {} else { phase = .closed }
     }
 }

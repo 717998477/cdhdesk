@@ -19,20 +19,21 @@ import app.airhand.android.controller.TerminalSession
 import app.airhand.android.ui.session.KeyboardController.Sticky
 
 /**
- * 远程终端的键盘：软键盘打的字、快捷键栏的特殊键、外接键盘，都交给 [TerminalSession]（页面里换成终端的字节）。
+ * 远程终端的键盘：一次输入连接只指向创建它时的标签，切换后不能把组字提交到另一个 shell。
  *
  * Ctrl / Alt 在快捷键栏上是"粘滞"的（和远程画面的快捷键栏一样）：点一下只对下一个键有效，再点一下锁定，再点取消。
  * 比如点 Ctrl 再在软键盘上打 c，发出去的就是 Ctrl+C（0x03）。
  */
-class TerminalKeys(private val session: TerminalSession) {
+class TerminalKeys(private val session: TerminalSession.Tab) {
     var ctrl by mutableStateOf(Sticky.OFF)
     var alt by mutableStateOf(Sticky.OFF)
-    var editing by mutableStateOf(false)
+    var editing by mutableStateOf(session.editing)
         private set
     var onPaste: ((String?) -> Unit)? = null
     var onCopy: (() -> Unit)? = null
 
     fun edit(on: Boolean) {
+        session.editing = on
         editing = on
         resetInput()
     }
@@ -148,7 +149,7 @@ class TerminalKeys(private val session: TerminalSession) {
 }
 
 /**
- * 接软键盘的视图（看不见，1×1）：终端的页面不拿键盘焦点，键盘输入都从这里来。
+ * 接软键盘的视图（看不见，1×1）：终端画布不拿键盘焦点，键盘输入都从这里来。
  * 输入法的连接和远程画面的一样（[app.airhand.android.ui.session.RemoteInputConnection]）：本地的编辑框始终是空的，
  * 提交的文字马上发出去，拼音这类组字留在输入法里、提交时才发，删除键变成退格键。
  */

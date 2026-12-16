@@ -1,11 +1,12 @@
-//! 系统托盘：图标 + 一个很短的菜单。所有设置、配对码、谁在控制本机这些都在主窗口里（见 `client/src/components/HomeView.tsx`、
-//! `SettingsView.tsx`），托盘只留随手要用的：
+//! 系统托盘：图标和常用操作。完整设置、配对码、谁在控制本机都在主窗口里（见 `client/src/components/HomeView.tsx`、
+//! `SettingsView.tsx`）。
 //!
 //! * 第一行是本机的控制码（没连上服务器时是现在的状态），一眼看得到；
 //! * 打开 Airhand（Windows / Linux 上单击图标也是）、复制控制码；
 //! * 有人在控制本机时：谁在控制、一键全部断开；
 //! * 有要处理的事（macOS 没给权限、被控端服务没运行、配对暂停了）：一项"打开 Airhand 处理"；
 //! * 找到了新版本：一项"更新"；
+//! * 结束远程后锁屏；macOS 还有不自动睡眠、远程控制时暂停隔空投送；
 //! * 卸载 Airhand（macOS 的 App）、退出 Airhand。
 //!
 //! 被控端一直运行，打开主窗口也不停：菜单和图标显示的总是被控端的状态（主窗口的控制端自己显示它和服务器的连接）。
@@ -13,11 +14,12 @@
 use std::sync::OnceLock;
 
 use tauri::image::Image;
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Wry};
 
-use crate::status::AppStatus;
+use crate::Action;
+use crate::status::{AppStatus, AwdlView};
 use crate::update::{UpdateProblem, UpdateState, UpdateStatus};
 use airhand_link::ServerState;
 
@@ -192,7 +194,7 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
         0
     };
     if controllers > 0 {
-        menu.append(&label(app, format!("● {}", controlled_by(controllers)))?)?;
+        menu.append(&label(app, format!("● {}", controlled_by(st)))?)?;
     }
     menu.append(&PredefinedMenuItem::separator(app)?)?;
 
@@ -226,6 +228,7 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
         }
     }
     update_item(app, &menu, &st.update)?;
+    settings_items(app, &menu, st)?;
 
     menu.append(&PredefinedMenuItem::separator(app)?)?;
     #[cfg(target_os = "macos")]
@@ -238,6 +241,93 @@ fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
     }
     menu.append(&item(app, "quit", tr!("退出 Airhand", "Quit Airhand"))?)?;
     Ok(menu)
+}
+
+/// 菜单显示和点击都以已生效的设置为准。没有 action 的项暂时不能切换。
+struct Toggle {
+    id: &'static str,
+    text: String,
+    checked: bool,
+    action: Option<Action>,
+}
+
+fn toggles(st: &AppStatus, awdl: Option<&AwdlView>) -> Vec<Toggle> {
+    let mut items = Vec::new();
+    if host_known(st)
+        && let Some(on) = st.host.lock_on_end
+    {
+        items.push(Toggle {
+            id: "lock_on_end",
+            text: tr!("结束远程后锁屏", "Lock the screen when remote control ends"),
+            checked: on,
+            action: Some(Action::SetLockOnEnd { on: !on }),
+        });
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(on) = st.host.prevent_sleep {
+        items.push(Toggle {
+            id: "prevent_sleep",
+            text: tr!("不自动睡眠", "Prevent automatic sleeping"),
+            checked: on,
+            action: Some(Action::SetPreventSleep { on: !on }),
+        });
+    }
+    // 暂停隔空投送也适用于本机控制别人，不依赖被控端的状态。
+    if let Some(v) = awdl {
+        items.push(Toggle {
+            id: "pause_awdl",
+            text: tr!(
+                "远程控制时暂停隔空投送",
+                "Pause AirDrop during remote control"
+            ),
+            checked: v.on,
+            action: (!v.busy).then_some(Action::SetPauseAwdl { on: !v.on }),
+        });
+    }
+    items
+}
+
+pub(super) fn toggle_action(st: &AppStatus, id: &str) -> Option<Action> {
+    toggles(st, crate::status::awdl().as_ref())
+        .into_iter()
+        .find(|t| t.id == id)?
+        .action
+}
+
+fn settings_items(app: &AppHandle, menu: &Menu<Wry>, st: &AppStatus) -> tauri::Result<()> {
+    let awdl = crate::status::awdl();
+    let items = toggles(st, awdl.as_ref());
+    if items.is_empty() {
+        return Ok(());
+    }
+    menu.append(&PredefinedMenuItem::separator(app)?)?;
+    for t in items {
+        menu.append(&CheckMenuItem::with_id(
+            app,
+            t.id,
+            t.text,
+            t.action.is_some(),
+            t.checked,
+            None::<&str>,
+        )?)?;
+    }
+    if let Some(v) = awdl {
+        if v.busy {
+            menu.append(&label(app, tr!("正在安装组件…", "Installing the helper…"))?)?;
+        } else if v.problem.is_some() {
+            menu.append(&item(
+                app,
+                "repair_awdl",
+                tr!(
+                    "⚠ 重新安装暂停隔空投送的组件…",
+                    "⚠ Reinstall the helper that pauses AirDrop…"
+                ),
+            )?)?;
+        } else if v.paused {
+            menu.append(&label(app, tr!("隔空投送已暂停", "AirDrop is paused"))?)?;
+        }
+    }
+    Ok(())
 }
 
 /// 自动更新（见 [`crate::update`]）：找到了新版本、正在下载 / 安装、没能更新时有一项，点一下更新（重试）。
@@ -302,7 +392,14 @@ fn update_item(app: &AppHandle, menu: &Menu<Wry>, u: &UpdateStatus) -> tauri::Re
     Ok(())
 }
 
-fn controlled_by(n: usize) -> String {
+fn controlled_by(st: &AppStatus) -> String {
+    let n = st.host.controllers.len();
+    if st.host.controllers.iter().all(|c| c.view_only) {
+        return match n {
+            1 => tr!("1 个设备正在观看", "1 device is viewing this screen"),
+            _ => tr!("{n} 个设备正在观看", "{n} devices are viewing this screen"),
+        };
+    }
     match n {
         1 => tr!("正在被 1 个控制端控制", "Being controlled by 1 controller"),
         _ => tr!(
@@ -328,7 +425,7 @@ pub fn refresh(app: &AppHandle, st: &AppStatus) {
     let controllers = st.host.controllers.len();
     let mut tip = format!("Airhand · {}", headline(st));
     if host_known(st) && controllers > 0 {
-        tip = format!("{tip}\n{}", controlled_by(controllers));
+        tip = format!("{tip}\n{}", controlled_by(st));
     }
     // 找到了新版本：鼠标停在图标上就看得到
     if let UpdateState::Available { release } = &st.update.state
@@ -338,4 +435,68 @@ pub fn refresh(app: &AppHandle, st: &AppStatus) {
         tip = format!("{tip}\n{}", tr!("有新版本 v{v}", "Update available: v{v}"));
     }
     let _ = tray.set_tooltip(Some(tip));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lock_toggle_tracks_the_host_not_the_relay() {
+        let mut st = AppStatus::default();
+        assert!(toggles(&st, None).is_empty());
+        for checked in [false, true] {
+            st.host.lock_on_end = Some(checked);
+            let items = toggles(&st, None);
+            assert_eq!(items[0].checked, checked);
+            assert!(matches!(
+                toggle_action(&st, items[0].id),
+                Some(Action::SetLockOnEnd { on }) if on != checked
+            ));
+        }
+        // 没连上 Windows 服务时，即使还保留着上次的状态也不能切换。
+        st.service = Some(crate::status::ServiceStatus {
+            connected: false,
+            running: true,
+            elsewhere: false,
+            autostart: true,
+        });
+        assert!(toggles(&st, None).is_empty());
+        assert!(toggle_action(&st, "lock_on_end").is_none());
+    }
+
+    #[test]
+    fn prevent_sleep_is_mac_only() {
+        let mut st = AppStatus::default();
+        st.host.prevent_sleep = Some(true);
+        let items = toggles(&st, None);
+        if cfg!(target_os = "macos") {
+            assert!(items[0].checked);
+            assert!(matches!(
+                items[0].action,
+                Some(Action::SetPreventSleep { on: false })
+            ));
+        } else {
+            assert!(items.is_empty());
+        }
+    }
+
+    #[test]
+    fn airdrop_toggle_reflects_preference_even_when_idle() {
+        let st = AppStatus::default();
+        let mut v = AwdlView {
+            on: true,
+            busy: false,
+            paused: false,
+            problem: None,
+        };
+        let items = toggles(&st, Some(&v));
+        assert!(items[0].checked);
+        assert!(matches!(
+            items[0].action,
+            Some(Action::SetPauseAwdl { on: false })
+        ));
+        v.busy = true;
+        assert!(toggles(&st, Some(&v))[0].action.is_none());
+    }
 }

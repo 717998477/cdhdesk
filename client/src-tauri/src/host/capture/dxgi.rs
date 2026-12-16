@@ -40,10 +40,11 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory1, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO,
-    DXGI_OUTDUPL_POINTER_SHAPE_INFO, DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MASKED_COLOR,
-    DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME, DXGI_OUTPUT_DESC, IDXGIAdapter, IDXGIAdapter1,
-    IDXGIDevice, IDXGIFactory1, IDXGIOutput1, IDXGIOutput5, IDXGIOutputDuplication, IDXGIResource,
+    CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_ERROR_NOT_FOUND, DXGI_ERROR_WAIT_TIMEOUT,
+    DXGI_OUTDUPL_FRAME_INFO, DXGI_OUTDUPL_POINTER_SHAPE_INFO,
+    DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MASKED_COLOR, DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME,
+    DXGI_OUTPUT_DESC, IDXGIAdapter, IDXGIAdapter1, IDXGIDevice, IDXGIFactory1, IDXGIOutput1,
+    IDXGIOutput5, IDXGIOutputDuplication, IDXGIResource,
 };
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITORINFO};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -114,6 +115,33 @@ pub(crate) fn adapter_luid(adapter: &IDXGIAdapter) -> Result<u64> {
     Ok(((l.HighPart as u32 as u64) << 32) | l.LowPart as u64)
 }
 
+/// 虚拟显示器能用的显卡：包括没接显示器的，不包括软件渲染。编码能力相同时沿用 MttVDD 的显存优先顺序。
+pub(crate) fn hardware_adapters() -> Result<Vec<(String, IDXGIAdapter1)>> {
+    let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.context("CreateDXGIFactory1")?;
+    let mut adapters = Vec::new();
+    let mut i = 0;
+    while let Ok(adapter) = unsafe { factory.EnumAdapters1(i) } {
+        i += 1;
+        let Ok(desc) = (unsafe { adapter.GetDesc1() }) else {
+            continue;
+        };
+        if desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 {
+            continue;
+        }
+        let name = desc
+            .Description
+            .split(|&c| c == 0)
+            .next()
+            .unwrap_or_default();
+        let name = String::from_utf16_lossy(name);
+        if !name.trim().is_empty() {
+            adapters.push((desc.DedicatedVideoMemory, (name, adapter)));
+        }
+    }
+    adapters.sort_by_key(|(memory, _)| std::cmp::Reverse(*memory));
+    Ok(adapters.into_iter().map(|(_, gpu)| gpu).collect())
+}
+
 /// GPU 上的一帧画面：没有旋转过的 BGRA 纹理（桌面复制给出的方向），转成用户看到的方向由用的一方做
 /// （视频处理器转，或者读回时转，见 [`Rotation`]）。
 #[derive(Clone)]
@@ -132,6 +160,21 @@ unsafe impl Sync for GpuFrame {}
 impl GpuFrame {
     /// 在 `source` 的设备上新建一个 `w`×`h` 的纹理（还没有画面）
     pub(crate) fn new(source: Arc<D3dSource>, w: u32, h: u32, rotation: Rotation) -> Result<Self> {
+        Ok(Self {
+            texture: Self::allocate(&source, w, h, 0)?,
+            source,
+            width: w,
+            height: h,
+            rotation,
+        })
+    }
+
+    pub(super) fn allocate(
+        source: &D3dSource,
+        w: u32,
+        h: u32,
+        misc: u32,
+    ) -> Result<ID3D11Texture2D> {
         let desc = D3D11_TEXTURE2D_DESC {
             Width: w,
             Height: h,
@@ -146,18 +189,12 @@ impl GpuFrame {
             // 和桌面复制给出的纹理一样；视频处理器的输入视图要求其一
             BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
             CPUAccessFlags: 0,
-            MiscFlags: 0,
+            MiscFlags: misc,
         };
         let mut tex = None;
         unsafe { source.device.CreateTexture2D(&desc, None, Some(&mut tex)) }
             .context("CreateTexture2D")?;
-        Ok(Self {
-            texture: tex.ok_or_else(|| anyhow!("the texture is null"))?,
-            source,
-            width: w,
-            height: h,
-            rotation,
-        })
+        tex.ok_or_else(|| anyhow!("the texture is null"))
     }
 
     /// 采集的编号（见 [`super::next_source`]）
@@ -325,19 +362,28 @@ fn outputs() -> Result<Vec<Output>> {
     // 被控端一启动就已经换掉了（见调用处），这里是保险：DXGI 按显卡偏好搬过的显示器复制不了
     ignore_gpu_preference();
     let mut list = Vec::new();
+    // 枚举到末尾才是 NOT_FOUND。其它错误不影响已经找到的显示器，但不能把失败当成确定的无屏。
+    let mut failure = None;
+    let mut remember = |e: &windows::core::Error| {
+        if e.code() != DXGI_ERROR_NOT_FOUND {
+            failure = Some(e.clone());
+        }
+    };
     unsafe {
         let factory: IDXGIFactory1 = CreateDXGIFactory1().context("CreateDXGIFactory1")?;
         let mut ai = 0;
-        while let Ok(adapter) = factory.EnumAdapters1(ai) {
+        while let Ok(adapter) = factory.EnumAdapters1(ai).inspect_err(&mut remember) {
             ai += 1;
             let mut oi = 0;
-            while let Ok(output) = adapter.EnumOutputs(oi) {
+            while let Ok(output) = adapter.EnumOutputs(oi).inspect_err(&mut remember) {
                 oi += 1;
-                let Ok(desc) = output.GetDesc() else { continue };
+                let Ok(desc) = output.GetDesc().inspect_err(&mut remember) else {
+                    continue;
+                };
                 if !desc.AttachedToDesktop.as_bool() {
                     continue;
                 }
-                let Ok(output) = output.cast::<IDXGIOutput1>() else {
+                let Ok(output) = output.cast::<IDXGIOutput1>().inspect_err(&mut remember) else {
                     continue;
                 };
                 list.push(Output {
@@ -347,6 +393,11 @@ fn outputs() -> Result<Vec<Output>> {
                 });
             }
         }
+    }
+    if list.is_empty()
+        && let Some(e) = failure
+    {
+        return Err(e).context("enumerating DXGI outputs");
     }
     // 主显示器排第一，其余按桌面坐标从左到右
     list.sort_by_key(|o| {

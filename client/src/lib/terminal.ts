@@ -3,8 +3,7 @@ import { codeToNumber } from "./code";
 // 只想在对方电脑上跑命令行程序（pi、claude、codex、编译……）时不用传整个桌面。
 //
 // * 连接、断线重连和桌面会话一样（重连凭证、配对码、等对方上线），只是连接选项里带着 terminal：对方不采集画面；
-// * 一个标签一个终端。会话断了（网络断了）对方把终端留着、里面的程序照常运行；重连之后带着对方给的凭证（token）和
-//   收到了哪里（offset）再开，就接回原来的终端，断开期间的输出补上；
+// * 一个标签一个终端，关标签只断开。新标签从被控端列出的终端里接回；断线重连时屏幕还在，只要补上缺少的输出；
 // * 流量控制：xterm 处理完一段输出才确认（terminalAck）。对方发出去、没确认的输出有上限，`cat` 大文件时输出不会在中间
 //   越积越多，Ctrl+C 也马上起作用；
 // * 复制粘贴：选中文字后 Ctrl+C（macOS 是 ⌘C）复制，没选中时 Ctrl+C 照常发给终端；Ctrl+V（⌘V）、右键粘贴。
@@ -15,12 +14,14 @@ import { Unicode11Addon } from "@xterm/addon-unicode11";
 import {
   api,
   toProblem,
+  type AvailableTerminal,
   type Command,
   type Platform,
   type Problem,
   type ResumeToken,
   type SavedDevice,
   type SessionEvent,
+  type SessionTarget,
   type TermError,
 } from "./api";
 import { ConnectionAttempt } from "./connection-attempt";
@@ -28,6 +29,7 @@ import { chunks, cut } from "./term-text";
 import { t } from "./i18n";
 import { OS } from "./platform";
 import type { SessionState } from "./session";
+import { store } from "./store";
 
 /** 连不上服务器时多久试一次（连上时马上试，见 serverConnected） */
 const NO_SERVER_RETRY_MS = 5_000;
@@ -58,7 +60,7 @@ export const FONT_SIZES = [11, 12, 13, 14, 15, 16, 18, 20, 22, 24] as const;
 const DEFAULT_FONT = 14;
 
 /** 终端现在怎么样（会话连着的时候）：opening = 正在开 / 接回；open；exited = 里面的程序退出了；failed = 开不了 */
-export type TermState = "opening" | "open" | "exited" | "failed";
+export type TermState = "opening" | "choosing" | "open" | "exited" | "failed";
 
 let nextId = 1;
 
@@ -114,10 +116,31 @@ const THEME = {
   brightWhite: "#ffffff",
 };
 
+/** 被控端查看和远程交互使用同一种渲染器。本机观察者不接键盘，也不答复终端查询。 */
+export function createTerminal(fontSize: number, readOnly = false) {
+  const term = new Terminal({
+    allowProposedApi: true,
+    cursorBlink: !readOnly,
+    disableStdin: readOnly,
+    fontFamily: '"Cascadia Mono", "Cascadia Code", Consolas, "SF Mono", Menlo, "DejaVu Sans Mono", "Noto Sans Mono", "Microsoft YaHei UI", monospace',
+    fontSize,
+    lineHeight: 1.1,
+    scrollback: 10_000,
+    theme: THEME,
+    macOptionIsMeta: true,
+    rightClickSelectsWord: false,
+  });
+  term.loadAddon(new Unicode11Addon());
+  term.unicode.activeVersion = "11";
+  return term;
+}
+
 export class TerminalSession {
   readonly kind = "terminal" as const;
   readonly id = `t${nextId++}`;
   readonly code: string;
+  readonly server: string;
+  private readonly link: SessionTarget["link"];
   state: SessionState = "connecting";
   closedReason: Problem | null = null;
   sid: number | null = null;
@@ -131,6 +154,8 @@ export class TerminalSession {
   rttMs: number | null = null;
   retries = 0;
   termState: TermState = "opening";
+  number: number | null = null;
+  choices: AvailableTerminal[] = [];
   exitCode: number | null = null;
   termError: { error: TermError; detail: string | null } | null = null;
   fontSize = loadFontSize();
@@ -164,13 +189,17 @@ export class TerminalSession {
   private token: string | null = null;
   /** 交给 xterm 的输出到了哪里（下一个字节的位置）：接回终端时从这里接着要 */
   private received = 0;
+  /** 新屏幕重放到这里之前的输出时，不能把旧的终端查询再答一次。 */
+  private replay = 0;
   /** xterm 处理完了的、告诉了对方的 */
   private processed = 0;
   private acked = 0;
   private ackTimer: number | undefined;
   private openTimer: number | undefined;
 
-  constructor(code: string, saved?: Pick<SavedDevice, "resume" | "name" | "os" | "hostKey">, pairing?: string | null) {
+  constructor(target: SessionTarget, code: string, saved?: Pick<SavedDevice, "resume" | "name" | "os" | "hostKey">, pairing?: string | null) {
+    this.server = target.server;
+    this.link = target.link;
     this.code = code;
     this.codeNum = codeToNumber(code);
     if (saved) {
@@ -182,20 +211,8 @@ export class TerminalSession {
     this.pairing = pairing ?? null;
     this.element = document.createElement("div");
     this.element.className = "term-host";
-    this.term = new Terminal({
-      allowProposedApi: true,
-      cursorBlink: true,
-      fontFamily: '"Cascadia Mono", "Cascadia Code", Consolas, "SF Mono", Menlo, "DejaVu Sans Mono", "Noto Sans Mono", "Microsoft YaHei UI", monospace',
-      fontSize: this.fontSize,
-      lineHeight: 1.1,
-      scrollback: 10_000,
-      theme: THEME,
-      macOptionIsMeta: true,
-      rightClickSelectsWord: false,
-    });
+    this.term = createTerminal(this.fontSize);
     this.term.loadAddon(this.fit);
-    this.term.loadAddon(new Unicode11Addon());
-    this.term.unicode.activeVersion = "11";
     this.term.onData((data) => this.input(data));
     this.term.onResize(() => this.scheduleResize());
     this.term.attachCustomKeyEventHandler((e) => this.onKey(e));
@@ -224,13 +241,23 @@ export class TerminalSession {
 
   private async start(): Promise<void> {
     const gen = this.attempt.begin();
+    // 事件和 connect 回复不保证先后。每次尝试只消费自己的列表一次。
+    let available: AvailableTerminal[] | null = null;
+    let waiting = false;
     const onEvent = (ev: SessionEvent) => {
-      if (this.attempt.accepts(gen)) this.onEvent(ev);
+      if (!this.attempt.accepts(gen)) return;
+      if (ev.type === "terminalAvailable") {
+        available = ev.terminals;
+        if (waiting) {
+          waiting = false;
+          this.offer(available);
+        }
+      } else this.onEvent(ev);
     };
     this.attemptAt = performance.now();
     let info;
     try {
-      info = await api.connect(
+      info = await this.link.connect(
         this.code,
         {
           resume: this.resume,
@@ -240,6 +267,7 @@ export class TerminalSession {
           settings: { fps: 30, bitrateKbps: 4000, maxShort: 1080, adaptive: true, codec: "h264" },
           audio: false,
           terminal: true,
+          route: store.get().route,
         },
         null,
         onEvent,
@@ -266,7 +294,21 @@ export class TerminalSession {
     this.retries = 0;
     this.closedReason = null;
     this.state = "live";
-    this.openTerminal();
+    if (this.token !== null) {
+      this.openTerminal();
+    } else if (this.termState !== "exited" && this.termState !== "failed") {
+      this.termState = "opening";
+      if (available !== null) this.offer(available);
+      else {
+        waiting = true;
+        // 没有列表的旧被控端：仍然可以开新终端
+        this.openTimer = window.setTimeout(() => {
+          if (!waiting || !this.attempt.accepts(gen)) return;
+          waiting = false;
+          this.offer([]);
+        }, 3_000);
+      }
+    }
     this.emit();
     this.onConnected?.(this);
   }
@@ -289,7 +331,7 @@ export class TerminalSession {
       await this.connect();
     } catch (e) {
       const p = toProblem(e);
-      if (p.kind !== "hostOffline" || this.disposed) throw e;
+      if (this.disposed || (p.kind !== "hostOffline" && !NO_SERVER.has(p.kind))) throw e;
       this.scheduleRetry(p);
     }
   }
@@ -304,6 +346,8 @@ export class TerminalSession {
     this.closedReason = reason;
     clearTimeout(this.retryTimer);
     clearTimeout(this.ackTimer);
+    this.ackTimer = undefined;
+    clearTimeout(this.openTimer);
     const kind = reason?.kind;
     let delay: number;
     if (kind === "hostOffline") {
@@ -376,11 +420,7 @@ export class TerminalSession {
     clearTimeout(this.ackTimer);
     clearTimeout(this.resizeTimer);
     clearTimeout(this.openTimer);
-    if (this.sid !== null) {
-      // 关掉终端（里面的程序随之结束），再断开
-      this.command({ cmd: "terminalClose", sid: this.sid, term: this.termId });
-      this.command({ cmd: "disconnect", sid: this.sid });
-    }
+    if (this.sid !== null) this.command({ cmd: "disconnect", sid: this.sid });
     this.sid = null;
     this.state = "closed";
     this.detach();
@@ -389,6 +429,31 @@ export class TerminalSession {
   }
 
   // ───────────────────────── 终端 ─────────────────────────
+
+  private offer(available: AvailableTerminal[]) {
+    clearTimeout(this.openTimer);
+    if (available.length <= 1) return this.choose(available[0]);
+    this.choices = available;
+    this.termState = "choosing";
+    this.emit();
+  }
+
+  /** 新标签没有历史，从位置 0 开始重放；多个终端时用户也可以选择新建。 */
+  choose(terminal?: AvailableTerminal) {
+    this.choices = [];
+    this.number = terminal?.number ?? null;
+    this.token = terminal?.token ?? null;
+    this.received = this.processed = this.acked = this.replay = 0;
+    this.openTerminal();
+    this.emit();
+  }
+
+  /** 只有用户明确确认结束时才调用。关窗口和关标签只走 dispose。 */
+  terminate() {
+    if (this.sid !== null && this.termState === "open") {
+      this.command({ cmd: "terminalClose", sid: this.sid, term: this.termId });
+    }
+  }
 
   /** 会话连上了：开终端，断线前开着的就接回来 */
   private openTerminal() {
@@ -411,13 +476,11 @@ export class TerminalSession {
 
   /** 程序退出了 / 开不了之后，开一个新的终端 */
   restart() {
-    this.token = null;
     this.termState = "opening";
     this.exitCode = null;
     this.termError = null;
     this.term.reset();
-    this.emit();
-    this.openTerminal();
+    this.choose();
     this.focus();
   }
 
@@ -449,6 +512,8 @@ export class TerminalSession {
         }
         clearTimeout(this.openTimer);
         this.token = ev.token;
+        this.number = ev.number;
+        this.replay = ev.replay;
         this.received = this.processed = this.acked = ev.offset;
         this.termState = "open";
         // 对方开的时候按的是那时的大小：期间窗口可能变了
@@ -460,6 +525,7 @@ export class TerminalSession {
         this.received += ev.bytes;
         const end = this.received;
         this.term.write(ev.data, () => {
+          if (this.disposed || this.termId !== ev.term) return;
           this.processed = Math.max(this.processed, end);
           this.scheduleAck();
         });
@@ -474,13 +540,8 @@ export class TerminalSession {
       case "terminalFailed":
         if (ev.term !== this.termId) return;
         clearTimeout(this.openTimer);
-        if (ev.error === "expired" && this.token !== null) {
-          // 要接回的终端不在了（断开太久、对方重启过）：开一个新的
-          this.token = null;
-          this.term.write(`\r\n\x1b[2m${t("terminal.expired")}\x1b[0m\r\n`);
-          this.openTerminal();
-          return;
-        }
+        // 本机用户可能刚刚结束了这个终端。不要在重连时悄悄再开一个。
+        if (ev.error === "expired") this.token = null;
         this.termState = "failed";
         this.termError = { error: ev.error, detail: ev.detail };
         break;
@@ -528,6 +589,7 @@ export class TerminalSession {
   /** 键盘输入、粘贴 */
   private input(data: string) {
     if (this.sid === null || this.termState !== "open" || !data) return;
+    if (this.processed < this.replay && this.processed < this.received) return;
     // 太长的粘贴截掉（控制台和对方之间的队列放不下）
     if (data.length > MAX_PASTE) data = data.slice(0, cut(data, MAX_PASTE));
     for (const part of chunks(data, INPUT_CHUNK)) {
@@ -635,15 +697,13 @@ export class TerminalSession {
     this.emit();
   }
 
-  /** 和桌面会话一样的接口（store 切换标签时调用）：切到这个标签时把键盘给终端 */
-  setVisible(_visible: boolean) {}
-
+  /** 切到这个标签时重新计算终端尺寸。 */
   setForeground(foreground: boolean) {
     if (foreground) queueMicrotask(() => this.refit());
   }
 
   private command(c: Command) {
-    void api.command(c).catch(() => {});
+    void this.link.command(c).catch(() => {});
   }
 }
 

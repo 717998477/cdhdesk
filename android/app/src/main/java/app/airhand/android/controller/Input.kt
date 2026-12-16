@@ -125,6 +125,12 @@ class InputSender(private val deliver: (JSONArray) -> Unit) {
 
     fun send(vararg events: Any) = send(events.toList())
 
+    fun clear() = synchronized(lock) {
+        handler.removeCallbacks(flushTask)
+        pending.clear()
+        scheduled = false
+    }
+
     private fun flush() {
         val batch = synchronized(lock) {
             scheduled = false

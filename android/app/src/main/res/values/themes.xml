@@ -13,5 +13,20 @@
     <!-- 远程画面：黑底 -->
     <style name="Theme.Airhand.Session" parent="Theme.Airhand">
         <item name="android:windowBackground">@android:color/black</item>
+        <item name="android:dialogTheme">@style/SessionDialog</item>
+    </style>
+
+    <!-- Window.setBackgroundBlurRadius 要求窗口主题半透明，仅将背景设为透明并不够。 -->
+    <style name="SessionDialog" parent="android:ThemeOverlay.Material.Dialog">
+        <item name="android:windowIsTranslucent">true</item>
+    </style>
+
+    <style name="PanelRight">
+        <item name="android:windowEnterAnimation">@anim/panel_in_right</item>
+        <item name="android:windowExitAnimation">@anim/panel_out_right</item>
+    </style>
+    <style name="PanelLeft">
+        <item name="android:windowEnterAnimation">@anim/panel_in_left</item>
+        <item name="android:windowExitAnimation">@anim/panel_out_left</item>
     </style>
 </resources>

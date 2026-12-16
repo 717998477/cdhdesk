@@ -94,10 +94,10 @@ class AudioPlayer(
             while (running) {
                 drain()
                 // 输入暂时不可用时保留包，下次再送；输出独立排空，格式变化也不会中断排空。
-                repeat(8) {
-                    val p = queue.peek() ?: return@repeat
+                for (i in 0 until 8) {
+                    val p = queue.peek() ?: break
                     val index = dec.dequeueInputBuffer(0)
-                    if (index < 0) return@repeat
+                    if (index < 0) break
                     val packet = queue.poll() ?: p
                     dec.getInputBuffer(index)!!.apply { clear(); put(packet.data, packet.offset, packet.length) }
                     dec.queueInputBuffer(index, 0, packet.length, packet.ptsUs, 0)

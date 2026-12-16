@@ -85,6 +85,25 @@ test("a failed latest write is retried when clipboard polling resumes", async ()
   assert.equal(backend.clipToWrite, null);
 });
 
+test("view only cancels pending writes and never sends text copied while watching", async () => {
+  const writes: string[] = [];
+  const { backend, commands, link } = harness(async (text) => {
+    writes.push(text);
+    throw new Error("not focused");
+  });
+  await backend.connect("123456", {}, {}, () => {}, true);
+  link.events!({ type: "clipboard", text: "old" });
+  await backend.clipWriteTask;
+  link.events!({ type: "viewOnly", on: true, locked: true });
+  link.events!({ type: "clipboard", text: "late" });
+  backend.readClipboard = async () => "private";
+  await backend.syncClipboard(false);
+  assert.deepEqual(writes, ["old"]);
+  await backend.command({ cmd: "clipboardSync", sid: 7, enabled: true });
+  await backend.syncClipboard(false);
+  assert.deepEqual(commands, []);
+});
+
 test("a local read started before a remote update cannot echo stale content", async () => {
   const read = deferred();
   const started = deferred();
