@@ -87,6 +87,8 @@ fun PaneTransfer(session: RemoteSession) {
     var paused by remember { mutableStateOf(false) }
     /** 用户按了取消：这次传完手上这一块就停 */
     var stopped by remember { mutableStateOf(false) }
+    /** 刷新计数：同一个目录再列一遍（path 没变，光靠 path 不会重新跑） */
+    var tick by remember { mutableStateOf(0) }
     /** 右边盘符层的快捷入口（用户目录 / 下载 / 桌面 …） */
     var quick by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
 
@@ -95,7 +97,7 @@ fun PaneTransfer(session: RemoteSession) {
         selRemote = emptySet()
     }
 
-    LaunchedEffect(path) {
+    LaunchedEffect(path, tick) {
         loading = true
         error = null
         val r = withContext(Dispatchers.IO) { runCatching { listDir(session, path) } }
@@ -142,7 +144,13 @@ fun PaneTransfer(session: RemoteSession) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f),
             )
-            TextButton(onClick = { goto(path) }, enabled = busy == null) {
+            TextButton(
+                onClick = {
+                    selRemote = emptySet()
+                    tick++
+                },
+                enabled = busy == null,
+            ) {
                 Text(stringResource(R.string.files_refresh))
             }
         }
@@ -251,7 +259,7 @@ fun PaneTransfer(session: RemoteSession) {
                             stopped = false
                             Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
                             // 对面目录刷新一下：刚放进去的看得见（取消了就只剩部分，也刷新看一下）
-                            goto(path)
+                            tick++
                         }
                     },
                 ) { Text("→", style = MaterialTheme.typography.titleLarge) }

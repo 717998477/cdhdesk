@@ -200,6 +200,10 @@ class RemoteSession(
 
     @Volatile
     private var background = false
+
+    /** 这次只要文件、不要画面（设备菜单「双栏互传」进来的）：让对方按 1 帧发，别跟文件抢带宽 */
+    @Volatile
+    private var filesOnly = false
     private var connectedOnce = false
 
     /** 被控端按槽位缓存的光标形状（动画光标反复用到的那几帧只传一次，见 [Media]）。只在一个会话里有效，只在会话线程上用 */
@@ -698,7 +702,7 @@ class RemoteSession(
 
     private fun currentSettings(): Quality {
         val q = quality.value.let { it.copy(maxShort = decodableMaxShort(it)) }
-        return if (background) q.copy(fps = minOf(q.fps, BACKGROUND_FPS)) else q
+        return if (background || filesOnly) q.copy(fps = minOf(q.fps, BACKGROUND_FPS)) else q
     }
 
     /**
@@ -908,6 +912,14 @@ class RemoteSession(
 
     /** 立即重试（等对方上线时用户点了"重试"） */
     fun retryNow() = signal()
+
+    /** 只要文件不要画面：画面降到 1 帧、声音关掉，带宽全留给文件 */
+    fun setFilesOnly(on: Boolean) {
+        if (filesOnly == on) return
+        filesOnly = on
+        refreshSettings()
+        if (on) stopAudio()
+    }
 
     /** 画面不在屏幕上（应用切到后台）：降到很低的帧率，回来时恢复并要一个关键帧 */
     fun setBackground(bg: Boolean) {

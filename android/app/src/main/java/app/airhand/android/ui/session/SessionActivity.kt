@@ -116,6 +116,10 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
             return
         }
         session = s
+        if (openFiles) {
+            // 只有文件没有画面：画面请求降到 1 帧，带宽留给传输
+            s.setFilesOnly(true)
+        }
         val tv = s.mode == RemoteSession.Mode.TV || AirhandApp.isTv(this)
         volumeControlStream = AudioManager.STREAM_MUSIC
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -169,16 +173,20 @@ class SessionActivity : ComponentActivity(), RemoteView.Host {
                 if (tv) {
                     TvSession(s, view, pads, onExit = ::exit)
                 } else {
-                    PhoneSession(
-                        s,
-                        view,
-                        keyboard,
-                        keyboardOpen,
-                        landscape.value,
-                        onRotate = ::rotate,
-                        onExit = ::exit,
-                        openFiles = openFiles,
-                    )
+                    // 设备菜单点「双栏互传」进来的：只有文件，不显示远程画面
+                    if (openFiles) {
+                        FilesOnlyScreen(s, onExit = ::exit)
+                    } else {
+                        PhoneSession(
+                            s,
+                            view,
+                            keyboard,
+                            keyboardOpen,
+                            landscape.value,
+                            onRotate = ::rotate,
+                            onExit = ::exit,
+                        )
+                    }
                 }
             }
         }
