@@ -456,7 +456,12 @@ impl FlowState {
         let rtt = self.min_rtt.get().unwrap_or(DEFAULT_RTT_MS);
         // kbps × ms / 8 = 字节
         let bytes = self.rate.estimate * (rtt + QUEUE_ALLOWANCE_MS) / 8.0;
-        (bytes as usize).clamp(MIN_WINDOW_BYTES, MAX_INFLIGHT_BYTES)
+        // 窗口至少要装得下两帧。链路快（基础 RTT 很小）时算出来的窗口比一帧还小（日志里见过
+        // 在途 1 帧 / 54 KB、窗口 25 KB），一帧在途就挡住下一帧，吞吐退化成"每个往返一帧"，
+        // 画面动得厉害时反而掉帧；也因为这一下把 blocked 标记上，码率还会跟着被降。
+        let frame = (self.packets_per_frame * 1200.0) as usize;
+        let floor = MIN_WINDOW_BYTES.max(frame.saturating_mul(2)).min(MAX_INFLIGHT_BYTES);
+        (bytes as usize).clamp(floor, MAX_INFLIGHT_BYTES)
     }
 
     /// 在途字节挡住了要发的帧（编码器得等、这个会话跳过一帧）：码率控制把它算作拥塞的迹象（见模块说明）

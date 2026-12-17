@@ -645,12 +645,24 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
     let mut prefer_gdi = false;
     #[cfg(windows)]
     let mut silent = 0u32;
+    /// 退回截屏的时刻：截屏只是保底，过一阵要再试一次桌面复制（画面静止几秒就退成截屏的话，
+    /// 一直用截屏会一直慢——每 15ms 全屏截一次再逐像素比，帧率和 CPU 都差得多）
+    #[cfg(windows)]
+    let mut gdi_since: Option<Instant> = None;
     #[cfg(windows)]
     let mut last_frame = Instant::now();
     while !shared.stop.load(Ordering::Acquire) {
         // 桌面换了：现在这个采集器绑的是旧桌面（安全桌面上的桌面复制出不来帧），丢掉重开
         #[cfg(windows)]
         if let Source::Display(_) = source {
+            if prefer_gdi && gdi_since.is_some_and(|t| t.elapsed() > Duration::from_secs(60)) {
+                info!(screen = index, "retrying desktop duplication after a minute of GDI capture");
+                prefer_gdi = false;
+                gdi_since = None;
+                silent = 0;
+                last_frame = Instant::now();
+                cap = None;
+            }
             let now_secure = crate::host::desktop::input_is_secure();
             if now_secure != secure {
                 info!(
@@ -746,6 +758,7 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
                                 "no frames for seconds, falling back to GDI capture"
                             );
                             prefer_gdi = true;
+                            gdi_since = Some(Instant::now());
                         }
                         reopen = true;
                     }
