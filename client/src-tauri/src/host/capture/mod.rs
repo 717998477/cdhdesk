@@ -653,10 +653,47 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
     let mut stat_at = Instant::now();
     let mut stat_new = 0u32;
     let mut stat_none = 0u32;
+    /// 连续多少秒一个新画面都没有（用于"合成停滞时重开桌面复制"）
+    #[cfg(windows)]
+    let mut starved = 0u32;
+    /// 刚因为合成停滞重开过：下一次连续停滞时改走 GDI 截图（有帧总比没帧强），
+    /// 之后照原来的一分钟重试桌面复制
+    #[cfg(windows)]
+    let mut restarted = false;
     #[cfg(windows)]
     let mut last_frame = Instant::now();
     while !shared.stop.load(Ordering::Acquire) {
         if stat_at.elapsed() >= Duration::from_secs(1) {
+            // 桌面复制一整秒一个新画面都没给：合成停了。AcquireNextFrame 这时只会一直超时，
+            // 不报错，所以原来的"出错才重开"永远轮不到，只能断开重连。这里主动重开一次，
+            // 先让线程回到输入桌面（会话被切走时旧句柄绑在旧桌面上），再重建复制句柄。
+            #[cfg(windows)]
+            {
+                if stat_new == 0 && !prefer_gdi {
+                    starved += 1;
+                } else {
+                    starved = 0;
+                }
+                if starved == 2 {
+                    if restarted {
+                        airhand_link::trace::line(
+                            "cap",
+                            "重开后合成还是停着：改用 GDI 截图，先保证有画面",
+                        );
+                        prefer_gdi = true;
+                        gdi_since = Some(Instant::now());
+                        restarted = false;
+                    } else {
+                        airhand_link::trace::line(
+                            "cap",
+                            "桌面复制连续没有新画面，重开（跟随输入桌面 + 重建句柄）",
+                        );
+                        restarted = true;
+                    }
+                    cap = None;
+                    pool = FramePool::default();
+                }
+            }
             #[cfg(windows)]
             let mode = if prefer_gdi { "GDI 截图" } else { "桌面复制" };
             #[cfg(not(windows))]

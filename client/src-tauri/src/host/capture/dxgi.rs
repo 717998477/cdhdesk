@@ -448,6 +448,15 @@ pub fn displays() -> Result<Vec<DisplayInfo>> {
 const DESKTOP_FORMATS: [DXGI_FORMAT; 2] =
     [DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT];
 
+fn adapter_desc(adapter: &IDXGIAdapter1) -> String {
+    unsafe { adapter.GetDesc1() }
+        .map(|d| {
+            let end = d.Description.iter().position(|&c| c == 0).unwrap_or(128);
+            String::from_utf16_lossy(&d.Description[..end])
+        })
+        .unwrap_or_else(|_| "未知显卡".into())
+}
+
 pub struct DxgiCapturer {
     device: ID3D11Device,
     ctx: ID3D11DeviceContext,
@@ -576,6 +585,15 @@ impl DxgiCapturer {
                     .context("DuplicateOutput")?,
             };
             let desc = dup.GetDesc();
+            airhand_link::trace::line(
+                "dxgi",
+                format!(
+                    "打开桌面复制：第 {index} 路，输出 {:?}，{:?}，桌面范围 {:?}",
+                    o.desc.DeviceName,
+                    adapter_desc(&o.adapter),
+                    o.desc.DesktopCoordinates
+                ),
+            );
             if !DESKTOP_FORMATS.contains(&desc.ModeDesc.Format) {
                 let format = desc.ModeDesc.Format;
                 bail!("unsupported desktop pixel format: {format:?}");
