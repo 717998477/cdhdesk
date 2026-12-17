@@ -168,6 +168,29 @@ pub fn bulk_recent() -> bool {
             <= at + 1_500_000
 }
 
+/// 编码线程在等发送预算（`wait_until` 挡住）：每 0.5 秒记一行，这是"画面卡住但没在丢包"的唯一现场
+fn log_blocked(kind: &str, s: &FlowState) {
+    static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    static ZERO: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    let now = ZERO.get_or_init(Instant::now).elapsed().as_millis() as u64;
+    let last = LAST.load(Ordering::Relaxed);
+    if now < last + 500 {
+        return;
+    }
+    LAST.store(now, Ordering::Relaxed);
+    crate::trace::line(
+        "hold",
+        format!(
+            "{kind}挡住编码：在途 {} 帧 / {} B，窗口 {} B，估计 {} kbps，传文件中 {}",
+            s.pending.len(),
+            s.pending_bytes,
+            s.window_bytes(),
+            s.rate.estimate as u32,
+            bulk_recent()
+        ),
+    );
+}
+
 pub struct FlowState {
     sent: u32,
     acked: u32,
@@ -392,21 +415,23 @@ impl FlowState {
             .map(|(_, r)| r)
             .unwrap_or_default();
         let frames = u64::from(report.frames) + u64::from(prior.frames);
+        let stalled = u64::from(report.stalled) + u64::from(prior.stalled);
+        let clean = 1.0 - stalled as f64 / frames as f64;
+        let loss = 1.0 - clean.powf(1.0 / self.packets_per_frame);
+        // 样本少也记：低帧率时（一帧都没编出来）正是最需要看的时候，丢包只按够量的样本算
+        crate::trace::line(
+            "loss",
+            format!(
+                "报告 帧 {frames} 停 {stalled} | 折算丢包 {:.1}%{} | 估计 {} 应用 {} 目标 {}{}",
+                loss * 100.0,
+                if frames >= 20 { "" } else { "(样本少，不用)" },
+                self.rate.estimate as u32,
+                self.rate.applied,
+                self.rate.target,
+                if bulk_recent() { " [传文件中]" } else { "" }
+            ),
+        );
         if frames >= 20 {
-            let stalled = u64::from(report.stalled) + u64::from(prior.stalled);
-            let clean = 1.0 - stalled as f64 / frames as f64;
-            let loss = 1.0 - clean.powf(1.0 / self.packets_per_frame);
-            crate::trace::line(
-                "loss",
-                format!(
-                    "报告 帧 {frames} 停 {stalled} | 折算丢包 {:.1}% | 估计 {} 应用 {} 目标 {}{}",
-                    loss * 100.0,
-                    self.rate.estimate as u32,
-                    self.rate.applied,
-                    self.rate.target,
-                    if bulk_recent() { " [传文件中]" } else { "" }
-                ),
-            );
             self.rate.on_loss(loss, now);
         }
     }
@@ -793,14 +818,15 @@ impl Flow {
     }
     /// 编码之前：等到在途的少到能再发平均大小的一帧（按现在的码率和 `fps` 估计）
     pub fn wait_window(&self, fps: u8, stop: &AtomicBool, timeout: Duration) -> bool {
-        self.wait_until(stop, timeout, |s| s.can_send(s.frame_bytes(fps)))
+        self.wait_until("窗口", stop, timeout, |s| s.can_send(s.frame_bytes(fps)))
     }
     /// 编码后知道真实大小，再等字节预算；等待期间必须保留这一帧，否则后续增量帧失去参考。
     pub fn wait_room(&self, bytes: usize, stop: &AtomicBool, timeout: Duration) -> bool {
-        self.wait_until(stop, timeout, |s| s.can_send(bytes))
+        self.wait_until("字节", stop, timeout, |s| s.can_send(bytes))
     }
     fn wait_until(
         &self,
+        kind: &str,
         stop: &AtomicBool,
         timeout: Duration,
         ready: impl Fn(&FlowState) -> bool,
@@ -808,6 +834,7 @@ impl Flow {
         let mut state = self.state.lock().unwrap();
         if !ready(&state) {
             state.note_blocked();
+            log_blocked(kind, &state);
         }
         let (state, _) = self
             .cv

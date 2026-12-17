@@ -197,6 +197,81 @@ fn drop_encoder(enc: &mut Option<Encoder>) {
     }
 }
 
+/// 每秒一行的产出统计，专门抓"传完文件画面就卡"。
+/// 一行里几个数按顺序看就知道帧卡在哪一段：`变化` 是采集那边给了新画面（=0 就是采集没出帧），
+/// `编码` 是编码器真出了数据（=0 就是编码器在跳过），`等窗口/等字节` 是编码线程在等发送预算（被流控挡了）。
+struct Stats {
+    at: Instant,
+    changed: u32,
+    fresh: u32,
+    encoded: u32,
+    empty: u32,
+    errors: u32,
+    recover: u32,
+    keys: u32,
+    hold_window: u32,
+    hold_room: u32,
+    bytes: u64,
+    busy_us: u64,
+}
+
+impl Stats {
+    fn new() -> Self {
+        Self {
+            at: Instant::now(),
+            changed: 0,
+            fresh: 0,
+            encoded: 0,
+            empty: 0,
+            errors: 0,
+            recover: 0,
+            keys: 0,
+            hold_window: 0,
+            hold_room: 0,
+            bytes: 0,
+            busy_us: 0,
+        }
+    }
+
+    fn log(&mut self, stream: u8, flow: &airhand_link::flow::Flow) {
+        if self.at.elapsed() < Duration::from_secs(1) {
+            return;
+        }
+        self.at = Instant::now();
+        let (rtt, base) = flow.rtt();
+        airhand_link::trace::line(
+            "pipe",
+            format!(
+                "第 {stream} 路｜采集给画面 {} 取到新帧 {} 编码出帧 {} 空帧 {} 错 {} 恢复 {} 关键 {}｜等窗口 {} 等字节 {}｜出 {} B 编码耗时 {} ms｜rtt {:.0}/{:.0}",
+                self.changed,
+                self.fresh,
+                self.encoded,
+                self.empty,
+                self.errors,
+                self.recover,
+                self.keys,
+                self.hold_window,
+                self.hold_room,
+                self.bytes,
+                self.busy_us / 1000,
+                rtt,
+                base
+            ),
+        );
+        self.changed = 0;
+        self.fresh = 0;
+        self.encoded = 0;
+        self.empty = 0;
+        self.errors = 0;
+        self.recover = 0;
+        self.keys = 0;
+        self.hold_window = 0;
+        self.hold_room = 0;
+        self.bytes = 0;
+        self.busy_us = 0;
+    }
+}
+
 fn run(
     ctrl: Arc<Ctrl>,
     stream: u8,
@@ -224,6 +299,7 @@ fn run(
     ctrl.flow
         .set_target(settings.bitrate_kbps, settings.adaptive);
     let mut reported_error: Option<String> = None;
+    let mut stats = Stats::new();
     // 补画质：还要补几次、最早什么时候补
     let mut refine_left = 0u8;
     let mut refine_due = Instant::now();
@@ -289,6 +365,11 @@ fn run(
         };
         let slot = sub.slot();
         let (fs, cs) = slot.wait_change(frame_seq, cursor_seq, wait, draw);
+        // 在这里记上一秒的产出（下面有 continue 的分支，放在循环末尾会漏掉静止的时候）
+        stats.log(stream, &ctrl.flow);
+        if fs > frame_seq {
+            stats.changed += 1;
+        }
 
         // 光标变化：可见性和形状引用走控制通道（只留最新值）；控制端还没有的形状（动画光标第一次转到的帧）
         // 先把图像排进大块通道，和剪贴板共用：队列满了不等，下一轮再发最新形状（见 CursorCache）。
@@ -342,6 +423,9 @@ fn run(
             // 画面静止但控制端需要关键帧（例如解码器重置）、等不到帧了要恢复，或者该补画质了：重新编码上一帧
             let refine = refine_left > 0 && Instant::now() >= refine_due;
             let recover = ctrl.flow.recovering();
+            if recover {
+                stats.recover += 1;
+            }
             if !((force || refine || recover) && last_frame.is_some()) {
                 continue;
             }
@@ -365,11 +449,13 @@ fn run(
             if ctrl.stop.load(Ordering::Acquire) {
                 return;
             }
+            stats.hold_window += 1;
         }
         // 取等待期间到达的最新一帧；没有的话重新编码上一帧（关键帧、补画质）
         let (frame, fresh) = match slot.try_newer(frame_seq, draw) {
             Some((s, f)) => {
                 frame_seq = s;
+                stats.fresh += 1;
                 (f, true)
             }
             None => match &last_frame {
@@ -438,8 +524,15 @@ fn run(
         } else {
             refine_left = refine_left.saturating_sub(1);
         }
-        match e.encode(&frame, force) {
+        if force {
+            stats.keys += 1;
+        }
+        let t0 = Instant::now();
+        let encoded = e.encode(&frame, force);
+        stats.busy_us += t0.elapsed().as_micros() as u64;
+        match encoded {
             Ok(Some(ef)) => {
+                stats.encoded += 1;
                 if ctrl.stop.load(Ordering::Acquire) {
                     break;
                 }
@@ -457,7 +550,9 @@ fn run(
                     if ctrl.stop.load(Ordering::Acquire) {
                         return;
                     }
+                    stats.hold_room += 1;
                 }
+                stats.bytes += size as u64;
                 let (seq, reference) = ctrl.flow.sent_frame(size, ef.key, plan, ef.ltr);
                 if ef.key {
                     ctrl.last_key.store(seq, Ordering::Release);
@@ -486,11 +581,13 @@ fn run(
                 }
             }
             Ok(None) => {
+                stats.empty += 1;
                 if force {
                     ctrl.force_key.store(true, Ordering::Release);
                 }
             }
             Err(err) => {
+                stats.errors += 1;
                 warn!(
                     gpu = e.uses_gpu(),
                     "encoding failed, recreating the encoder: {err:#}"
