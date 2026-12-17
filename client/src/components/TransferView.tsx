@@ -43,13 +43,13 @@ const QUICK_DIRS: { key: MsgKey; names: string[] }[] = [
 ];
 
 /**
- * 右栏停在盘符列表时要多列的常用文件夹（跟安卓那版一个路子）：
+ * 两栏停在盘符列表时要多列的常用文件夹（跟安卓那版一个路子）：
  * 先找第一个盘（一般是 `C:`），从它的 `Users` 里挑第一个不是 Public/Default 的用户目录，
- * 再看这个目录下有哪些常用文件夹，有哪个列哪个。
+ * 再看这个目录下有哪些常用文件夹，有哪个列哪个。`list` 就是这一栏自己的目录接口
+ * （本机 `pane.local`、对方 `pane.remote`），两边都用同一套判断。
  */
 async function quickFolders(
-  p: NonNullable<typeof api.pane>,
-  sid: number,
+  list: (path: string) => Promise<PaneListing>,
   roots: PaneEntry[],
   t: (k: MsgKey) => string,
 ): Promise<QuickFolder[]> {
@@ -57,7 +57,7 @@ async function quickFolders(
   if (!drive) return [];
   let users: PaneListing;
   try {
-    users = await p.remote(sid, `${drive.path}/Users`);
+    users = await list(`${drive.path}/Users`);
   } catch {
     return [];
   }
@@ -67,7 +67,7 @@ async function quickFolders(
   const out: QuickFolder[] = [{ label: t("files.qHome"), path: home }];
   let inside: PaneListing;
   try {
-    inside = await p.remote(sid, home);
+    inside = await list(home);
   } catch {
     return out;
   }
@@ -293,7 +293,7 @@ export function TransferDialog({ code, sid, onClose }: {
     if (session != null) void loadRight("");
   }, [session, loadRight]);
 
-  // 右栏停在盘符列表时补上常用文件夹（进了具体目录就不显示）
+  // 两栏停在盘符列表时各自补上常用文件夹（进了具体目录就不显示）
   const [quick, setQuick] = useState<QuickFolder[]>([]);
   useEffect(() => {
     if (!pane || session == null || !right || right.path) {
@@ -301,7 +301,7 @@ export function TransferDialog({ code, sid, onClose }: {
       return;
     }
     let live = true;
-    void quickFolders(pane, session, right.entries, t).then(
+    void quickFolders((path) => pane.remote(session, path), right.entries, t).then(
       (q) => live && setQuick(q),
       () => live && setQuick([]),
     );
@@ -309,6 +309,23 @@ export function TransferDialog({ code, sid, onClose }: {
       live = false;
     };
   }, [pane, session, right, t]);
+
+  // 本机这一栏也一样：盘符列表顶上列常用文件夹
+  const [quickLocal, setQuickLocal] = useState<QuickFolder[]>([]);
+  useEffect(() => {
+    if (!pane || !left || left.path) {
+      setQuickLocal([]);
+      return;
+    }
+    let live = true;
+    void quickFolders((path) => pane.local(path), left.entries, t).then(
+      (q) => live && setQuickLocal(q),
+      () => live && setQuickLocal([]),
+    );
+    return () => {
+      live = false;
+    };
+  }, [pane, left, t]);
 
   const pick = (set: Set<string>, path: string, on: boolean) => {
     const next = new Set(set);
@@ -364,6 +381,7 @@ export function TransferDialog({ code, sid, onClose }: {
             listing={left}
             error={leftError}
             selected={selLeft}
+            quick={quickLocal}
             onSelect={(p, on) => setSelLeft((s) => pick(s, p, on))}
             onEnter={(p) => void loadLeft(p)}
             onUp={() => up(left, (p) => void loadLeft(p))}
