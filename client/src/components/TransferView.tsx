@@ -47,23 +47,30 @@ const QUICK_DIRS: { key: MsgKey; names: string[] }[] = [
  * 先找第一个盘（一般是 `C:`），从它的 `Users` 里挑第一个不是 Public/Default 的用户目录，
  * 再看这个目录下有哪些常用文件夹，有哪个列哪个。`list` 就是这一栏自己的目录接口
  * （本机 `pane.local`、对方 `pane.remote`），两边都用同一套判断。
+ * 注意路径分隔符：对方（共享磁盘）用 `/`，本机 Windows 是 `C:\...` 的反斜杠。
  */
 async function quickFolders(
   list: (path: string) => Promise<PaneListing>,
   roots: PaneEntry[],
   t: (k: MsgKey) => string,
 ): Promise<QuickFolder[]> {
-  const drive = roots.find((e) => /^[A-Za-z]:$/.test(e.path));
+  // 认 `C:`、`C:/`、`C:\` 三种（本机列出来的是最后一种）
+  const drive = roots.find((e) => /^[A-Za-z]:[\\/]?$/.test(e.path));
   if (!drive) return [];
+  const join = (dir: string, name: string) => {
+    // 目录末尾有没有分隔符都补成一个；沿用它本身用的那一种
+    const sep = dir.includes("\\") ? "\\" : "/";
+    return dir.endsWith(sep) ? `${dir}${name}` : `${dir}${sep}${name}`;
+  };
   let users: PaneListing;
   try {
-    users = await list(`${drive.path}/Users`);
+    users = await list(join(drive.path, "Users"));
   } catch {
     return [];
   }
   const user = users.entries.find((e) => e.dir && !NOT_USER.has(e.name.trim().toLowerCase()));
   if (!user) return [];
-  const home = `${drive.path}/Users/${user.name}`;
+  const home = join(join(drive.path, "Users"), user.name);
   const out: QuickFolder[] = [{ label: t("files.qHome"), path: home }];
   let inside: PaneListing;
   try {
@@ -74,7 +81,7 @@ async function quickFolders(
   const dirs = inside.entries.filter((e) => e.dir);
   for (const q of QUICK_DIRS) {
     const hit = dirs.find((e) => q.names.includes(e.name));
-    if (hit) out.push({ label: t(q.key), path: `${home}/${hit.name}` });
+    if (hit) out.push({ label: t(q.key), path: join(home, hit.name) });
   }
   return out;
 }
