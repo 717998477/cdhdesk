@@ -649,9 +649,29 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
     /// 一直用截屏会一直慢——每 15ms 全屏截一次再逐像素比，帧率和 CPU 都差得多）
     #[cfg(windows)]
     let mut gdi_since: Option<Instant> = None;
+    // 每秒一行：采集线程到底给了多少帧、这一秒在用什么方式采（排查"传完文件画面只剩几帧"）
+    let mut stat_at = Instant::now();
+    let mut stat_new = 0u32;
+    let mut stat_none = 0u32;
     #[cfg(windows)]
     let mut last_frame = Instant::now();
     while !shared.stop.load(Ordering::Acquire) {
+        if stat_at.elapsed() >= Duration::from_secs(1) {
+            #[cfg(windows)]
+            let mode = if prefer_gdi { "GDI 截图" } else { "桌面复制" };
+            #[cfg(not(windows))]
+            let mode = "系统采集";
+            airhand_link::trace::line(
+                "cap",
+                format!(
+                    "第 {index} 路 采集出帧 {stat_new} 无变化 {stat_none} 帧率上限 {} 方式 {mode}",
+                    shared.max_fps()
+                ),
+            );
+            stat_at = Instant::now();
+            stat_new = 0;
+            stat_none = 0;
+        }
         // 桌面换了：现在这个采集器绑的是旧桌面（安全桌面上的桌面复制出不来帧），丢掉重开
         #[cfg(windows)]
         if let Source::Display(_) = source {
@@ -690,6 +710,11 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
                 }
             }) {
                 Ok(c) => {
+                    #[cfg(windows)]
+                    airhand_link::trace::line(
+                        "cap",
+                        format!("第 {index} 路 打开采集：{}", if prefer_gdi { "GDI 截图" } else { "桌面复制" }),
+                    );
                     failures = 0;
                     fps = shared.max_fps();
                     pacer.set_fps(fps);
@@ -703,6 +728,10 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
                         break;
                     }
                     failures += 1;
+                    airhand_link::trace::line(
+                        "cap",
+                        format!("第 {index} 路 打开采集失败 {failures} 次：{e:#}"),
+                    );
                     if failures == 1 || failures.is_multiple_of(20) {
                         warn!(screen = index, "can't open capture: {e:#}");
                     }
@@ -738,6 +767,11 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
         let mut reopen = false;
         match c.next(Duration::from_millis(100), &mut pool, draw) {
             Ok(u) => {
+                if u.frame.is_some() {
+                    stat_new += 1;
+                } else {
+                    stat_none += 1;
+                }
                 // 只有光标动了（带光标的画面）也算一帧：鼠标一动就是每秒几百次更新，也要按帧率来
                 if let Some(f) = u.frame.as_ref().or(u.drawn.as_ref()) {
                     pacer.done(f.captured);
@@ -759,6 +793,10 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
                             );
                             prefer_gdi = true;
                             gdi_since = Some(Instant::now());
+                            airhand_link::trace::line(
+                                "cap",
+                                "好几秒没有新画面，改用 GDI 截图（一分钟后重试桌面复制）",
+                            );
                         }
                         reopen = true;
                     }
@@ -782,6 +820,10 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
                 }
                 // 常见于：分辨率变化、UAC/锁屏导致的桌面切换、显卡驱动重置
                 info!(screen = index, "capture interrupted, reopening: {e:#}");
+                airhand_link::trace::line(
+                    "cap",
+                    format!("第 {index} 路 采集中断，重开：{e:#}"),
+                );
                 cap = None;
                 // 池里的纹理属于旧的设备，重新打开之后用不上了（会话还拿着的帧不受影响）
                 pool = FramePool::default();
