@@ -660,6 +660,9 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
     /// 之后照原来的一分钟重试桌面复制
     #[cfg(windows)]
     let mut restarted = false;
+    /// 上一次停滞时的取帧状态快照：区分"显示器睡了"和"基本显示驱动没输出"
+    #[cfg(windows)]
+    let mut last_starve: Option<Instant> = None;
     #[cfg(windows)]
     let mut last_frame = Instant::now();
     while !shared.stop.load(Ordering::Acquire) {
@@ -675,6 +678,12 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
                     starved = 0;
                 }
                 if starved == 2 {
+                    last_starve = Some(Instant::now());
+                    // 这台是基本显示驱动时，重开句柄也没用：系统已经不往这块输出合成了。
+                    // 先当作"显示器被关了/合成进入省电"叫醒一次，再重开句柄；
+                    // 不行再退 GDI。整个过程在卡住后 2 秒内自动发生，不用断开重连。
+                    crate::host::power::wake_display();
+                    airhand_link::trace::line("cap", "合成停滞：先叫醒显示器");
                     if restarted {
                         airhand_link::trace::line(
                             "cap",
