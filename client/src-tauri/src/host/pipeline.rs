@@ -233,16 +233,15 @@ impl Stats {
         }
     }
 
-    fn log(&mut self, stream: u8, flow: &airhand_link::flow::Flow) {
+    fn log(&mut self, stream: u8) {
         if self.at.elapsed() < Duration::from_secs(1) {
             return;
         }
         self.at = Instant::now();
-        let (rtt, base) = flow.rtt();
         airhand_link::trace::line(
             "pipe",
             format!(
-                "第 {stream} 路｜采集给画面 {} 取到新帧 {} 编码出帧 {} 空帧 {} 错 {} 恢复 {} 关键 {}｜等窗口 {} 等字节 {}｜出 {} B 编码耗时 {} ms｜rtt {:.0}/{:.0}",
+                "第 {stream} 路｜采集给画面 {} 取到新帧 {} 编码出帧 {} 空帧 {} 错 {} 恢复 {} 关键 {}｜等窗口 {} 等字节 {}｜出 {} B 编码耗时 {} ms",
                 self.changed,
                 self.fresh,
                 self.encoded,
@@ -253,9 +252,7 @@ impl Stats {
                 self.hold_window,
                 self.hold_room,
                 self.bytes,
-                self.busy_us / 1000,
-                rtt,
-                base
+                self.busy_us / 1000
             ),
         );
         self.changed = 0;
@@ -366,7 +363,7 @@ fn run(
         let slot = sub.slot();
         let (fs, cs) = slot.wait_change(frame_seq, cursor_seq, wait, draw);
         // 在这里记上一秒的产出（下面有 continue 的分支，放在循环末尾会漏掉静止的时候）
-        stats.log(stream, &ctrl.flow);
+        stats.log(stream);
         if fs > frame_seq {
             stats.changed += 1;
         }
