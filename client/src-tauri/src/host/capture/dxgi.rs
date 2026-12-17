@@ -472,6 +472,33 @@ pub struct DxgiCapturer {
     drawn_fresh: bool,
     /// 把光标那一块读回来用的 staging 纹理
     pointer_staging: PointerStaging,
+    /// 每秒一行：AcquireNextFrame 到底给了什么（超时 / 有帧但画面没变 / 真的新画面），
+    /// 用来分辨"画面没变化"和"合成器不更新"
+    stat_at: Instant,
+    stat_timeout: u32,
+    stat_noframe: u32,
+    stat_new: u32,
+    stat_ms: u64,
+}
+
+impl DxgiCapturer {
+    fn log_stats(&mut self) {
+        if self.stat_at.elapsed() < Duration::from_secs(1) {
+            return;
+        }
+        self.stat_at = Instant::now();
+        airhand_link::trace::line(
+            "dxgi",
+            format!(
+                "取帧：超时 {} 有帧没画面 {} 新画面 {}｜取帧耗时 {} ms",
+                self.stat_timeout, self.stat_noframe, self.stat_new, self.stat_ms
+            ),
+        );
+        self.stat_timeout = 0;
+        self.stat_noframe = 0;
+        self.stat_new = 0;
+        self.stat_ms = 0;
+    }
 }
 
 /// 把光标那一块从显卡上读回来用的 staging 纹理（够大就接着用）
@@ -573,6 +600,11 @@ impl DxgiCapturer {
                 last: None,
                 drawn_fresh: false,
                 pointer_staging: PointerStaging::default(),
+                stat_at: Instant::now(),
+                stat_timeout: 0,
+                stat_noframe: 0,
+                stat_new: 0,
+                stat_ms: 0,
             })
         }
     }
@@ -642,16 +674,27 @@ impl Capturer for DxgiCapturer {
                 ..Default::default()
             });
         }
+        self.log_stats();
+        let started = Instant::now();
         let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
         let mut res: Option<IDXGIResource> = None;
         if let Err(e) = unsafe {
             self.dup
                 .AcquireNextFrame(timeout.as_millis() as u32, &mut info, &mut res)
         } {
+            self.stat_ms += started.elapsed().as_millis() as u64;
             if e.code() == DXGI_ERROR_WAIT_TIMEOUT {
+                self.stat_timeout += 1;
                 return Ok(CaptureUpdate::default());
             }
+            airhand_link::trace::line("dxgi", format!("取帧出错：{e}"));
             return Err(anyhow!("AcquireNextFrame: {e}"));
+        }
+        self.stat_ms += started.elapsed().as_millis() as u64;
+        if res.is_some() && info.LastPresentTime != 0 {
+            self.stat_new += 1;
+        } else {
+            self.stat_noframe += 1;
         }
         let mut update = CaptureUpdate::default();
 
