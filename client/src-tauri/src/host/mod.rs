@@ -31,6 +31,8 @@ pub(crate) mod terminal;
 #[cfg(windows)]
 mod user_process;
 pub mod virtual_display;
+#[cfg(windows)]
+pub(crate) mod vitals;
 #[cfg(target_os = "linux")]
 pub(crate) mod wayland;
 #[cfg(target_os = "linux")]

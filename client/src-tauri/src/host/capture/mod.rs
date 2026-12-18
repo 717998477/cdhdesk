@@ -705,7 +705,16 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
     /// 上一次看过的累计取帧超时数（见 [dxgi::timeouts]）
     #[cfg(windows)]
     let mut last_timeouts = dxgi::timeouts();
+    /// 被控机整机 / 本程序 / dwm 的 CPU 占用（每 2 秒一行 `sys:`，见 [`crate::host::vitals`]）
+    #[cfg(windows)]
+    let mut vitals = crate::host::vitals::Vitals::new();
     while !shared.stop.load(Ordering::Acquire) {
+        #[cfg(windows)]
+        if index == 0
+            && let Some(line) = vitals.every(Duration::from_secs(2))
+        {
+            airhand_link::trace::line("sys", line);
+        }
         if stat_at.elapsed() >= Duration::from_secs(1) {
             // 桌面复制一整秒一个新画面都没给：合成停了。AcquireNextFrame 这时只会一直超时，
             // 不报错，所以原来的"出错才重开"永远轮不到，只能断开重连。这里主动重开一次，
