@@ -174,6 +174,30 @@ impl Frame {
     }
 }
 
+/// WGC 在画面静止时也可能按显示刷新率反复给同一幅图。保留上一帧并做精确像素比较：
+/// 重复帧不发布给编码管线，但仍由 `CaptureUpdate::activity` 告诉看门狗采集器是活的。
+/// 软件编码本来就要读回这些像素，这里同时填充了 `Frame` 的缓存，不会多读回一次。
+#[derive(Default)]
+pub struct FrameDedup {
+    previous: Option<Arc<Frame>>,
+}
+
+impl FrameDedup {
+    pub fn filter(&mut self, frame: Option<Arc<Frame>>) -> Result<Option<Arc<Frame>>> {
+        let Some(frame) = frame else {
+            return Ok(None);
+        };
+        if let Some(previous) = &self.previous
+            && (previous.width, previous.height) == (frame.width, frame.height)
+            && previous.pixels()? == frame.pixels()?
+        {
+            return Ok(None);
+        }
+        self.previous = Some(frame.clone());
+        Ok(Some(frame))
+    }
+}
+
 /// NV12（BT.709 有限范围）→ 紧密排列的 BGRA（`out`）。`y`、`uv` 是两个平面，每行分别 `y_stride`、`uv_stride` 字节；
 /// `scratch` 暂存每行有填充的 UV 平面（yuvutils 0.8 的 NV12 转换只接受紧密排列的 UV，见 `encoder/vt.rs`）。
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -279,6 +303,8 @@ impl FramePool {
 /// 采集器一次产出的更新。
 #[derive(Default)]
 pub struct CaptureUpdate {
+    /// 采集器确实交出了一帧（内容可能和上一帧相同而被去重）：只给采集看门狗用，不触发编码
+    pub activity: bool,
     /// 新的原始画面
     pub frame: Option<Arc<Frame>>,
     /// 新的带光标的画面（见模块说明）：只在要的时候有
@@ -857,7 +883,7 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
                 }
                 #[cfg(windows)]
                 if let Source::Display(_) = source {
-                    if u.frame.is_some() {
+                    if u.frame.is_some() || u.activity {
                         silent = 0;
                         last_frame = Instant::now();
                     } else if last_frame.elapsed() > Duration::from_secs(2) {
@@ -1094,6 +1120,18 @@ pub(crate) fn raise_priority() {
 #[cfg(test)]
 mod tests {
     use anyhow::Context;
+
+    #[test]
+    fn wgc_frame_dedup_keeps_only_real_changes() {
+        use super::*;
+        let frame = |pixel| Arc::new(Frame::from_pixels(2, 1, vec![pixel; 8], Instant::now()));
+        let mut dedup = FrameDedup::default();
+        assert!(dedup.filter(None).unwrap().is_none());
+        assert!(dedup.filter(Some(frame(0))).unwrap().is_some());
+        assert!(dedup.filter(Some(frame(0))).unwrap().is_none());
+        assert!(dedup.filter(Some(frame(1))).unwrap().is_some());
+        assert!(dedup.filter(Some(frame(1))).unwrap().is_none());
+    }
 
     /// 用合成画面跑真实的编码管线，不打开系统显示器。另一个订阅者一直在看，
     /// 暂停的会话既不能影响它，也不能在恢复后接着发旧编码器的增量帧。

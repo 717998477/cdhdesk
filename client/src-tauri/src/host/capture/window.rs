@@ -331,6 +331,7 @@ struct WindowCapture {
     size: SizeInt32,
     closed_token: i64,
     resized: bool,
+    dedup: super::FrameDedup,
     _runtime: Runtime,
 }
 
@@ -367,6 +368,7 @@ impl WindowCapture {
             size,
             closed_token,
             resized: false,
+            dedup: super::FrameDedup::default(),
             _runtime: runtime,
         })
     }
@@ -385,6 +387,7 @@ struct MonitorCapture {
     stat_at: Instant,
     stat_new: u32,
     stat_none: u32,
+    dedup: super::FrameDedup,
     _runtime: Runtime,
 }
 
@@ -484,6 +487,7 @@ impl MonitorCapture {
             stat_at: Instant::now(),
             stat_new: 0,
             stat_none: 0,
+            dedup: super::FrameDedup::default(),
             _runtime: runtime,
         })
     }
@@ -618,10 +622,13 @@ fn copy_frame(
 impl Capturer for WindowCapture {
     fn next(&mut self, timeout: Duration, pool: &mut FramePool, _: bool) -> Result<CaptureUpdate> {
         let frame = self.copy_next(timeout, |src, tex, w, h| copy_frame(pool, src, tex, w, h))?;
-        if frame.is_some() {
+        let activity = frame.is_some();
+        if activity {
             self.target.ready.store(true, Ordering::Release);
         }
+        let frame = self.dedup.filter(frame)?;
         Ok(CaptureUpdate {
+            activity,
             frame,
             ..Default::default()
         })
@@ -681,6 +688,8 @@ impl MonitorCapture {
 impl Capturer for MonitorCapture {
     fn next(&mut self, timeout: Duration, pool: &mut FramePool, _: bool) -> Result<CaptureUpdate> {
         let frame = self.copy_next(timeout, pool)?;
+        let activity = frame.is_some();
+        let frame = self.dedup.filter(frame)?;
         if frame.is_some() {
             self.stat_new += 1;
         } else {
@@ -699,6 +708,7 @@ impl Capturer for MonitorCapture {
             self.stat_none = 0;
         }
         Ok(CaptureUpdate {
+            activity,
             frame,
             ..Default::default()
         })

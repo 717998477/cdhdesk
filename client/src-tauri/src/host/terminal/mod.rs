@@ -205,8 +205,16 @@ impl Platform for TerminalSession {
         Ok(())
     }
 
-    /// 终端的请求不到这里（会话自己处理）；画面、输入这些终端会话用不上
-    async fn request(&mut self, _req: Request) -> Result<()> {
+    /// 终端的请求不到这里（会话自己处理）；画面、输入这些终端会话用不上。
+    /// 双栏互传复用 Files 会话：带目标目录的文件公告必须在这里接住并落盘，
+    /// 不能只发 Hello / 提供下载，否则控制端上传会一直等被控端取文件。
+    async fn request(&mut self, req: Request) -> Result<()> {
+        if let Request::ClipboardFiles(offer) = req {
+            let dest = offer.dest().map(<[String]>::to_vec);
+            if let Some(dest) = dest {
+                crate::autorecv::attach_into(offer, dest);
+            }
+        }
         Ok(())
     }
 

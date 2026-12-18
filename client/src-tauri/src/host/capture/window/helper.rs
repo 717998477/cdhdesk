@@ -193,6 +193,7 @@ pub(super) struct Capture {
     waiting: Option<Instant>,
     requests: SyncSender<u64>,
     replies: Receiver<u64>,
+    dedup: super::super::FrameDedup,
     // 在 requests 之后析构，先断开管道，再等助手退出。
     process: Process,
 }
@@ -235,6 +236,7 @@ impl Capture {
             waiting: None,
             requests,
             replies,
+            dedup: super::super::FrameDedup::default(),
             process,
         })
     }
@@ -283,10 +285,13 @@ impl Capturer for Capture {
                         _ => bail!("window is unavailable"),
                     }
                 })?;
-                if frame.is_some() {
+                let activity = frame.is_some();
+                if activity {
                     self.target.ready.store(true, Ordering::Release);
                 }
+                let frame = self.dedup.filter(frame)?;
                 return Ok(CaptureUpdate {
+                    activity,
                     frame,
                     ..Default::default()
                 });
