@@ -305,6 +305,10 @@ impl Capturer for Capture {
         }
         Ok(CaptureUpdate::default())
     }
+
+    fn is_wgc(&self) -> bool {
+        true
+    }
 }
 
 // ───────────────────────────── 登录用户的助手 ─────────────────────────────

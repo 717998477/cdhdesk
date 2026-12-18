@@ -484,6 +484,12 @@ trait Capturer {
 
     /// 订阅者期望的最高帧率变化。由系统按帧率推送画面的采集器（macOS）据此调整，其余忽略。
     fn set_fps(&mut self, _fps: u8) {}
+
+    /// 实际是否由 WGC 交付画面。WGC 打开失败后 `open` 会退回 DXGI，调用方不能只看 prefer_wgc。
+    #[cfg(windows)]
+    fn is_wgc(&self) -> bool {
+        false
+    }
 }
 
 /// 系统显示器，或这次门户授权选中的屏幕。不能在不同授权之间复用采集或缓存的最后一帧。
@@ -673,8 +679,12 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
     /// 桌面复制停住时先试 Windows 图形采集（WGC）：它不依赖 DWM 合成队列，无头虚拟机上也能出画面
     #[cfg(windows)]
     let mut prefer_wgc = false;
+    /// 这台机器已经尝试过 WGC、但实际只能回退 DXGI：本次采集中不再反复激活 WGC。
     #[cfg(windows)]
-    let mut silent = 0u32;
+    let mut wgc_unavailable = false;
+    /// 最近一幅原始画面，供停滞看门狗用 GDI 复核“真静止”还是“漏帧”。
+    #[cfg(windows)]
+    let mut last_raw: Option<Arc<Frame>> = None;
     /// 退回截屏的时刻：截屏只是保底，过一阵要再试一次桌面复制（画面静止几秒就退成截屏的话，
     /// 一直用截屏会一直慢——每 15ms 全屏截一次再逐像素比，帧率和 CPU 都差得多）
     #[cfg(windows)]
@@ -683,6 +693,8 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
     let mut stat_at = Instant::now();
     let mut stat_new = 0u32;
     let mut stat_none = 0u32;
+    #[cfg(windows)]
+    let mut stat_active = 0u32;
     /// 连续多少秒一个新画面都没有（用于"合成停滞时重开桌面复制"）
     #[cfg(windows)]
     let mut starved = 0u32;
@@ -690,11 +702,6 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
     /// 之后照原来的一分钟重试桌面复制
     #[cfg(windows)]
     let mut restarted = false;
-    /// 上一次停滞时的取帧状态快照：区分"显示器睡了"和"基本显示驱动没输出"
-    #[cfg(windows)]
-    let mut last_starve: Option<Instant> = None;
-    #[cfg(windows)]
-    let mut last_frame = Instant::now();
     /// 上一次看过的累计取帧超时数（见 [dxgi::timeouts]）
     #[cfg(windows)]
     let mut last_timeouts = dxgi::timeouts();
@@ -710,43 +717,66 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
                 let timeouts = dxgi::timeouts();
                 let stuck_timeouts = timeouts.saturating_sub(last_timeouts);
                 last_timeouts = timeouts;
-                if (stat_new == 0 || stuck_timeouts >= 3) && !prefer_gdi {
+                let wgc_alive = prefer_wgc && stat_active > 0;
+                if !wgc_alive && (stat_new == 0 || stuck_timeouts >= 3) && !prefer_gdi {
                     starved += 1;
                 } else {
                     starved = 0;
                 }
                 if starved == 2 {
-                    last_starve = Some(Instant::now());
-                    // 这台是基本显示驱动时，重开句柄也没用：系统已经不往这块输出合成了。
-                    // 先当作"显示器被关了/合成进入省电"叫醒一次，再重开句柄；
-                    // 不行再退 GDI。整个过程在卡住后 2 秒内自动发生，不用断开重连。
-                    crate::host::power::wake_display();
-                    airhand_link::trace::line("cap", "合成停滞：先叫醒显示器");
-                    if restarted && !prefer_wgc {
-                        // 重开句柄也不管用：换成不依赖合成队列的图形采集，先保证画面流畅
-                        airhand_link::trace::line(
-                            "cap",
-                            "重开后合成还是停着：改用 Windows 图形采集（不依赖合成）",
-                        );
-                        prefer_wgc = true;
-                        restarted = false;
-                    } else if restarted {
-                        airhand_link::trace::line(
-                            "cap",
-                            "图形采集也不行：改用 GDI 截图，先保证有画面",
-                        );
-                        prefer_gdi = true;
-                        gdi_since = Some(Instant::now());
+                    // 静止桌面同样没有新帧、同样 AcquireNextFrame 超时，不能只凭计数重开。
+                    // 用另一路 GDI 截当前屏幕，与最近交付的原始帧比较；只有内容确实变了才认定采集器漏帧。
+                    let changed = match &last_raw {
+                        Some(raw) if index == 0 => match gdi::differs_from(index, raw) {
+                            Ok(changed) => changed,
+                            Err(e) => {
+                                airhand_link::trace::line(
+                                    "cap",
+                                    format!("第 {index} 路 停滞复核失败，保持当前采集：{e:#}"),
+                                );
+                                false
+                            }
+                        },
+                        // GDI 兜底只支持整块桌面；其他显示器没有上一帧时保留原恢复逻辑。
+                        _ => true,
+                    };
+                    if !changed {
+                        starved = 0;
                         restarted = false;
                     } else {
+                        // 先当作"显示器被关了/合成进入省电"叫醒一次，再重开句柄；
+                        // 不行再退 GDI。复核通过才重开，静止桌面不会闪屏或掉到低速采集。
+                        crate::host::power::wake_display();
                         airhand_link::trace::line(
                             "cap",
-                            "桌面复制连续没有新画面，重开（跟随输入桌面 + 重建句柄）",
+                            "确认画面有更新但采集没交付：先叫醒显示器",
                         );
-                        restarted = true;
+                        if restarted && !prefer_wgc && !wgc_unavailable {
+                            airhand_link::trace::line(
+                                "cap",
+                                "重开后仍漏掉画面更新：改用 Windows 图形采集（不依赖合成）",
+                            );
+                            prefer_wgc = true;
+                            restarted = false;
+                        } else if restarted {
+                            airhand_link::trace::line(
+                                "cap",
+                                "当前采集方式仍漏掉画面更新：改用 GDI 截图，先保证有画面",
+                            );
+                            prefer_gdi = true;
+                            gdi_since = Some(Instant::now());
+                            restarted = false;
+                        } else {
+                            airhand_link::trace::line(
+                                "cap",
+                                "桌面复制漏掉画面更新，重开（跟随输入桌面 + 重建句柄）",
+                            );
+                            restarted = true;
+                        }
+                        starved = 0;
+                        cap = None;
+                        pool = FramePool::default();
                     }
-                    cap = None;
-                    pool = FramePool::default();
                 }
             }
             #[cfg(windows)]
@@ -769,6 +799,10 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
             stat_at = Instant::now();
             stat_new = 0;
             stat_none = 0;
+            #[cfg(windows)]
+            {
+                stat_active = 0;
+            }
         }
         // 桌面换了：现在这个采集器绑的是旧桌面（安全桌面上的桌面复制出不来帧），丢掉重开
         #[cfg(windows)]
@@ -780,8 +814,6 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
                 );
                 prefer_gdi = false;
                 gdi_since = None;
-                silent = 0;
-                last_frame = Instant::now();
                 cap = None;
             }
             let now_secure = crate::host::desktop::input_is_secure();
@@ -793,8 +825,8 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
                 secure = now_secure;
                 // 从安全桌面回来：重新试桌面复制
                 prefer_gdi = false;
-                silent = 0;
-                last_frame = Instant::now();
+                // 换到另一个会话后可以重新评估 WGC；不可用状态不属于硬件永久属性。
+                wgc_unavailable = false;
                 cap = None;
             }
         }
@@ -823,6 +855,17 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
                     failures = 0;
                     fps = shared.max_fps();
                     pacer.set_fps(fps);
+                    #[cfg(windows)]
+                    if matches!(&source, Source::Display(_)) && prefer_wgc && !c.is_wgc() {
+                        // open 内部已经退回 DXGI：同步真实状态，不能在下一次停滞时误以为 WGC 也失败了。
+                        prefer_wgc = false;
+                        wgc_unavailable = true;
+                        restarted = true;
+                        airhand_link::trace::line(
+                            "cap",
+                            format!("第 {index} 路 WGC 不可用，本次连接保持桌面复制"),
+                        );
+                    }
                     cap.insert(c)
                 }
                 Err(e) => {
@@ -868,10 +911,12 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
         if !draw {
             shared.slot.clear_drawn();
         }
-        #[cfg(windows)]
-        let mut reopen = false;
         match c.next(Duration::from_millis(100), &mut pool, draw) {
             Ok(u) => {
+                #[cfg(windows)]
+                if u.activity {
+                    stat_active += 1;
+                }
                 if u.frame.is_some() {
                     stat_new += 1;
                 } else {
@@ -882,30 +927,11 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
                     pacer.done(f.captured);
                 }
                 #[cfg(windows)]
-                if let Source::Display(_) = source {
-                    if u.frame.is_some() || u.activity {
-                        silent = 0;
-                        last_frame = Instant::now();
-                    } else if last_frame.elapsed() > Duration::from_secs(2) {
-                        // 好几秒一帧画面都没有：这个采集方式在这儿给不出画面（安全桌面、无头会话），
-                        // 换成截屏；截屏也不行就一直用截屏，别再换来换去
-                        silent += 1;
-                        last_frame = Instant::now();
-                        if silent >= 3 {
-                            warn!(
-                                screen = index,
-                                "no frames for seconds, falling back to GDI capture"
-                            );
-                            prefer_gdi = true;
-                            gdi_since = Some(Instant::now());
-                            airhand_link::trace::line(
-                                "cap",
-                                "好几秒没有新画面，改用 GDI 截图（一分钟后重试桌面复制）",
-                            );
-                        }
-                        reopen = true;
-                    }
+                if let Some(frame) = &u.frame {
+                    last_raw = Some(frame.clone());
                 }
+                // 不再单独按“几秒没有新帧”重开：静止桌面本来就没有新帧。
+                // 是否漏帧统一由上面的每秒统计 + GDI 真实内容复核判断。
                 if u.frame.is_some()
                     || u.drawn.is_some()
                     || u.cursor_visibility.is_some()
@@ -931,11 +957,6 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
                 pool = FramePool::default();
                 std::thread::sleep(Duration::from_millis(50));
             }
-        }
-        #[cfg(windows)]
-        if reopen {
-            cap = None;
-            pool = FramePool::default();
         }
     }
     info!(screen = index, "capture stopped");

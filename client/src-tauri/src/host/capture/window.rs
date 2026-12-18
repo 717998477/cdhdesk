@@ -713,6 +713,10 @@ impl Capturer for MonitorCapture {
             ..Default::default()
         })
     }
+
+    fn is_wgc(&self) -> bool {
+        true
+    }
 }
 
 impl Drop for MonitorCapture {
