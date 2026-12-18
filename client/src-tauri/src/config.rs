@@ -1244,7 +1244,7 @@ fn edit_at(path: &Path, f: impl FnOnce(&mut DocumentMut) -> Result<()>) -> Resul
             Err(e) => {
                 warn!("{} can't be parsed ({e}), rebuilding it", path.display());
                 let fresh = regenerate(last.as_deref())?;
-                write(path, &fresh.to_string())?;
+                write_atomic(path, fresh.to_string().as_bytes())?;
                 fresh
             }
         },
@@ -1326,7 +1326,7 @@ fn read_config(path: &Path) -> std::io::Result<String> {
             path.display(),
             bak.display()
         );
-        if let Err(e) = write(path, &old) {
+        if let Err(e) = write_atomic(path, old.as_bytes()) {
             warn!("can't restore {}: {e:#}", path.display());
         }
         return Ok(old);
