@@ -272,9 +272,9 @@ pub async fn run(inc: Incoming, gate: Arc<DesktopGate>) -> Result<()> {
                 // 否则对面发来 Ask 没人能按路径建公告——控制端就卡在 0%，反向还报"对面版本太老"
                 let files_only = admitted.mode == SessionMode::Files;
                 if files_only {
-                    senders
-                        .files
-                        .inspect(|f| f.set_roots(std::sync::Arc::new(super::DesktopRoots)));
+                    if let Some(f) = senders.files.as_ref() {
+                        f.set_roots(std::sync::Arc::new(super::DesktopRoots));
+                    }
                 }
                 return Either::Right(super::terminal::TerminalSession::new(
                     session_id,
