@@ -17,21 +17,33 @@ The UI follows the system language (Chinese / English), dark theme.
 - Enter the other device's **6-digit control code** on the home page — it connects as soon as all 6 digits are in (or tap “Paste” to pick the code out of text like “control code: 123 456”, without the system paste prompt). Connecting stays on the home page; you enter the remote screen once connected. Wrong code, offline and similar problems show right below the boxes
 - **Pairing code**: the first connection to a device asks for the 6-digit pairing code it shows; afterwards it remembers this iPhone / iPad. If its identity changed (reinstalled, or impersonated) you pair again
 - **My devices**: devices you connected to are saved — one tap to connect. Offline devices show “Offline · connects when it's back” and open automatically when they come online. Long-press to rename, copy the code, or delete (with undo)
+- **Start privacy mode when connecting**: long-press a Windows PC or Mac to turn this on. New control sessions request [privacy mode](usage.md#privacy-mode); view-only, terminal and extended display sessions don't. The host chooses the method and can refuse the request. Check that privacy mode is on before working.
 - **Links**: `airhand://connect/123456?pairing=654321` connects with one tap (`pairing` is optional)
 - **View only**: choose this before connecting, or toggle it in the session menu. Watch and listen, adjust quality or switch displays without sending input or syncing the clipboard. You can't resume control if the host allows viewing only or is an iPhone or iPad.
 - **Terminal**: select this before entering a code, or tap the terminal icon next to a saved device to open a command line without streaming the screen. The filled button shows what a completed code opens. See [Remote terminal](usage.md#remote-terminal) for the key bar, gestures and copying
 - **[Extend display](usage.md#wireless-second-display)**: use native pixels, scaled landscape or portrait presets, or a custom width and height. Under **Second display orientation** in the session menu, switch between landscape and portrait or select **Auto-rotate**.
-- The remote screen is full-screen. The **menu button** snaps to the left or right edge when you finish dragging it and shrinks to a thin line after a short pause. Hover over the line to expand it. Tap the button or line to open the menu, or drag either to move it
-- Tap **×** at the top right to close just the menu, even in landscape. **Home** keeps the session connected; tap its card to return. **Disconnect** ends the remote desktop session without another prompt.
-- Tap **Safety code** for an illustrated guide. This is not a password. Compare all six digits with the other device in person or by phone. Disconnect immediately if they differ.
-- The menu shows the remote's name, codec, frame rate, latency, bitrate, direct or relayed path and safety code at the top; then keyboard, sound, microphone, input mode, lock mouse, fit screen, rotate (iPhone), send files, gestures, home, disconnect; and pages for shortcuts, quality (presets, codec, A/V sync), clipboard, displays (switch monitors), privacy mode (when the remote is Windows or a Mac) and game controls
-- In a regular session, iPhone follows the remote screen by default. Choose **Settings → Remote control → Screen orientation → Follow iPhone** to use the phone's orientation and system rotation lock instead. **Rotate** in the menu overrides this temporarily. Disconnecting or going home releases the session's orientation lock. iPad still rotates freely.
+
+### Remote screen
+
+Tap the edge line or **swipe inward** from it to open a translucent panel on that side. Drag the line up or down to move it, or hold it to switch sides. Airhand remembers the position. Swipe outward, tap **×** or tap outside to close. In landscape, tapping between the line and the screen edge also opens the menu rather than clicking the remote desktop.
+
+Pick a category at the side and a page at the top. View-only sessions show only Quick and Media.
+
+- **Quick**: check connection details and the safety code, open the keyboard, toggle sound, rotate (iPhone), switch between trackpad and touch, fit the screen after zooming, send files, and configure a virtual display or privacy mode. **Home** keeps the session connected; tap its card to return. **Disconnect** ends the session without another prompt.
+- **Media**: choose a preset and codec under Quality. Audio includes playback, host speaker mute, A/V sync and microphone forwarding. Displays switches monitors when available.
+- **Input**: Pointer has mouse lock and local cursor settings. Keyboard lists shortcuts or phone system actions and lets you enable **Double-tap edge line for keyboard** (off by default). Clipboard sends or types copied text.
+- **Game**: configure game controls and gamepads for computers. For phones, **Keys** replaces Game and lets you toggle the navigation keys.
+- **Help**: see gestures for the current input mode.
+
+Tap **Safety code** for an illustrated guide. This is not a password. Compare all six digits with the other device in person or by phone. Disconnect immediately if they differ.
+
+In a regular session, iPhone follows the remote screen by default. Choose **Settings → Remote control → Screen orientation → Follow iPhone** to use the phone's orientation and system rotation lock instead. **Rotate** in the menu overrides this temporarily. Disconnecting or going home releases the session's orientation lock. iPad still rotates freely.
 
 ### Gestures
 
 Two **input modes** (switch any time in the menu; the default is set in Settings — “Automatic” uses the trackpad for computers and touch for phones). The gesture help appears the first time you enter a remote screen:
 
-| Gesture | Trackpad (computer) | Touch (computer) | Phone |
+| Gesture | Trackpad | Touch (computer) | Touch (phone) |
 |---|---|---|---|
 | One-finger slide | Move the pointer (slow = precise, fast = accelerated) | Drag with the left button | Every finger is passed through (if the remote takes multi-touch) |
 | Tap | Left click, tap twice = double-click | Click there | 〃 |
@@ -49,7 +61,7 @@ After zooming in, Airhand asks the remote for a sharper picture once your finger
 - **Keyboard**: the picture shrinks above it; an extra row has Esc, Tab, Ctrl, Alt, Shift, Win (⌘ for Macs), arrows, Home / End, PgUp / PgDn, Del, F1–F12. Modifiers are sticky: tap once for the next key, twice to lock. IME composition (pinyin…) shows above the row and is sent when committed
 - **Hardware keyboard**: physical keys are sent as key down / up (hold W in a game). Shortcuts the system keeps (⌘Tab, ⌘Space, Globe) can't be passed — use the shortcuts page
 - **Mouse / trackpad (iPad)**: move, left / right / middle / side buttons and the wheel map to the remote; the remote's cursor shape is drawn locally. When the remote hides its cursor (games) or “Lock mouse” is on, the pointer is **locked** and raw movement is sent; hold Esc to release (iPadOS only allows pointer lock in full screen)
-- Phones get **Back / Home / Recents** below the picture (can be turned off) and their system actions on the shortcuts page; computers get shortcuts for their OS
+- Phones show the supported **Back / Home / Recents** keys below the picture unless the keyboard is open. **Input → Keyboard** lists phone system actions or shortcuts for the remote computer's OS
 - For a remote computer, the shortcuts page lets you add your own key combinations, change them with the pencil, reorder them after tapping Edit, and delete the ones you added. The list is saved on this iPhone or iPad separately for each remote OS (Mac uses ⌘C for Copy, Windows and Linux use Ctrl+C); built-in shortcuts added in later versions show up at the end
 - With the keyboard open for a remote computer, **Shortcuts** at the right end of the extra keys row swaps the system keyboard for the same list as buttons (with Add and Edit), at the keyboard's height; it turns into **Keyboard**, which switches back. The extra keys stay above both
 - **Clipboard**: text copied on the remote lands in this device's clipboard; the menu can send this device's text to the remote clipboard or type it (iOS asks once to allow pasting)
@@ -58,15 +70,15 @@ After zooming in, Airhand asks the remote for a sharper picture once your finger
 - **Privacy mode** (Windows and Mac hosts): for automatic activation, choose **Settings → This device → Privacy mode → Turn on when remote desktop starts** on the **host computer**. You can still switch it on or off from your phone. Wait until the page reports that privacy mode is on. A failure also pops up a message. See [Usage → Privacy mode](usage.md#privacy-mode)
 - A quick trip to another app keeps the session; after a longer time in the background iOS suspends the app and the session reconnects when you return (with its resume token — no pairing code needed). On the home page the picture drops to 5 fps; the card at the top returns to it
 
-**[Windows virtual display settings](usage.md#windows-virtual-display-settings)**: in the session menu, choose **Virtual display settings**. For isolation and headless desktops, follow the iPhone or iPad’s orientation, choose a preset or enter a size. Adjust Windows scale separately. Choose the size before enabling isolation when possible. The privacy screen does not switch monitors.
+**[Windows virtual display settings](usage.md#windows-virtual-display-settings)**: in the session menu, choose **Quick → Virtual display settings**. For isolation and headless desktops, follow the iPhone or iPad’s orientation, choose a preset or enter a size. Adjust Windows scale separately. Choose the size before enabling isolation when possible. The privacy screen does not switch monitors.
 
 ### Game controls
 
-For computers, Menu → **Game controls** overlays buttons and sticks (same as Android): hold buttons (keys, mouse buttons, wheel, combos of up to 3 keys; tap-to-toggle; drag-to-look), WASD / arrow sticks with 8 directions, hysteresis and an edge key (Shift to sprint), floating start; dragging on empty space turns the view when the game hides the cursor. Buttons and sticks can also be those of an on-screen gamepad (an Xbox 360 controller): A B X Y, LB RB, LT RT, Back, Start, the Xbox button, LS RS, the D-pad, and the D-pad or the left / right stick as a stick (sending how far it's pushed). They make up one more gamepad of the device, plugged into the computer like a connected one (see [Gamepads](#gamepads) below), and the iPhone vibrates when the game makes it rumble; the computer must be able to take gamepads. Templates: shooter, skills (MOBA / ARPG), arrow keys, gamepad (Xbox); per-computer on/off and layout. The editor dims the picture with a dot grid; drag to place (snaps to other buttons and the center lines with guides and a tick), pinch to resize, tap to edit, undo, add, layout settings (name, opacity, look sensitivity, haptics).
+For computers, Game → **Game controls** overlays buttons and sticks (same as Android): hold buttons (keys, mouse buttons, wheel, combos of up to 3 keys; tap-to-toggle; drag-to-look), WASD / arrow sticks with 8 directions, hysteresis and an edge key (Shift to sprint), floating start; dragging on empty space turns the view when the game hides the cursor. Buttons and sticks can also be those of an on-screen gamepad (an Xbox 360 controller): A B X Y, LB RB, LT RT, Back, Start, the Xbox button, LS RS, the D-pad, and the D-pad or the left / right stick as a stick (sending how far it's pushed). They make up one more gamepad of the device, plugged into the computer like a connected one (see [Gamepads](#gamepads) below), and the iPhone vibrates when the game makes it rumble; the computer must be able to take gamepads. Templates: shooter, skills (MOBA / ARPG), arrow keys, gamepad (Xbox); per-computer on/off and layout. The editor dims the picture with a dot grid; drag to place (snaps to other buttons and the center lines with guides and a tick), pinch to resize, tap to edit, undo, add, layout settings (name, opacity, look sensitivity, haptics).
 
 ### Gamepads
 
-Gamepads connected to the iPhone / iPad (Xbox, PlayStation, Switch Pro, MFi) are plugged into Windows and Linux computers as Xbox 360 controllers, and games make them vibrate through the controller's haptics (see [Usage → Gamepads](usage.md#gamepads)). Menu → **Gamepads** has the switch, the reason when the computer can't take them, and the gamepads in use. The Home, Menu and Options buttons go to the computer instead of the system. The [on-screen gamepad](#game-controls) of game controls counts as one of them and is listed there too.
+Gamepads connected to the iPhone / iPad (Xbox, PlayStation, Switch Pro, MFi) are plugged into Windows and Linux computers as Xbox 360 controllers, and games make them vibrate through the controller's haptics (see [Usage → Gamepads](usage.md#gamepads)). Game → **Gamepads** has the switch, the reason when the computer can't take them, and the gamepads in use. The Home, Menu and Options buttons go to the computer instead of the system. The [on-screen gamepad](#game-controls) of game controls counts as one of them and is listed there too.
 
 ## Share
 
@@ -137,6 +149,6 @@ The simulator has no screen broadcast: `-AirhandHostSelfTest 1` runs the same `H
 - AV1 hardware decoding needs A17 Pro / M3 or later; the simulator only has H.264
 - Pointer lock only on iPad in full screen
 - ⌘Tab, ⌘Space, Globe and similar shortcuts are kept by the system
-- Reading this device's clipboard (Menu → Clipboard) shows iOS's paste prompt once
+- Reading this device's clipboard (Input → Clipboard) shows iOS's paste prompt once
 - Direct LAN connections need the “Local Network” permission; without it everything goes through the relay (or public IPv6)
 - On IPv6-only networks (NAT64), use a host name for the server: iOS doesn't synthesize NAT64 addresses for IPv4 literals

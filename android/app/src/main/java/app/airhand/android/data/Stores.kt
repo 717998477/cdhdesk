@@ -356,6 +356,8 @@ data class SavedDevice(
     val hostKey: String? = null,
     /** 控制这台 Mac 时互换外接键盘的 Ctrl 和 ⌘（会话菜单的快捷键页里开关，和桌面控制台一样按设备记住） */
     val swapCtrlCommand: Boolean = false,
+    /** 只在新建远程控制会话时请求防窥。 */
+    val autoPrivacy: Boolean = false,
 ) {
     fun title(): String = alias?.takeIf { it.isNotBlank() } ?: hostName.takeIf { it.isNotBlank() } ?: ""
 
@@ -368,6 +370,7 @@ data class SavedDevice(
         .put("lastUsed", lastUsed)
         .put("hostKey", hostKey ?: JSONObject.NULL)
         .put("swapCtrlCommand", swapCtrlCommand)
+        .put("autoPrivacy", autoPrivacy)
 
     companion object {
         fun parse(o: JSONObject) = SavedDevice(
@@ -379,6 +382,7 @@ data class SavedDevice(
             lastUsed = o.optLong("lastUsed"),
             hostKey = o.optStringOrNull("hostKey"),
             swapCtrlCommand = o.optBoolean("swapCtrlCommand"),
+            autoPrivacy = o.opt("autoPrivacy") == true,
         )
     }
 }
@@ -427,6 +431,11 @@ class DeviceStore(context: Context) {
     @Synchronized
     fun setSwapCtrlCommand(code: String, on: Boolean) {
         set(_flow.value.map { if (it.code == code) it.copy(swapCtrlCommand = on) else it })
+    }
+
+    @Synchronized
+    fun setAutoPrivacy(code: String, on: Boolean) {
+        set(_flow.value.map { if (it.code == code) it.copy(autoPrivacy = on) else it })
     }
 
     @Synchronized

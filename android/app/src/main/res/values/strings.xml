@@ -31,7 +31,7 @@
     <string name="view_only_locked">Host allows viewing only</string>
     <string name="share_view_only">Allow viewing only</string>
     <string name="share_view_only_hint">Others can watch and listen, but can’t control this phone or sync the clipboard. Applies to current and future connections.</string>
-    <string name="view_only_hint">Watch and listen without controlling the remote device or syncing the clipboard.</string>
+    <string name="view_only_hint">Watch and listen without remote control or clipboard sync.</string>
     <string name="connecting">Connecting…</string>
     <string name="disconnect">Disconnect</string>
     <string name="hardware">hardware</string>
@@ -77,6 +77,7 @@
     <string name="device_waiting">Offline · connects automatically when it\'s back</string>
     <string name="device_waiting_tv">Offline · connects automatically when it\'s back (press again to cancel)</string>
     <string name="device_rename">Rename</string>
+    <string name="device_auto_privacy">Start privacy mode when connecting</string>
     <string name="copy_code">Copy control code</string>
     <string name="device_delete_title">Remove device?</string>
     <string name="device_delete_text">Remove “%1$s” from My devices. You\'ll need its control code to connect again.</string>
@@ -94,8 +95,9 @@
 
     <!-- Share tab -->
     <string name="share_title">Share this phone</string>
-    <string name="share_intro_title">Let someone help you remotely</string>
-    <string name="share_intro_body">Once you start sharing, a device that enters this phone\'s control code and pairing code in Airhand (the pairing code is only needed the first time) can see its screen, and operate it if Remote control is on. Only give the codes to people you trust.</string>
+    <string name="share_intro_title">Get remote help</string>
+    <string name="share_intro_body">Others enter your control code in Airhand to see your screen. They also need a pairing code the first time. Only share these codes with people you trust.</string>
+    <string name="share_control_active">Remote control is on. Others can operate this phone.</string>
     <string name="share_start">Start sharing screen</string>
     <string name="share_cancelled">Cancelled, sharing didn\'t start</string>
     <string name="share_your_code">Your control code</string>
@@ -499,6 +501,7 @@
     <string name="privacy_unavailable">The selected privacy method is unavailable. Isolation requires the virtual display driver. On Windows 10 2004 or later, choose Privacy screen in Settings → This device on the host</string>
     <string name="privacy_unavailable_mac">Privacy mode is unavailable on the remote Mac. Allow Airhand in System Settings → Privacy &amp; Security → Accessibility on that Mac</string>
     <string name="privacy_not_allowed">Privacy mode is disabled on the remote computer</string>
+    <string name="privacy_not_started">Privacy mode is off. The remote screen may still be visible.</string>
     <string name="privacy_note">Someone at the remote computer can end privacy mode by disconnecting it from the network or restarting it</string>
 
     <!-- Gamepads: gamepads connected to this device are plugged into the remote computer as Xbox 360 controllers -->

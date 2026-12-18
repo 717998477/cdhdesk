@@ -1,6 +1,98 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { VideoPlayer } from "../src/lib/video.ts";
+
+function playback(t: TestContext, initiallySilent = false) {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const previous = (globalThis as any).VideoDecoder;
+  const chunks = (globalThis as any).EncodedVideoChunk;
+  const decoders: any[] = [];
+  (globalThis as any).VideoDecoder = class {
+    state = "configured";
+    decodeQueueSize = 0; // 已经接收输入，不代表解出了画面
+    callbacks: any;
+    silent = initiallySilent;
+    constructor(callbacks: any) { this.callbacks = callbacks; decoders.push(this); }
+    configure() {}
+    close() { this.state = "closed"; }
+    decode({ timestamp }: EncodedVideoChunk) {
+      if (!this.silent) this.callbacks.output({ timestamp, displayWidth: 64, displayHeight: 64, close() {} });
+    }
+  };
+  (globalThis as any).EncodedVideoChunk = class { constructor(init: any) { Object.assign(this, init); } };
+  const keys: number[] = [];
+  const unsupported: number[] = [];
+  const drawn = [0, 0];
+  const players = [0, 1].map((i) => new VideoPlayer({
+    canvas: { width: 64, height: 64 } as any,
+    ctx: { drawImage() { drawn[i]++; } } as any,
+    sync: { onVideo: (_h: number, now: number) => now } as any,
+    requestKeyframe() { keys.push(i); }, unsupported() { unsupported.push(i); },
+    recovered() {}, resized() {},
+  }));
+  const push = (stream: number, seq: number, key = false) => players[stream].push({
+    stream, seq, key, codec: "av1", width: 64, height: 64, captureUs: 0,
+  }, new Uint8Array(1));
+  t.after(() => {
+    for (const player of players) player.dispose();
+    (globalThis as any).VideoDecoder = previous;
+    (globalThis as any).EncodedVideoChunk = chunks;
+  });
+  return { players, push, decoders, keys, unsupported, drawn };
+}
+
+test("多屏：静止不催帧；恢复送帧后解码器没有输出，只重置卡住的那一路", (t) => {
+  const { players, push, decoders, keys, unsupported, drawn } = playback(t);
+  push(0, 1, true);
+  push(1, 1, true);
+  t.mock.timers.tick(10_000);
+  assert.deepEqual(keys, []);
+  decoders[1].silent = true;
+  for (let seq = 2; seq <= 61; seq++) {
+    push(0, seq);
+    push(1, seq);
+    t.mock.timers.tick(20);
+  }
+  assert.deepEqual(keys, []);
+  // 副屏重新静止，不能靠再来一帧才发现之前的帧没画出来。
+  t.mock.timers.tick(5_000);
+  assert.deepEqual(keys, [1]);
+  assert.deepEqual(unsupported, [], "已经成功解过帧，不切换整个会话的编码");
+  assert.equal(decoders[0].state, "configured");
+  assert.equal(decoders[1].state, "closed");
+  push(1, 62, true);
+  assert.deepEqual(drawn, [61, 2]);
+  decoders[2].silent = true;
+  push(1, 63);
+  players[1].dispose();
+  t.mock.timers.tick(10_000);
+  assert.deepEqual(keys, [1], "销毁画面后不再要关键帧");
+});
+
+test("静止桌面的首帧和补帧都没有输出，先补关键帧，仍无输出才回退编码格式", (t) => {
+  const { push, keys, unsupported } = playback(t, true);
+  for (let seq = 1; seq <= 9; seq++) push(0, seq, seq === 1);
+  t.mock.timers.tick(2_000);
+  assert.deepEqual(keys, [0]);
+  assert.deepEqual(unsupported, []);
+  push(0, 10, true);
+  t.mock.timers.tick(2_000);
+  assert.deepEqual(unsupported, [0]);
+});
+
+test("解码器跳过一帧后已画出更新的画面，静止期间不用再等旧帧", (t) => {
+  const { push, decoders, keys, drawn } = playback(t);
+  push(0, 0xffff_fffe, true);
+  decoders[0].silent = true;
+  push(0, 0xffff_ffff);
+  t.mock.timers.tick(2_000);
+  decoders[0].silent = false;
+  push(0, 0);
+  t.mock.timers.tick(2_000);
+  t.mock.timers.tick(2_000);
+  assert.deepEqual(drawn, [2, 0]);
+  assert.deepEqual(keys, []);
+});
 
 test("decoder configure errors recover; late output is closed without drawing", () => {
   const previous = (globalThis as any).VideoDecoder;

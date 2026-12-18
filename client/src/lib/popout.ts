@@ -7,7 +7,8 @@
 // * 工具栏、提示由主窗口的 React 用 portal 渲染进来（PopoutView.tsx），样式表从主窗口复制过来。
 //
 // 桌面版：Tauri 默认不让网页开新窗口，控制台窗口把 window.open 建成一个普通的 Tauri 窗口（src-tauri/src/popout.rs），
-// 放到控制台不在的那个显示器上。它的 label 由这里定、写在网址的 # 后面：全屏、关闭都按它找到窗口（api.popouts）。
+// 显示器弹窗优先放到另一块屏幕；应用弹窗在当前屏幕打开，不再套一层标题栏。
+// label 由这里定、写在网址的 # 后面：全屏、关闭都按它找到窗口（api.popouts）。
 //
 // 全屏和主窗口一样（actions.ts 的 applyFullscreen）：网页全屏 + 键盘锁定（Win、Alt+Tab 等发给对方）+ 窗口全屏；
 // macOS 桌面版只有窗口全屏（弹出窗口用的是系统全屏）。
@@ -66,6 +67,8 @@ export class Popout {
   onResize: (() => void) | null = null;
   /** 最小化或还原，不等于关闭。 */
   onVisibilityChange: (() => void) | null = null;
+  /** 例如通过任务栏或 Alt+Tab 切回此窗口。 */
+  onFocus: (() => void) | null = null;
   /** 全屏变了（界面刷新） */
   onChange: (() => void) | null = null;
 
@@ -90,13 +93,15 @@ export class Popout {
    * 返回时还没准备好，准备好了调用 onReady
    */
   static open(title: string, app?: { width: number; height: number }): Popout | null {
-    const label = `popout-${app ? "app-" : ""}${Date.now().toString(36)}-${(seq++).toString(36)}`;
+    // WebView2 不一定保留 features.size；给桌面端的 label 带原始像素，不用主窗口的 DPI 猜。
+    const prefix = app ? `popout-app-${app.width}x${app.height}-` : "popout-";
+    const label = `${prefix}${Date.now().toString(36)}-${(seq++).toString(36)}`;
     let features =
       api.kind === "desktop"
         ? "popup"
         : `popup,width=${Math.round(window.outerWidth * 0.8)},height=${Math.round(window.outerHeight * 0.8)}`;
     // 应用优先按原始像素打开，过大时等比缩到工作区内。之后用户可以自由移动、缩放。
-    if (app && app.width > 0 && app.height > 0) {
+    if (api.kind === "web" && app && app.width > 0 && app.height > 0) {
       const scale = Math.min(1 / (window.devicePixelRatio || 1),
         screen.availWidth * 0.9 / app.width, screen.availHeight * 0.85 / app.height);
       features = `popup,width=${Math.max(260, Math.round(app.width * scale))},height=${Math.max(160, Math.round(app.height * scale))}`;
@@ -168,6 +173,7 @@ export class Popout {
     doc.body.appendChild(this.root);
 
     const signal = this.abort.signal;
+    win.addEventListener("focus", () => this.onFocus?.(), { signal });
     const unVisibility = watchVisibility(doc, (hidden) => {
       this.hidden = hidden;
       this.onVisibilityChange?.();

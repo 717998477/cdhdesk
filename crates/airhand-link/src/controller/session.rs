@@ -316,6 +316,10 @@ pub enum SessionEvent {
         state: MicState,
         detail: Option<String>,
     },
+    Camera {
+        generation: u32,
+        state: airhand_proto::session::CameraState,
+    },
     /// 被控端的防窥模式（见 [`super`] 的"防窥模式"）：会话开始时一次，之后有变化再来。
     /// 被控端不支持时不会有。`detail`：没能打开时给排查问题用的技术信息（英文）
     Privacy {
@@ -324,6 +328,7 @@ pub enum SessionEvent {
     },
     /// 本会话请求静音被控端的状态；不支持时不发
     HostMute { on: bool, failed: bool },
+    Annotation { generation: u32 },
     ViewOnly { on: bool, locked: bool },
     VirtualDisplay {
         status: Option<VirtualDisplayStatus>,
@@ -580,6 +585,7 @@ pub(super) struct SessionIo {
     pub direct: Direct,
     /// 麦克风：会话 ID、界面交过来的声音包、声音数据报的加密端
     pub mic: (u64, mpsc::Receiver<Bytes>, Sealer),
+    pub camera: (crate::camera::Feed, Sealer),
     /// 剪贴板文件会话和收文件流的任务。
     pub files: (Files, OwnedTask<()>),
     /// 共享磁盘：请求排队、回答交回（见 [`super::disk`]）
@@ -629,6 +635,7 @@ pub(super) async fn run(
                 task: direct_task,
             },
         mic: (session_id, mut mic_rx, mut mic_sealer),
+        camera: (camera, camera_sealer),
         files: (files, _files_task),
         disk: (disk_in, mut disk_rx),
         remote,
@@ -647,6 +654,8 @@ pub(super) async fn run(
     let files_in = files.clone();
     let files_out = files.clone();
     let mic_paths = paths.clone();
+    let camera_tx = camera.clone();
+    let camera_writer = camera_tx.send(session_id, paths.clone(), camera_sealer);
     let media_paths = paths.clone();
     let mut media = paths.media_changes();
     info!(sid, "session started");
@@ -914,6 +923,7 @@ pub(super) async fn run(
                     files_in.set_paused(on);
                     if on {
                         remote.lock().unwrap().take();
+                        camera.request(0);
                     }
                     let _ = out.event(SessionEvent::ViewOnly { on, locked });
                 }
@@ -1011,6 +1021,12 @@ pub(super) async fn run(
                     media_paths.set_media(if direct { Via::Direct } else { Via::Relay });
                 }
                 HostMsg::PathReport(report) => host_reports.report(report),
+                HostMsg::Camera { generation, state } => {
+                    if !control_tx.view_only() && state.is_known() {
+                        camera.status(generation, state);
+                        let _ = out.event(SessionEvent::Camera { generation, state });
+                    }
+                }
                 HostMsg::Mic { state, detail } => {
                     // 对方版本新增的状态：不知道能不能接，当作不支持（界面不显示麦克风）
                     let state = if state.is_known() {
@@ -1022,6 +1038,11 @@ pub(super) async fn run(
                 }
                 HostMsg::HostMute { on, failed } => {
                     let _ = out.event(SessionEvent::HostMute { on, failed });
+                }
+                HostMsg::Annotation { generation } => {
+                    if !control_tx.view_only() {
+                        let _ = out.event(SessionEvent::Annotation { generation });
+                    }
                 }
                 HostMsg::VirtualDisplay(status) => {
                     let status = status.filter(|s| s.state.is_known() && s.settings.valid());
@@ -1270,6 +1291,7 @@ pub(super) async fn run(
         () = clipper => Ok(()),
         () = direct => Ok(()),
         () = mic => Ok(()),
+        () = camera_writer => Ok(()),
         () = notices => Ok(()),
         () = pads => Ok(()),
         r = disk_pump => r,

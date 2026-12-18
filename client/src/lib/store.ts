@@ -1,5 +1,5 @@
 // 全局状态：标签（主页 / 多屏总览 / 会话）、设置页、我的设备、本机（被控端）、服务器状态等。
-// "我的设备"和桌面版的软件光标开关保存在 config.toml 里；画面增强、本地光标、滚屏方式、悬浮条位置是这台电脑自己显示的偏好，
+// 桌面版的"我的设备"、软件光标和播放声音偏好保存在 config.toml 里；画面增强、本地光标、滚屏方式、悬浮条位置是这台电脑自己显示的偏好，
 // 和对方无关，存在 WebView / 浏览器的 localStorage 里；其余只在控制台打开期间有效。
 import { useCallback, useSyncExternalStore } from "react";
 import { api } from "./api";
@@ -110,6 +110,7 @@ interface State {
   devices: SavedDevice[];
   /** 我的设备能不能保存（桌面版：config.toml）；网页版只在本页面的内存里 */
   devicesSaved: boolean;
+  devicesSaveFailed: boolean;
   confirm: Confirm;
   /** 第一项是主服务器。选择只影响主页，不改变任何已打开的会话。 */
   servers: RelayState[];
@@ -125,6 +126,9 @@ interface State {
   toolbarEdge: ToolbarEdge;
   /** 发起会话和重连时读取；修改设置不会打断当前连接。 */
   route: RoutePolicy;
+  /** 只在新建会话时读取，断线重连沿用会话内的选择。 */
+  playRemoteSound: boolean;
+  soundSaveFailed: boolean;
   /** 画面增强（所有会话通用，见 enhance.ts） */
   enhance: EnhanceLevel;
   /**
@@ -156,6 +160,7 @@ const MAX_RECENT = 8;
 const ENHANCE_KEY = "airhand.enhance";
 const LOCAL_CURSOR_KEY = "airhand.localCursor";
 const SOFTWARE_CURSOR_KEY = "airhand.softwareCursor";
+const PLAY_REMOTE_SOUND_KEY = "airhand.playRemoteSound";
 const SCROLL_STYLE_KEY = "airhand.scrollStyle";
 const TOOLBAR_EDGE_KEY = "airhand.toolbarEdge";
 const ROUTE_KEY = "airhand.route";
@@ -199,13 +204,14 @@ export function loadLocalCursor(): boolean {
 }
 
 /** 桌面版的 WebView 是临时的，和外观一样从配置文件注入；网页版才读浏览器存储。 */
-function loadSoftwareCursor(): boolean {
-  const saved = (globalThis as { __AIRHAND_SOFTWARE_CURSOR__?: boolean }).__AIRHAND_SOFTWARE_CURSOR__;
+const injected = globalThis as { __AIRHAND_SOFTWARE_CURSOR__?: boolean; __AIRHAND_PLAY_REMOTE_SOUND__?: boolean };
+function loadToggle(key: string, saved: boolean | undefined, fallback: boolean): boolean {
   if (typeof saved === "boolean") return saved;
   try {
-    return globalThis.localStorage?.getItem(SOFTWARE_CURSOR_KEY) === "1";
+    const value = globalThis.localStorage?.getItem(key);
+    return value === "1" ? true : value === "0" ? false : fallback;
   } catch {
-    return false;
+    return fallback;
   }
 }
 
@@ -219,12 +225,14 @@ export function loadScrollStyle(): ScrollStyle {
   }
 }
 
-/** 记下这台电脑的显示偏好 */
+/** 记下这台电脑的偏好 */
 function saveLocal(key: string, value: string) {
   try {
-    globalThis.localStorage?.setItem(key, value);
+    globalThis.localStorage.setItem(key, value);
+    return true;
   } catch {
     // 存不了（例如浏览器禁用了存储）：只在这次有效
+    return false;
   }
 }
 
@@ -250,6 +258,7 @@ let state: State = {
   recent: [],
   devices: [],
   devicesSaved: false,
+  devicesSaveFailed: false,
   confirm: null,
   servers: [{ ...idleRelay({ server: "", name: "", fingerprint: "" }), link: api }],
   selectedServer: "",
@@ -261,9 +270,11 @@ let state: State = {
   immersive: false,
   toolbarEdge: loadToolbarEdge(),
   route: loadRoute(),
+  playRemoteSound: loadToggle(PLAY_REMOTE_SOUND_KEY, injected.__AIRHAND_PLAY_REMOTE_SOUND__, true),
+  soundSaveFailed: false,
   enhance: loadEnhance(),
   localCursor: loadLocalCursor(),
-  softwareCursor: loadSoftwareCursor(),
+  softwareCursor: loadToggle(SOFTWARE_CURSOR_KEY, injected.__AIRHAND_SOFTWARE_CURSOR__, false),
   scrollStyle: loadScrollStyle(),
   lock: null,
   locked: false,
@@ -430,6 +441,14 @@ export const store = {
     saveLocal(ROUTE_KEY, route);
     set({ route });
   },
+  setPlayRemoteSound: async (playRemoteSound: boolean) => {
+    if (playRemoteSound === state.playRemoteSound) return;
+    set({ playRemoteSound, soundSaveFailed: false });
+    const soundSaveFailed = api.savePlayRemoteSound
+      ? await api.savePlayRemoteSound(playRemoteSound).then(() => false, () => true)
+      : !saveLocal(PLAY_REMOTE_SOUND_KEY, playRemoteSound ? "1" : "0");
+    if (state.playRemoteSound === playRemoteSound && state.soundSaveFailed !== soundSaveFailed) set({ soundSaveFailed });
+  },
   setToolbarEdge: (toolbarEdge: ToolbarEdge) => {
     if (toolbarEdge === state.toolbarEdge) return;
     saveLocal(TOOLBAR_EDGE_KEY, toolbarEdge);
@@ -537,6 +556,9 @@ export const store = {
     if (v) store.setView(v);
   },
   setDevices: (devices: SavedDevice[], saved = state.devicesSaved) => set({ devices, devicesSaved: saved }),
+  setDevicesSaveFailed: (failed: boolean) => {
+    if (state.devicesSaveFailed !== failed) set({ devicesSaveFailed: failed });
+  },
 
   setConfirm: (confirm: Confirm) => set({ confirm }),
 };

@@ -30,6 +30,8 @@ pub struct Established {
     pub datagrams: DatagramSender,
     /// 麦克风声音数据报的加密端，见 `airhand_proto::session` 的“麦克风”。
     pub mic: Sealer,
+    /// Video(0) 反方向，独立于屏幕的密钥和计数。
+    pub camera: Sealer,
     /// 被控端发来的东西（被控端的探测在里面就弹回去了）
     pub receiver: HostReceiver,
     /// 直连上来的流、数据报交给这个会话
@@ -59,12 +61,16 @@ pub async fn establish(
     let mut control_merge = Merge::new(SessionLane::Control, done.opener, inbox.control);
     control_merge.add(control_in, Via::Relay)?;
     // 画面的每一路（见 airhand_proto::session 的"多屏"）：各自的帧流和密钥
-    let video = std::mem::take(&mut secured.video)
+    let (openers, mut sealers): (Vec<_>, Vec<_>) = std::mem::take(&mut secured.video)
+        .into_iter()
+        .map(|k| (k.opener, k.sealer))
+        .unzip();
+    let video = openers
         .into_iter()
         .zip(inbox.video.drain(..))
         .enumerate()
-        .map(|(stream, (keys, streams))| {
-            Merge::new(SessionLane::Video(stream as u8), keys.opener, streams)
+        .map(|(stream, (opener, streams))| {
+            Merge::new(SessionLane::Video(stream as u8), opener, streams)
         })
         .collect();
     let receiver = HostReceiver::new(
@@ -84,6 +90,7 @@ pub async fn establish(
         paths,
         datagrams,
         mic: secured.audio.sealer,
+        camera: sealers.remove(0),
         receiver,
         feed: inbox.feed,
         files: (secured.files, inbox.files),

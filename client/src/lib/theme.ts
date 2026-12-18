@@ -1,4 +1,4 @@
-// 界面的外观：跟随系统（默认）/ 浅色 / 深色。
+// 界面的外观：跟随系统 / 浅色 / 深色（烟晶默认）。
 //
 // 颜色都是 styles.css 里的变量，<html data-theme="light|dark"> 决定用哪一套：跟随系统时是系统现在的（系统换了马上跟着换）。
 // <meta name="color-scheme"> 让滚动条、输入框这些浏览器自己画的部分也跟着变（styles.css 把它映射到 color-scheme）。
@@ -26,9 +26,9 @@ function initial(): ThemePref {
     const saved = globalThis.localStorage?.getItem(THEME_KEY);
     if (isPref(saved)) return saved;
   } catch {
-    // 浏览器不让用存储：跟随系统
+    // 浏览器不让用存储：使用默认外观
   }
-  return "system";
+  return "dark";
 }
 
 let pref: ThemePref = initial();

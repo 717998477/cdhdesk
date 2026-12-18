@@ -77,6 +77,7 @@ struct AppSettings: Codable, Equatable {
     var avSync: Bool = false
     var navKeys: Bool = true
     var localCursor: Bool = true
+    var doubleTapKeyboard: Bool = false
     var tipsShown: Bool = false
     /// 更新通道：stable（默认）/ prerelease（见 Updater.swift 的 UpdateChannel）
     var updateChannel: String = "stable"
@@ -109,6 +110,7 @@ struct AppSettings: Codable, Equatable {
         avSync = (try? c.decode(Bool.self, forKey: .avSync)) ?? d.avSync
         navKeys = (try? c.decode(Bool.self, forKey: .navKeys)) ?? d.navKeys
         localCursor = (try? c.decode(Bool.self, forKey: .localCursor)) ?? d.localCursor
+        doubleTapKeyboard = (try? c.decode(Bool.self, forKey: .doubleTapKeyboard)) ?? d.doubleTapKeyboard
         tipsShown = (try? c.decode(Bool.self, forKey: .tipsShown)) ?? d.tipsShown
         updateChannel = (try? c.decode(String.self, forKey: .updateChannel)).flatMap { ["stable", "prerelease"].contains($0) ? $0 : nil } ?? d.updateChannel
         checkUpdates = (try? c.decode(Bool.self, forKey: .checkUpdates)) ?? d.checkUpdates

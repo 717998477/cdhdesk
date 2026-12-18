@@ -174,9 +174,10 @@ class RemoteSession(
     /** 没能打开防窥的原因（英文技术信息，对方给的） */
     val privacyDetail = MutableStateFlow<String?>(null)
 
-    /** 要防窥模式（开关）：重连时在连接选项里带上，对方就一直保持着。跟着对方说的状态变 */
+    /** 新建桌面时读一次偏好。之后跟随对方报告的状态，临时关闭后重连不会重新打开。 */
     @Volatile
-    private var privacyWanted = false
+    private var privacyWanted = initialMode == Mode.CONTROL && saved?.autoPrivacy == true
+    val privacyDeclined = MutableStateFlow(false)
 
     /**
      * 对方能不能接这里的手柄（Hello 之后对方会说，见 [Gamepads]）。对方不能接（手机、旧版本）、还没说、重连的间隙里为 null：
@@ -683,6 +684,7 @@ class RemoteSession(
             "privacy" -> {
                 if (mode != Mode.CONTROL) return
                 val s = PrivacyState.fromWire(e.optStringOrNull("state"))
+                privacyDeclined.value = privacyState.value == null && privacyWanted && !s.active
                 // 开关跟着对方说的变：别的控制端打开 / 关掉了、没能打开，都以对方的为准
                 privacyWanted = s.active
                 privacyDetail.value = e.optStringOrNull("detail")
@@ -725,6 +727,7 @@ class RemoteSession(
     /** 新的会话、会话断了：对方还没说它的防窥模式（不显示开关）。要不要开着（[privacyWanted]）留着，重连时告诉对方 */
     private fun resetPrivacy() {
         virtualDisplay.value = null
+        privacyDeclined.value = false
         privacyState.value = null
         privacyDetail.value = null
     }

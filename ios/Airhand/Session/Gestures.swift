@@ -34,6 +34,12 @@ final class Gestures {
 
     enum Mode { case trackpad, touch, passthrough, multitouch }
 
+    static func sessionMode(_ preference: String, phone: Bool, multitouch: Bool) -> Mode {
+        if preference == "trackpad" || (preference != "touch" && !phone) { return .trackpad }
+        if multitouch { return .multitouch }
+        return phone ? .passthrough : .touch
+    }
+
     struct P { var id: Int; var x: CGFloat; var y: CGFloat; var pt: CGPoint { CGPoint(x: x, y: y) } }
 
     weak var out: Out?
@@ -373,6 +379,7 @@ final class Gestures {
     }
 
     func cancel() {
+        stopFling()
         looking = false
         for (id, pos) in touchPos { touchUp(P(id: id, x: pos.x, y: pos.y), "cancel") }
         longTimer?.cancel()

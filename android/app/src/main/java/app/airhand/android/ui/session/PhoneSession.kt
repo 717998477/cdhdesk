@@ -19,6 +19,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -31,6 +32,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBars
@@ -41,7 +43,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -54,10 +55,12 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.KeyboardHide
 import androidx.compose.material.icons.outlined.LinkOff
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Mouse
 import androidx.compose.material.icons.outlined.StayCurrentLandscape
 import androidx.compose.material.icons.outlined.StayCurrentPortrait
 import androidx.compose.material.icons.outlined.TouchApp
+import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.automirrored.outlined.VolumeOff
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.WarningAmber
@@ -74,7 +77,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -91,7 +93,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -99,10 +100,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -126,6 +127,7 @@ import app.airhand.android.ui.ConfirmDialog
 import app.airhand.android.ui.Messages
 import app.airhand.android.ui.OsAvatar
 import app.airhand.android.ui.QualityControls
+import app.airhand.android.ui.ToggleRow
 import app.airhand.android.ui.phone.wheelModeDesc
 import app.airhand.android.ui.phone.wheelModeName
 import app.airhand.android.ui.screenResolution
@@ -189,6 +191,7 @@ fun PhoneSession(
     val quality by session.quality.collectAsState()
     val privacy by session.privacyState.collectAsState()
     val privacyDetail by session.privacyDetail.collectAsState()
+    val privacyDeclined by session.privacyDeclined.collectAsState()
     val extendedDisplay by session.extensionDisplay.collectAsState()
     val virtual by session.virtualDisplay.collectAsState()
     val extension = extendedDisplay?.state
@@ -357,8 +360,10 @@ fun PhoneSession(
                 when {
                     privacy == PrivacyState.SCREEN_ONLY -> PRIVACY_NOTICE to ctx.getString(R.string.privacy_screen_only)
                     privacy == PrivacyState.FAILED -> PRIVACY_NOTICE to ctx.getString(R.string.privacy_failed, privacyDetail ?: "—")
+                    privacyDeclined && privacy == PrivacyState.NOT_ALLOWED -> PRIVACY_NOTICE to ctx.getString(R.string.privacy_not_allowed)
+                    privacyDeclined && privacy == PrivacyState.OFF -> PRIVACY_NOTICE to ctx.getString(R.string.privacy_not_started)
                     // 只有自动开启或重连时尝试过才带原因，单纯没装驱动不打扰。
-                    privacy == PrivacyState.UNAVAILABLE && privacyDetail != null ->
+                    privacy == PrivacyState.UNAVAILABLE && (privacyDeclined || privacyDetail != null) ->
                         PRIVACY_NOTICE to ctx.getString(if (os == OsKind.MAC) R.string.privacy_unavailable_mac else R.string.privacy_unavailable)
                     else -> null
                 },
@@ -650,7 +655,7 @@ private fun QuickControls(
         }
     }
     val stream = listOfNotNull(
-        if (access.viewOnly) stringResource(R.string.view_only) else null,
+        if (access.viewOnly && access.locked == null) stringResource(R.string.view_only) else null,
         if (session.extension != null) stringResource(R.string.extension_mode) else null,
         encoder?.codec?.label,
         (video ?: stats?.takeIf { it.width > 0 }?.let { it.width to it.height })?.let { "${it.first}×${it.second}" },
@@ -671,44 +676,46 @@ private fun QuickControls(
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
 
-    Row(
-        Modifier.padding(horizontal = 14.dp).height(IntrinsicSize.Min),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        val cell = Modifier.weight(1f).fillMaxHeight()
-        if (!access.viewOnly) Action(Icons.Outlined.Keyboard, stringResource(R.string.menu_keyboard), cell, onClick = onKeyboard)
+    // 键盘按钮和操作方式会随观看状态增减，把开关放在它们前面，切换时位置不跳动。
+    if (access.locked != null) {
+        val colors = MaterialTheme.colorScheme
+        ToggleRow(
+            title = stringResource(R.string.view_only),
+            desc = stringResource(if (access.locked == true) R.string.view_only_locked else R.string.view_only_hint),
+            checked = access.viewOnly,
+            modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 12.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(if (access.viewOnly) colors.primary.copy(alpha = 0.16f) else colors.onSurface.copy(alpha = 0.075f)),
+            enabled = access.locked == false && !access.pending,
+            icon = if (access.locked == true) Icons.Outlined.Lock else Icons.Outlined.Visibility,
+            horizontalPadding = 12.dp,
+            onChange = session::setViewOnly,
+        )
+    }
+    QuickRow(minRowWidth = if (access.viewOnly) 132.dp else 196.dp) { cell, stacked ->
+        if (!access.viewOnly) Action(Icons.Outlined.Keyboard, stringResource(R.string.menu_keyboard), cell, stacked, onClick = onKeyboard)
         Action(
             if (audioOn) Icons.AutoMirrored.Outlined.VolumeUp else Icons.AutoMirrored.Outlined.VolumeOff,
             stringResource(if (audioOn) R.string.menu_sound_on else R.string.menu_sound_off),
-            cell,
+            cell, stacked,
             active = audioOn,
         ) { session.setAudio(!audioOn) }
         Action(
             if (rotateFromLandscape) Icons.Outlined.StayCurrentPortrait else Icons.Outlined.StayCurrentLandscape,
             stringResource(if (rotateFromLandscape) R.string.menu_to_portrait else R.string.menu_to_landscape),
-            cell,
+            cell, stacked,
             onClick = onRotate,
         )
     }
-
-    if (access.locked != null) {
-        ToggleRow(
-            title = stringResource(R.string.view_only),
-            desc = stringResource(if (access.locked == true) R.string.view_only_locked else R.string.view_only_hint),
-            checked = access.viewOnly,
-            enabled = access.locked == false && !access.pending,
-            onChange = session::setViewOnly,
-        )
-    }
     if (!access.viewOnly) {
-        Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp).height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            val cell = Modifier.weight(1f).fillMaxHeight()
-            ModeCard(Icons.Outlined.Mouse, stringResource(R.string.mode_trackpad), stringResource(R.string.mode_trackpad_short), mode == UiMode.TRACKPAD, cell) {
+        Spacer(Modifier.height(12.dp))
+        QuickRow(minRowWidth = 192.dp) { cell, stacked ->
+            ModeCard(Icons.Outlined.Mouse, stringResource(R.string.mode_trackpad), stringResource(R.string.mode_trackpad_short), mode == UiMode.TRACKPAD, cell, stacked) {
                 onMode(UiMode.TRACKPAD)
             }
             ModeCard(Icons.Outlined.TouchApp, stringResource(R.string.mode_touch),
                 stringResource(if (session.os == OsKind.ANDROID) R.string.mode_touch_phone_short else R.string.mode_touch_short),
-                mode == UiMode.TOUCH, cell) { onMode(UiMode.TOUCH) }
+                mode == UiMode.TOUCH, cell, stacked) { onMode(UiMode.TOUCH) }
         }
     }
     extension?.takeIf { it.state == ExtensionState.ON && it.size.width != it.size.height }?.let { display ->
@@ -769,8 +776,22 @@ private fun AudioPage(session: RemoteSession) {
     )
 }
 
+/** 窄侧栏或大字体下改成整行按钮，图标移到文字旁边。 */
 @Composable
-private fun ModeCard(icon: ImageVector, title: String, desc: String, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
+private fun QuickRow(minRowWidth: Dp, content: @Composable (cell: Modifier, stacked: Boolean) -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 14.dp)) {
+        if (maxWidth < minRowWidth * LocalDensity.current.fontScale) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { content(Modifier.fillMaxWidth(), true) }
+        } else {
+            Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                content(Modifier.weight(1f).fillMaxHeight(), false)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModeCard(icon: ImageVector, title: String, desc: String, selected: Boolean, modifier: Modifier, stacked: Boolean, onClick: () -> Unit) {
     val c = MaterialTheme.colorScheme
     Surface(
         onClick = onClick,
@@ -779,11 +800,14 @@ private fun ModeCard(icon: ImageVector, title: String, desc: String, selected: B
         border = if (selected) androidx.compose.foundation.BorderStroke(1.dp, c.primary) else null,
         modifier = modifier,
     ) {
-        Column(Modifier.padding(horizontal = 8.dp, vertical = 12.dp)) {
-            Icon(icon, null, tint = if (selected) c.primary else c.onSurfaceVariant)
-            Spacer(Modifier.height(6.dp))
-            Text(title, style = MaterialTheme.typography.titleSmall)
-            Text(desc, style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant)
+        val tint = if (selected) c.primary else c.onSurfaceVariant
+        Row(Modifier.padding(horizontal = 10.dp, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (stacked) Icon(icon, null, tint = tint)
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (!stacked) Icon(icon, null, tint = tint)
+                Text(title, style = MaterialTheme.typography.titleSmall)
+                Text(desc, style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant)
+            }
         }
     }
 }
@@ -793,21 +817,28 @@ private fun Action(
     icon: ImageVector,
     label: String,
     modifier: Modifier,
+    stacked: Boolean,
     active: Boolean = false,
     onClick: () -> Unit,
 ) {
     val c = MaterialTheme.colorScheme
-    Column(
-        modifier.clip(RoundedCornerShape(14.dp))
-            .background(if (active) c.primary.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.075f))
-            .clickable(onClick = onClick)
-            .padding(vertical = 10.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
+    val button = modifier.clip(RoundedCornerShape(14.dp))
+        .background(if (active) c.primary.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.075f))
+        .clickable(onClick = onClick)
+    val content = @Composable {
         Icon(icon, null, tint = if (active) c.primary else c.onSurface)
-        Spacer(Modifier.height(6.dp))
         Text(label, style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center)
+    }
+    if (stacked) {
+        Row(
+            button.heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) { content() }
+    } else {
+        Column(
+            button.padding(vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
+        ) { content() }
     }
 }
 
@@ -1356,34 +1387,6 @@ private fun PercentSliderRow(label: String, value: Int, min: Int, max: Int, step
             onValueChangeFinished = { if (shown != value) onChange(shown) },
             valueRange = min.toFloat()..max.toFloat(),
         )
-    }
-}
-
-@Composable
-private fun ToggleRow(
-    title: String,
-    desc: String? = null,
-    checked: Boolean,
-    enabled: Boolean = true,
-    warning: Boolean = false,
-    onChange: (Boolean) -> Unit,
-) {
-    // 侧栏里长说明用整行，避免被开关挤成很窄的一列。
-    Column(
-        Modifier.fillMaxWidth()
-            .toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = onChange)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(title, Modifier.weight(1f).padding(end = 8.dp).alpha(if (enabled) 1f else 0.65f), style = MaterialTheme.typography.titleSmall)
-            Switch(checked = checked, onCheckedChange = null, enabled = enabled)
-        }
-        if (desc != null) {
-            Text(
-                desc, Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodySmall,
-                color = if (warning) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
     }
 }
 

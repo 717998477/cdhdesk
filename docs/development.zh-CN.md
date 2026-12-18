@@ -35,6 +35,8 @@ cargo test --lib plugs_one_keyboard_and_mouse -- --ignored --nocapture
 # Windows：控制端的麦克风写进经 airhand-dock 插上的 USB 麦克风（要装好 usbip-win2），从它的录音设备录回 1 kHz 的声音；
 # 关掉之后还插着，会话结束了才拔掉。AIRHAND_TEST_MIC_SERIAL=<新的序列号> 当作这台电脑没见过的麦克风（Windows 要先装好它）
 cargo test --lib mic_reaches_airhand_microphone -- --ignored --nocapture
+# Windows + usbip-win2 + FFmpeg：1080p 合成帧经本机 WebSocket → Airhand Screen → DirectShow，逐字节检查
+cargo test --lib screen_camera_directshow -- --ignored --nocapture
 # 经 airhand-dock 插上、拔掉一个虚拟的 Xbox 360 手柄（Windows 要装好 usbip-win2；Linux 要 root 或者能用 /dev/uinput）
 cargo test --lib plugs_a_virtual_gamepad -- --ignored --nocapture
 # macOS 14.2+ / Linux（PipeWire、pactl）：检查强退后的清理、断开和转发期间卸载
@@ -77,6 +79,7 @@ cargo test --lib e2e_roundtrip -- --ignored --nocapture   # 视频帧流/ 编码
 cargo test --lib e2e_reconnect -- --ignored --nocapture   # 服务器重启后取回控制码、更换控制码
 cargo test --lib e2e_multi_display -- --ignored --nocapture  # 同时看两个显示器、再改回只看一个（只有一个显示器时跳过）
 cargo test --lib e2e_mic -- --ignored --nocapture         # 从录音设备录回 1 kHz。Mac 用系统 Swift 工具，Linux 用 pipewire-pulse 和 parec，Windows 要装好 usbip-win2
+cargo test --lib e2e_camera -- --ignored --nocapture      # Windows + usbip-win2 + FFmpeg：合成 JPEG 经控制端、中转、被控端，到 Airhand Camera 读回
 cargo test --lib e2e_terminal -- --ignored --nocapture    # 远程终端：关掉时被拒绝，打开后跑一条命令、退出
 ```
 

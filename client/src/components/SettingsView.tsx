@@ -4,7 +4,7 @@ import { LockSettings } from "./ClientLockSettings";
 import { codeChars, codeToNumber } from "../lib/code";
 // 设置：齿轮按钮打开，占满窗口（不是弹出层），左边是各部分，右边是内容。Esc 或"返回"回到原来的页面。
 //
-// * 通用：外观（跟随系统 / 浅色 / 深色）、全屏悬浮条位置、语言、本机名称；
+// * 通用：外观、全屏悬浮条位置、连接时播放远程声音、语言、本机名称；
 // * 本机（桌面版）：被控端的选项（开机自动启动、结束远程后锁屏、允许远程终端……）、控制码和配对码的更换、忘掉配对过的设备。
 //   以前这些都在托盘菜单里；
 // * 服务器：连接状态、地址和证书指纹（桌面版可以改）；
@@ -12,26 +12,32 @@ import { codeChars, codeToNumber } from "../lib/code";
 // * 关于：版本、配置文件、快捷键、卸载（macOS）、退出 Airhand。
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { api, toProblem, type HostState, type PrivacyChange, type Problem, type Relay, type ServerConfig, type UpdateChannel, type UpdateStatus } from "../lib/api";
-import { hostAction } from "../lib/actions";
+import { hostAction, trackAppearanceSave } from "../lib/actions";
 import { setLang, t, useLang, useT, type Lang, type MsgKey } from "../lib/i18n";
 import { problemText, updateProblemText } from "../lib/messages";
+import { localImage } from "../lib/local-image";
 import { OS } from "../lib/platform";
 import { normalizeFingerprint, validServer } from "../lib/server-config";
 import { serverStatus, store, useStore, type SettingsSection } from "../lib/store";
 import { THEMES, setThemePref, useResolvedTheme, useThemePref, type ThemePref } from "../lib/theme";
 import {
   IconArrowLeft,
+  IconBolt,
   IconCheck,
   IconContrast,
   IconCopy,
+  IconCpu,
   IconDownload,
+  IconImage,
   IconInfo,
   IconLogOut,
   IconMonitor,
   IconMoon,
+  IconPointer,
   IconRefresh,
   IconServer,
   IconSettings,
+  IconShieldOff,
   IconSun,
   IconTrash,
   IconWarn,
@@ -40,6 +46,8 @@ import { Logo } from "./Logo";
 import { PairingCode } from "./PairingCode";
 import { ToolbarPositionPicker } from "./SessionToolbar";
 import { RoutePreference } from "./Route";
+import { WallpaperPicker } from "./Wallpaper";
+import { GlassSelect, LiquidChoices, useGlassNav } from "./LiquidGlass";
 
 const SECTIONS: { id: SettingsSection; label: MsgKey; icon: typeof IconSettings }[] = [
   { id: "general", label: "settings.general", icon: IconSettings },
@@ -63,6 +71,13 @@ export function SettingsView() {
   );
   // 这一部分没有了（例如网页版没有本机）：显示第一部分
   const section = shown.some((s) => s.id === current) ? current : "general";
+  const nav = useGlassNav(section);
+
+  useEffect(() => {
+    const active = nav.current?.querySelector<HTMLElement>(".active");
+    if (document.activeElement === document.body) active?.focus({ preventScroll: true });
+    active?.scrollIntoView({ inline: "nearest", block: "nearest" });
+  }, [section, nav]);
 
   // Esc 回到原来的页面（正在输入、弹出层或对话框开着时不算）
   useEffect(() => {
@@ -80,8 +95,8 @@ export function SettingsView() {
 
   return (
     <div className="settings">
-      <nav className="settings-nav" aria-label={t("settings.title")}>
-        <button className="settings-back" onClick={store.closeSettings}>
+      <nav className="settings-nav glass-panel" ref={nav} aria-label={t("settings.title")}>
+        <button className="settings-back" aria-label={t("settings.back")} onClick={store.closeSettings}>
           <IconArrowLeft size={16} />
           <span>{t("settings.back")}</span>
         </button>
@@ -93,7 +108,7 @@ export function SettingsView() {
             aria-current={section === s.id ? "page" : undefined}
             onClick={() => store.setSettingsSection(s.id)}
           >
-            <s.icon size={16} />
+            <s.icon size={19} />
             <span>{t(s.label)}</span>
             {s.id === "updates" && update?.state === "available" && <span className="nav-dot" />}
           </button>
@@ -140,7 +155,7 @@ function Row({ title, desc, children, stack }: { title: ReactNode; desc?: ReactN
 /**
  * 一个开关。改了之后先显示新的值，等 Rust 那边改好了（状态跟着变）再以它为准；一直没变（没改成）就过一会儿退回去
  */
-function ToggleRow({
+export function ToggleRow({
   title,
   desc,
   checked,
@@ -227,6 +242,8 @@ function CopyButton({ text }: { text: string }) {
 function GeneralPage() {
   const t = useT();
   const app = useStore((s) => s.app);
+  const playRemoteSound = useStore((s) => s.playRemoteSound);
+  const soundSaveFailed = useStore((s) => s.soundSaveFailed);
   const web = api.kind === "web";
   return (
     <>
@@ -235,16 +252,21 @@ function GeneralPage() {
         <div className="row stack">
           <ThemePicker />
         </div>
+        <WallpaperPicker />
+      </Group>
+      <Group title={t("settings.preferences")}>
         <Row title={t("toolbar.position")} desc={t("toolbar.hint")}>
           <ToolbarPositionPicker />
         </Row>
-      </Group>
-      <Group title={t("settings.language")}>
+        <ToggleRow
+          title={t("settings.playRemoteSound")}
+          desc={soundSaveFailed ? <span role="alert">{t("settings.soundSaveFailed")}</span> : t("settings.playRemoteSoundHint")}
+          checked={playRemoteSound}
+          onChange={store.setPlayRemoteSound}
+        />
         <Row title="Language / 语言">
           <LangSwitch />
         </Row>
-      </Group>
-      <Group>
         <Row title={t("settings.name")} desc={t(web ? "settings.nameHintWeb" : "settings.nameHint")}>
           {web || !api.device ? (
             <span className="row-value" title={app?.hostname}>
@@ -315,9 +337,16 @@ function ThemePicker() {
   const t = useT();
   const pref = useThemePref();
   const resolved = useResolvedTheme();
-  const choose = (p: ThemePref) => {
-    setThemePref(p);
-    void api.setTheme(p);
+  const [failed, setFailed] = useState<ThemePref | null>(null);
+  const choose = (p: ThemePref, origin: HTMLElement) => {
+    // 保存不依赖下一帧的过渡动画：用户切换后可能马上关窗。
+    trackAppearanceSave(api.setTheme(p).then(() => setFailed(null), () => setFailed(p)));
+    const apply = () => setThemePref(p);
+    if (!document.startViewTransition || matchMedia("(prefers-reduced-motion: reduce)").matches) return apply();
+    const box = origin.getBoundingClientRect();
+    document.documentElement.style.setProperty("--theme-origin", `${box.x + box.width / 2}px ${box.y + box.height / 2}px`);
+    // 快速连续切换会跳过上一次动画，此时 ready 会被拒绝。
+    void document.startViewTransition(apply).ready.catch(() => {});
   };
   return (
     <div className="theme-picker">
@@ -326,7 +355,8 @@ function ThemePicker() {
           const Icon = THEME_ICONS[p];
           return (
             <label key={p} className={`theme-option ${pref === p ? "active" : ""}`}>
-              <input type="radio" className="visually-hidden" name="theme" value={p} checked={pref === p} onChange={() => choose(p)} />
+              <input type="radio" className="visually-hidden" name="theme" value={p} checked={pref === p}
+                onChange={(e) => choose(p, e.currentTarget.parentElement!)} />
               <span className={`theme-preview ${p}`} aria-hidden>
                 <span className="tp-bar" />
                 <span className="tp-card" />
@@ -341,6 +371,7 @@ function ThemePicker() {
         })}
       </div>
       {pref === "system" && <div className="row-desc">{t(`theme.systemNow.${resolved}`)}</div>}
+      {failed === pref && <div className="field-error" role="alert">{t("theme.saveFailed")}</div>}
     </div>
   );
 }
@@ -471,6 +502,20 @@ function DiskReverse({ disks }: { disks: NonNullable<HostState["disks"]> }) {
   );
 }
 
+/** 主页权限抽屉和设置页都必须等服务确认后才显示新权限。 */
+export function AccessToggle({ viewOnly }: { viewOnly: boolean }) {
+  const t = useT();
+  return (
+    <ToggleRow
+      title={t("host.viewOnly")}
+      desc={t("host.viewOnlyHint")}
+      checked={viewOnly}
+      waitForHost
+      onChange={(on) => hostAction({ cmd: "setViewOnly", on })}
+    />
+  );
+}
+
 function HostPage({ host }: { host: HostState }) {
   const t = useT();
   const awdl = host.pauseAwdl;
@@ -520,26 +565,9 @@ function HostPage({ host }: { host: HostState }) {
       {host.disks && <DiskSharing disks={host.disks} />}
       {host.disks && <DiskReverse disks={host.disks} />}
 
-      {(host.viewOnly != null ||
-        host.lockOnEnd !== null ||
-        host.alwaysVirtual !== null ||
-        host.virtualSound !== null ||
-        host.remoteTerminal !== null ||
-        host.waylandMode ||
-        host.virtualDisplayGpu != null ||
-        host.privacySettings ||
-        host.preventSleep !== null ||
-        awdl) && (
+      {(host.viewOnly != null || host.lockOnEnd !== null || host.alwaysVirtual !== null || host.virtualSound !== null || host.remoteTerminal !== null || host.waylandMode || host.usbKeyboardMouse != null || host.virtualDisplayGpu != null || host.privacySettings || host.preventSleep !== null || awdl) && (
         <Group title={t("settings.remote")}>
-          {host.viewOnly != null && (
-            <ToggleRow
-              title={t("host.viewOnly")}
-              desc={t("host.viewOnlyHint")}
-              checked={host.viewOnly}
-              waitForHost
-              onChange={(on) => hostAction({ cmd: "setViewOnly", on })}
-            />
-          )}
+          {host.viewOnly != null && <AccessToggle viewOnly={host.viewOnly} />}
           {host.lockOnEnd !== null && (
             <ToggleRow
               title={t("lockOnEnd.title")}
@@ -590,7 +618,15 @@ function HostPage({ host }: { host: HostState }) {
               </div>
             </Row>
           )}
-          {host.privacySettings && <PrivacyRows value={host.privacySettings} vdd={host.virtualDisplayGpu != null} />}
+          {host.usbKeyboardMouse != null && (
+            <ToggleRow
+              title={t("usbKeyboardMouse.title")}
+              desc={t("usbKeyboardMouse.hint")}
+              checked={host.usbKeyboardMouse}
+              waitForHost
+              onChange={(on) => hostAction({ cmd: "setUsbKeyboardMouse", on })}
+            />
+          )}
           {host.virtualDisplayGpu != null && <VirtualDisplayGpuRow value={host.virtualDisplayGpu} />}
           {host.preventSleep !== null && (
             <ToggleRow
@@ -627,6 +663,14 @@ function HostPage({ host }: { host: HostState }) {
             </ToggleRow>
           )}
         </Group>
+      )}
+
+      {host.privacySettings && (
+        <PrivacyGroup
+          value={host.privacySettings}
+          vdd={host.virtualDisplayGpu != null}
+          usbEnabled={host.usbKeyboardMouse !== false}
+        />
       )}
 
       {running && (
@@ -682,23 +726,7 @@ function HostPage({ host }: { host: HostState }) {
 
 /** WebView 在当前用户下解码、缩小并去掉元数据。只把 RGBA8 PNG 交给被控端，不传路径。 */
 async function privacyImage(file: File): Promise<string> {
-  const limit = 32 * 1024 * 1024;
-  if (file.size > limit || !["image/png", "image/jpeg", "image/webp"].includes(file.type)) throw new Error();
-  const bitmap = await createImageBitmap(file);
-  const canvas = document.createElement("canvas");
-  try {
-    const { width, height } = bitmap;
-    const scale = Math.min(1, 3840 / Math.max(width, height), Math.sqrt((3840 * 2160) / (width * height)));
-    canvas.width = Math.max(1, Math.floor(width * scale));
-    canvas.height = Math.max(1, Math.floor(height * scale));
-    const ctx = canvas.getContext("2d");
-    if (!ctx) throw new Error();
-    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-  } finally {
-    bitmap.close();
-  }
-  const png = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
-  if (!png || png.size > limit) throw new Error();
+  const png = await localImage(file, "image/png");
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve((reader.result as string).split(",")[1]);
@@ -707,7 +735,15 @@ async function privacyImage(file: File): Promise<string> {
   });
 }
 
-function PrivacyRows({ value, vdd }: { value: NonNullable<HostState["privacySettings"]>; vdd: boolean }) {
+const PRIVACY_POLICIES = [
+  ["disabled", IconShieldOff], ["manual", IconPointer], ["automatic", IconBolt],
+] as const;
+
+function PrivacyGroup({ value, vdd, usbEnabled }: {
+  value: NonNullable<HostState["privacySettings"]>;
+  vdd: boolean;
+  usbEnabled: boolean;
+}) {
   const t = useT();
   const id = useId();
   const picker = useRef<HTMLInputElement>(null);
@@ -748,62 +784,73 @@ function PrivacyRows({ value, vdd }: { value: NonNullable<HostState["privacySett
       setReading(false);
     }
   };
+  if (value.policy == null && !showMethod) return null;
+  const status = busy ? t("privacySettings.saving") : message ? t(message) : showMethod && t("privacySettings.next");
   return (
-    <div className="row stack" aria-busy={busy}>
+    <Group title={t("privacy.toggle")} foot={status && <span role="status">{status}</span>}>
       {value.policy != null && (
-        <fieldset className="privacy-options" aria-describedby={`${id}-policy-hint`}>
-          <legend className="row-title">{t("privacy.toggle")}</legend>
+        <div className="row stack privacy-options">
           <div className="row-desc" id={`${id}-policy-hint`}>{t("privacySettings.policyHint")}</div>
-          <div className="row-control privacy-choices">
-            {(["disabled", "manual", "automatic"] as const).map((policy) => (
+          <LiquidChoices count={PRIVACY_POLICIES.length} index={PRIVACY_POLICIES.findIndex(([policy]) => value.policy === policy)}
+            aria-label={t("privacy.toggle")} aria-describedby={`${id}-policy-hint`} aria-busy={busy}>
+            {PRIVACY_POLICIES.map(([policy, Icon]) => (
               <label key={policy} htmlFor={`${id}-${policy}`}>
                 <input
                   id={`${id}-${policy}`} type="radio" name="privacy_policy" value={policy}
                   checked={value.policy === policy} aria-disabled={busy}
+                  aria-describedby={policy === value.policy && policy !== "disabled" ? `${id}-policy-detail` : undefined}
                   onChange={() => { if (!busy) save({ policy }); }}
                 />
-                {t(`privacySettings.${policy}`)}
+                <span><Icon size={17} />{t(`privacySettings.${policy}`)}</span>
               </label>
             ))}
-          </div>
-          {value.policy === "automatic" && <div className="row-desc">{t("privacySettings.automaticHint")}</div>}
-        </fieldset>
+          </LiquidChoices>
+          {value.policy !== "disabled" && (
+            <div className="row-desc" id={`${id}-policy-detail`}>{t(`privacySettings.${value.policy}Hint`)}</div>
+          )}
+        </div>
       )}
       {showMethod && (
-        <fieldset className="privacy-options" aria-describedby={`${id}-hint`}>
-          <legend className="row-title">{t("privacySettings.title")}</legend>
-          <div className="row-desc" id={`${id}-hint`}>
-            {t(value.saver ? "privacySettings.saverHint" : vdd ? "privacySettings.isolateHint" : "privacySettings.noDriver")}
-          </div>
-          <div className="row-control privacy-choices">
+        <div className="row stack privacy-options">
+          <div className="row-title" id={`${id}-method`}>{t("privacySettings.title")}</div>
+          <LiquidChoices count={2} index={value.saver ? 0 : 1} aria-labelledby={`${id}-method`}
+            aria-describedby={`${id}-hint`} aria-busy={busy}>
             {[true, false].map((saver) => (
               <label key={String(saver)} htmlFor={`${id}-${saver}`}>
                 <input
-                  id={`${id}-${saver}`} type="radio" name="privacy_saver" checked={value.saver === saver}
+                  id={`${id}-${saver}`} type="radio" name="privacy_saver" value={String(saver)} checked={value.saver === saver}
                   aria-disabled={busy} onChange={() => { if (!busy) save({ saver }); }}
                 />
-                {t(saver ? "privacySettings.saver" : "privacySettings.isolate")}
+                <span>
+                  {saver ? <IconImage size={17} /> : <IconMonitor size={17} />}
+                  {t(saver ? "privacySettings.saver" : "privacySettings.isolate")}
+                </span>
               </label>
             ))}
+          </LiquidChoices>
+          <div className="row-desc" id={`${id}-hint`}>
+            {t(value.saver ? "privacySettings.saverHint" : vdd ? "privacySettings.isolateHint" : "privacySettings.noDriver")}
           </div>
-        </fieldset>
+        </div>
       )}
       {showMethod && value.saver && value.saverUsb != null && (
-        <div className="privacy-choices">
-          <label htmlFor={`${id}-saver-usb`}>
-            <input
-              id={`${id}-saver-usb`} type="checkbox" name="privacy_saver_usb"
-              checked={value.saverUsb} aria-describedby={`${id}-usb-hint`} aria-disabled={busy}
-              onChange={(e) => { if (!busy) save({ saverUsb: e.target.checked }); }}
-            />
-            {t("privacySettings.saverUsb")}
-          </label>
-          <div className="row-desc" id={`${id}-usb-hint`}>{t("privacySettings.saverUsbHint")}</div>
+        <div className={`row ${usbEnabled ? "" : "disabled"}`}>
+          <div className="row-text">
+            <label className="row-title" htmlFor={`${id}-saver-usb`}>{t("privacySettings.saverUsb")}</label>
+            <div className="row-desc" id={`${id}-usb-hint`}>
+              {t(usbEnabled ? "privacySettings.saverUsbHint" : "privacySettings.saverUsbDisabled")}
+            </div>
+          </div>
+          <input
+            id={`${id}-saver-usb`} type="checkbox" name="privacy_saver_usb" className="switch" role="switch"
+            checked={value.saverUsb} aria-describedby={`${id}-usb-hint`}
+            disabled={!usbEnabled} aria-disabled={busy || !usbEnabled}
+            onChange={(e) => { if (!busy) save({ saverUsb: e.target.checked }); }}
+          />
         </div>
       )}
       {showMethod && value.saver && (
-        <div className="row-control privacy-choices">
-          <span className="row-desc">{t(value.image ? "privacySettings.custom" : "privacySettings.black")}</span>
+        <Row title={t(value.image ? "privacySettings.custom" : "privacySettings.black")}>
           <input
             ref={picker} hidden type="file" accept="image/png,image/jpeg,image/webp"
             onChange={(e) => {
@@ -813,19 +860,16 @@ function PrivacyRows({ value, vdd }: { value: NonNullable<HostState["privacySett
             }}
           />
           <button type="button" className="ghost-btn small" disabled={busy} onClick={() => picker.current?.click()}>
-            {t("privacySettings.choose")}
+            <IconImage size={15} />{t("privacySettings.choose")}
           </button>
           {value.image && (
             <button type="button" className="ghost-btn small" disabled={busy} onClick={() => save({ image: null })}>
               {t("privacySettings.clear")}
             </button>
           )}
-        </div>
+        </Row>
       )}
-      <div className="row-desc" role="status">
-        {busy ? t("privacySettings.saving") : message ? t(message) : showMethod && t("privacySettings.next")}
-      </div>
-    </div>
+    </Group>
   );
 }
 
@@ -901,8 +945,8 @@ function VirtualDisplayGpuRow({ value }: { value: string }) {
         </div>
       </div>
       <div className="row-control">
-        <select
-          className="display-gpu"
+        <GlassSelect
+          icon={IconCpu}
           id={id}
           name="virtual_display_gpu"
           aria-describedby={`${id}-hint ${id}-status`}
@@ -920,10 +964,10 @@ function VirtualDisplayGpuRow({ value }: { value: string }) {
           {names.map((name) => (
             <option key={name} value={name}>{name}</option>
           ))}
-        </select>
+        </GlassSelect>
         <button
           type="button"
-          className="ghost-btn small"
+          className="icon-btn refresh-gpu"
           aria-label={t("displayGpu.refresh")}
           title={t("displayGpu.refresh")}
           disabled={list === null || pending !== null}
@@ -932,7 +976,7 @@ function VirtualDisplayGpuRow({ value }: { value: string }) {
             setSaveFailed(false);
           }}
         >
-          {list === null || pending !== null ? <span className="spinner tiny" /> : <IconRefresh size={15} />}
+          {list === null || pending !== null ? <span className="spinner tiny" /> : <IconRefresh size={18} />}
         </button>
       </div>
     </div>

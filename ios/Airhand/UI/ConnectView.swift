@@ -398,6 +398,12 @@ struct ConnectView: View {
                     DeviceRow(app: app, device: d, openDevice: openDevice, openTerminal: openTerminal)
                         .contextMenu {
                             Button { openTerminal(d.code) } label: { Label(L.t("terminal_open"), systemImage: "terminal") }
+                            if d.os == .windows || d.os == .mac {
+                                Toggle(L.t("device_auto_privacy"), isOn: Binding(
+                                    get: { d.autoPrivacy == true },
+                                    set: { app.devices.setAutoPrivacy(d.code, on: $0) }
+                                ))
+                            }
                             Button { newName = d.title; renaming = d } label: { Label(L.t("rename"), systemImage: "pencil") }
                             Button {
                                 UIPasteboard.general.string = Code.format(d.code)

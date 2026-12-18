@@ -7,6 +7,7 @@ import { api } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { IconWarn } from "./Icons";
 import { LangSwitch } from "./SettingsView";
+import smoke from "./smoke.webp";
 
 export type Unsupported = "insecure" | "noWebCodecs";
 
@@ -23,6 +24,7 @@ export function WebUnsupported({ reason }: { reason: Unsupported }) {
   https.protocol = "https:";
   return (
     <div className="app">
+      <div className="wallpaper" aria-hidden><img className="scene" src={smoke} alt="" /></div>
       <main className="main">
         <div className="home">
           <div className="home-inner">

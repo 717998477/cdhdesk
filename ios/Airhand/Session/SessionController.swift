@@ -160,7 +160,9 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     private let keyboard = KeyboardState()
     private let inputPage = InputPageState()
     private let game = GameLayerView()
-    private let menuButton = FloatingMenuButton()
+    private let menuEdge = MenuEdgeLine()
+    private weak var menuHost: UIHostingController<SessionMenu>?
+    private var menuOpen: Bool { menuHost != nil }
     private var overlayHost: UIHostingController<SessionOverlay>!
     private var bannerHost: UIHostingController<SessionBanner>!
     private var navHost: UIHostingController<NavKeysBar>?
@@ -183,7 +185,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     private var hoverPoint: CGPoint?
     private var lockSuspended = false
     private var mice: [GCMouse] = []
-    private var menuMouseButtons: Set<String> = []
+    private var remoteMouseButtons: Set<String> = []
     private var mouseButtonDown: String?
     private var orientationPortrait: Bool?
     private var manualOrientation = false
@@ -231,7 +233,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
 
     /// 被控端的光标隐藏了（游戏里转视角）或者锁定了鼠标：发相对移动
     private var relative: Bool {
-        guard !session.viewOnly, !session.os.isPhone else { return false }
+        guard !menuOpen, !session.viewOnly, !session.os.isPhone else { return false }
         if session.mouseLock { return true }
         return !session.cursor.visible && !session.cursor.inFrame && !lockSuspended
     }
@@ -261,7 +263,10 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         view.addSubview(game)
 
         keyField.frame = CGRect(x: -100, y: -100, width: 10, height: 10)
-        keyboard.send = { [weak self] e in self?.session.input(e) }
+        keyboard.send = { [weak self] e in
+            guard let self, !self.menuOpen else { return }
+            self.session.input(e)
+        }
         keyField.onText = { [weak self] t in self?.keyboard.text(t) }
         keyField.onBackspace = { [weak self] in self?.keyboard.press("Backspace") }
         keyField.onEnter = { [weak self] in self?.keyboard.press("Enter") }
@@ -297,15 +302,19 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         keyField.inputAccessoryView = accessory.view
         view.addSubview(keyField)
 
-        menuButton.onTap = { [weak self] in self?.openMenu() }
-        view.addSubview(menuButton)
-
         bannerHost = UIHostingController(rootView: SessionBanner(session: session, app: app))
         bannerHost.view.backgroundColor = .clear
         bannerHost.sizingOptions = [.intrinsicContentSize]
         addChild(bannerHost)
         view.addSubview(bannerHost.view)
         bannerHost.didMove(toParent: self)
+
+        menuEdge.onOpen = { [weak self] in self?.openMenu() }
+        menuEdge.onKeyboard = { [weak self] in
+            guard let self, self.session.phase == .live, !self.session.viewOnly, !self.menuOpen else { return }
+            self.toggleKeyboard()
+        }
+        view.addSubview(menuEdge)
 
         overlayHost = UIHostingController(rootView: SessionOverlay(session: session, ui: ui, close: { [weak self] in self?.close() }))
         overlayHost.view.backgroundColor = .clear
@@ -354,7 +363,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         // 开关、对方的说法变了：画面上的手柄再发不出去时重新说
         screenPadTold = false
         gamepads.refuse = state?.usable != true
-        gamepads.active = !session.viewOnly && onScreen && session.phase == .live && state != nil && session.gamepadEnabled
+        gamepads.active = !session.viewOnly && session.phase == .live && state != nil && session.gamepadEnabled && onScreen && !menuOpen
     }
 
     /// 在手柄上按了按钮，对方却接不了：说一声为什么（对方每说一次状态只说一次）
@@ -447,6 +456,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        cancelInput()
         game.releaseAll()
         releaseKeys()
         onScreen = false
@@ -480,11 +490,10 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         wasExtending = extending
         if session.viewOnly != wasViewOnly {
             wasViewOnly = session.viewOnly
-            gestures.cancel()
-            activeTouches.removeAll()
-            mouseButtonDown = nil
+            cancelInput()
             if wasViewOnly && keyField.isFirstResponder { setKeyboard(false) }
         }
+        menuEdge.doubleTapEnabled = !session.viewOnly && app.settings.doubleTapKeyboard
         _ = app.settings.navKeys
         updateMode()
         updateOrientation()
@@ -494,6 +503,10 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         if session.phase != .live || session.viewOnly {
             game.releaseAll()
             releaseKeys()
+        }
+        if session.phase != .live {
+            cancelInput()
+            if menuOpen { dismissThen() }
         }
     }
 
@@ -509,7 +522,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         let live = session.phase == .live
         let hide = live && ui.hasVideo && (session.extensionSize == nil || session.extensionState == .on)
         overlayHost.view.isHidden = hide
-        menuButton.isHidden = !live
+        menuEdge.isHidden = !live || menuOpen
     }
 
     override func viewDidLayoutSubviews() {
@@ -521,13 +534,14 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         game.setNeedsLayout()
         var menuArea = b.inset(by: view.safeAreaInsets)
         menuArea.size.height = max(0, min(menuArea.maxY, game.frame.maxY) - menuArea.minY)
-        menuButton.layoutIn(menuArea)
+        menuEdge.layoutIn(menuArea)
+        menuEdge.hover(at: relative ? nil : hoverPoint)
         let bannerSize = bannerHost.view.intrinsicContentSize
         let w = min(b.width - 32, max(bannerSize.width, 10))
         bannerHost.view.frame = CGRect(x: (b.width - w) / 2, y: view.safeAreaInsets.top + 8, width: w, height: max(bannerSize.height, 0))
         if let nav = navHost {
             let h: CGFloat = 52 + view.safeAreaInsets.bottom
-            nav.view.frame = CGRect(x: 0, y: b.height - h - keyboardHeight, width: b.width, height: h)
+            nav.view.frame = CGRect(x: 0, y: b.height - h, width: b.width, height: h)
         }
         layoutVideo()
     }
@@ -536,7 +550,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     private func availableRect() -> CGRect {
         var r = view.bounds
         r.size.height -= keyboardHeight
-        if let nav = navHost, !nav.view.isHidden { r.size.height -= 52 + (keyboardHeight > 0 ? 0 : view.safeAreaInsets.bottom) }
+        if navHost != nil { r.size.height -= 52 + view.safeAreaInsets.bottom }
         return r
     }
 
@@ -656,17 +670,14 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         apply(!(orientationPortrait ?? (view.bounds.height > view.bounds.width)))
     }
 
-    /// 操作方式：手机（能接收触摸就多点触摸，否则直通），电脑按设置（自动 = 触控板）或者菜单里的选择
+    /// 自动时手机用触屏、电脑用触控板；显式选择对两者都生效。
     private func updateMode() {
-        let os = session.os
-        if os.isPhone {
-            gestures.mode = (session.hello?.touch ?? false) ? .multitouch : .passthrough
-        } else {
-            let m = ui.mode ?? (app.settings.touchMode == "touch" ? "touch" : "trackpad")
-            gestures.mode = m == "touch" ? .touch : .trackpad
-        }
+        let mode = Gestures.sessionMode(ui.mode ?? app.settings.touchMode, phone: session.os.isPhone,
+                                        multitouch: session.hello?.touch == true)
+        if gestures.mode != mode { cancelInput() }
+        gestures.mode = mode
         gestures.relative = relative
-        ui.effectiveMode = gestures.mode == .touch ? "touch" : (gestures.mode == .trackpad ? "trackpad" : "phone")
+        ui.effectiveMode = mode
         setNeedsUpdateOfPrefersPointerLocked()
         updateCursorLayer()
     }
@@ -677,20 +688,23 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     }
 
     private func updateNavBar() {
-        let show = !session.viewOnly && session.os.isPhone && app.settings.navKeys
-            && (session.hello?.actions.contains(.back) ?? false)
+        let keys = NavKeysBar.supported(session.hello?.actions ?? [])
+        let show = !session.viewOnly && session.os.isPhone && app.settings.navKeys && !keys.isEmpty && keyboardHeight == 0
         if show, navHost == nil {
-            let h = UIHostingController(rootView: NavKeysBar(action: { [weak self] a in
+            let h = UIHostingController(rootView: NavKeysBar(keys: keys, action: { [weak self] a in
+                guard let self, !self.menuOpen else { return }
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                self?.session.system(a)
+                self.session.system(a)
             }))
             h.view.backgroundColor = .clear
             addChild(h)
             view.addSubview(h.view)
             h.didMove(toParent: self)
             navHost = h
-            view.bringSubviewToFront(menuButton)
+            view.bringSubviewToFront(menuEdge)
             view.bringSubviewToFront(overlayHost.view)
+        } else if show, let h = navHost, h.rootView.keys != keys {
+            h.rootView = NavKeysBar(keys: keys, action: h.rootView.action)
         } else if !show, let h = navHost {
             h.willMove(toParent: nil)
             h.view.removeFromSuperview()
@@ -726,7 +740,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         let was = gestures.relative
         gestures.relative = relative
         if was != gestures.relative {
-            if gestures.relative { menuButton.hover(at: nil) } else { lockSuspended = false }
+            if gestures.relative { menuEdge.hover(at: nil) } else { lockSuspended = false }
             setNeedsUpdateOfPrefersPointerLocked()
         }
         updateCursorLayer()
@@ -736,8 +750,8 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     private func updateCursorLayer() {
         let c = session.cursor
         let mouse = hoverPoint != nil
-        let show = !session.viewOnly && session.phase == .live && session.extensionState != .on && !session.os.isPhone && !relative && c.visible
-            && (gestures.mode == .trackpad || mouse) && (!c.inFrame || app.settings.localCursor)
+        let show = !menuOpen && !session.viewOnly && session.phase == .live && session.extensionState != .on && !relative && c.visible
+            && (gestures.mode == .trackpad || (mouse && !session.os.isPhone)) && (!c.inFrame || app.settings.localCursor)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
@@ -770,14 +784,26 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
 
     // ───────────────────────────── 触摸 ─────────────────────────────
 
+    /// 取消拖动、长按、惯性滚动和仍按着的鼠标键。之后到达的松手事件不再属于画布。
+    private func cancelInput() {
+        gestures.cancel()
+        activeTouches.removeAll()
+        touchIds.removeAll()
+        if let b = mouseButtonDown { button(b, false) }
+        mouseButtonDown = nil
+        for b in remoteMouseButtons { button(b, false) }
+        remoteMouseButtons.removeAll()
+        deltaRemainder = .zero
+    }
+
     func touches(_ set: Set<UITouch>, _ event: UIEvent?, _ phase: UITouch.Phase) {
         // 仅观看也照样处理手势：双指缩放本机的画面，发出去的输入在会话那里丢掉
-        guard session.phase == .live else { return }
+        guard session.phase == .live, !menuOpen else { return }
         var fingers: [UITouch] = []
-        for t in set {
+        for t in set where t.view === canvas {
             if t.type == .indirectPointer {
                 mouseTouch(t, event, phase)
-            } else {
+            } else if phase == .began || activeTouches[ObjectIdentifier(t)] != nil {
                 fingers.append(t)
             }
         }
@@ -996,13 +1022,14 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
 
     @objc private func keyboardFrame(_ n: Notification) {
         var h: CGFloat = 0
-        if n.name != UIResponder.keyboardWillHideNotification, let f = n.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect {
+        if !menuOpen, n.name != UIResponder.keyboardWillHideNotification, let f = n.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect {
             let local = view.convert(f, from: nil)
             h = max(0, view.bounds.maxY - local.minY)
         }
         if inputPage.selected == 0, h > 0 { systemKeyboardHeight = h }
         if h == keyboardHeight { return }
         keyboardHeight = h
+        updateNavBar()
         // 打字的时候游戏按键收起来（画面缩到键盘上面了，按钮挤在一起也按不准）
         game.isHidden = h > 0
         UIView.animate(withDuration: 0.25) {
@@ -1025,7 +1052,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
 
     /// 外接键盘：按物理键发（游戏要按下 / 松开）；长按 Esc 放开锁定的鼠标
     private func hardwareKeys(_ presses: Set<UIPress>, _ down: Bool) -> Bool {
-        guard session.phase == .live, !session.viewOnly else { return false }
+        guard session.phase == .live, !session.viewOnly, !menuOpen else { return false }
         var handled = false
         for p in presses {
             guard let key = p.key, let code = KeyMap.code(hid: key.keyCode.rawValue) else { continue }
@@ -1049,6 +1076,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     }
 
     private func releaseKeys() {
+        escDownAt = nil
         if !pressed.isEmpty {
             session.input(pressed.map { Input.key($0, false) })
             pressed.removeAll()
@@ -1064,6 +1092,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     }
 
     @objc private func resignActive() {
+        cancelInput()
         game.releaseAll()
         releaseKeys()
         session.input([Input.releaseAll()])
@@ -1093,17 +1122,14 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         ]
         for (b, name) in buttons {
             b?.pressedChangedHandler = { [weak self] _, _, down in
-                guard let self, self.session.phase == .live, !self.session.viewOnly else { return }
-                // GCMouse 也会上报点在本机菜单上的按键。按下时决定归属，拖出热区松开也不发给对方。
+                guard let self, self.session.phase == .live, !self.session.viewOnly, !self.menuOpen else { return }
+                // GCMouse 绕过 UIKit 命中测试。只转发在远程画面按下的键，拖出细线或收起菜单后的松手也不能穿透。
                 if down {
-                    if self.menuButton.capturesMouse {
-                        self.menuMouseButtons.insert(name)
-                        return
-                    }
-                    self.menuMouseButtons.remove(name)
+                    guard !self.menuEdge.capturesMouse else { return }
+                    self.remoteMouseButtons.insert(name)
                     self.lockSuspended = false
                     self.setNeedsUpdateOfPrefersPointerLocked()
-                } else if self.menuMouseButtons.remove(name) != nil { return }
+                } else if self.remoteMouseButtons.remove(name) == nil { return }
                 if !self.relative, let p = self.hoverPoint, let r = self.toRemote(p) { self.session.input([Input.move(r.x, r.y)]) }
                 self.session.input([Input.button(name, down)])
             }
@@ -1113,6 +1139,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
 
     /// 没有 GameController 的鼠标时（例如模拟器）：鼠标按下也是一种触摸
     private func mouseTouch(_ t: UITouch, _ e: UIEvent?, _ phase: UITouch.Phase) {
+        guard phase == .began || mouseButtonDown != nil || !remoteMouseButtons.isEmpty else { return }
         let p = t.location(in: view)
         hoverPoint = p
         if !relative, let r = toRemote(p) { session.input([Input.move(r.x, r.y)], now: phase != .moved) }
@@ -1131,17 +1158,18 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     }
 
     @objc private func hover(_ g: UIHoverGestureRecognizer) {
+        guard !menuOpen else { return }
         hoverPoint = g.state == .began || g.state == .changed ? g.location(in: view) : nil
-        menuButton.hover(at: relative ? nil : hoverPoint)
+        menuEdge.hover(at: relative ? nil : hoverPoint)
         if let p = hoverPoint, session.phase == .live, !relative, !session.viewOnly,
-           !menuButton.capturesMouse, let r = toRemote(p) {
+           !menuEdge.capturesMouse, let r = toRemote(p) {
             session.input([Input.move(r.x, r.y)], now: false)
         }
         updateCursorLayer()
     }
 
     @objc private func scroll(_ g: UIPanGestureRecognizer) {
-        guard session.phase == .live, !session.viewOnly, !menuButton.capturesMouse else { return }
+        guard session.phase == .live, !session.viewOnly, !menuOpen, !menuEdge.capturesMouse else { return }
         let t = g.translation(in: view)
         g.setTranslation(.zero, in: view)
         let dx = Int(-t.x * Gestures.wheelPerPx), dy = Int(t.y * Gestures.wheelPerPx)
@@ -1151,54 +1179,61 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
 
     func pointerInteraction(_ interaction: UIPointerInteraction, styleFor region: UIPointerRegion) -> UIPointerStyle? {
-        session.phase == .live && !session.viewOnly && !session.os.isPhone ? .hidden() : nil
+        let drawsCursor = gestures.mode == .trackpad || !session.os.isPhone
+        return session.phase == .live && !session.viewOnly && !menuOpen && drawsCursor ? .hidden() : nil
     }
 
     // ───────────────────────────── 菜单 ─────────────────────────────
 
     private func openMenu() {
-        game.releaseAll()
-        releaseKeys()
-        menuButton.menuOpen = true
-        let menu = SessionMenu(app: app, session: session, ui: ui, actions: SessionMenuActions(
-            closeMenu: { [weak self] in self?.dismissThen() },
-            keyboard: { [weak self] in self?.dismissThen { self?.setKeyboard(true) } },
-            fit: { [weak self] in self?.dismissThen { self?.fitScreen() } },
-            rotate: UIDevice.current.userInterfaceIdiom == .phone ? { [weak self] in self?.dismissThen { self?.rotate() } } : nil,
-            files: { [weak self] in self?.dismissThen { self?.pickFiles() } },
+        guard session.phase == .live, onScreen, !menuOpen, presentedViewController == nil else { return }
+        let menu = SessionMenu(app: app, session: session, ui: ui, right: menuEdge.right, actions: SessionMenuActions(
+            closeMenu: { [weak self] then in self?.dismissThen(then) },
+            keyboard: { [weak self] in self?.setKeyboard(true) },
+            fit: zoom > 1 ? { [weak self] in self?.fitScreen() } : nil,
+            rotate: UIDevice.current.userInterfaceIdiom == .phone ? { [weak self] in self?.rotate() } : nil,
+            files: { [weak self] in self?.pickFiles() },
             mode: { [weak self] m in self?.setMode(m) },
-            editGame: { [weak self] l in self?.dismissThen { self?.editGame(l) } },
-            tips: { [weak self] in self?.dismissThen { self?.showTips() } },
-            disconnect: { [weak self] in self?.dismissThen { self?.close() } },
-            minimize: { [weak self] in self?.dismissThen { self?.app.showingSession = false } }
+            editGame: { [weak self] l in self?.editGame(l) },
+            disconnect: { [weak self] in self?.close() },
+            minimize: { [weak self] in self?.app.showingSession = false }
         ))
-        let host = UIHostingController(rootView: menu)
-        host.view.backgroundColor = UIColor(Theme.bg)
+        // 全屏透明的独立控制器负责拦截面板外的触摸；画面仍在下面实时播放。
+        let host = SessionMenuHost(rootView: menu)
+        host.modalPresentationStyle = .overFullScreen
+        host.view.backgroundColor = .clear
         host.overrideUserInterfaceStyle = .dark
-        if let sheet = host.sheetPresentationController {
-            sheet.detents = [.medium(), .large()]
-            sheet.prefersGrabberVisible = true
-            sheet.prefersScrollingExpandsWhenScrolledToEdge = true
-            sheet.preferredCornerRadius = 24
-        }
         host.presentationController?.delegate = self
-        present(host, animated: true)
+        menuHost = host
+        menuEdge.isHidden = true
+        cancelInput()
+        hoverPoint = nil
+        game.releaseAll()
+        game.isUserInteractionEnabled = false
+        releaseKeys()
+        if keyField.isFirstResponder { setKeyboard(false) }
+        updateMode()
+        gamepadsChanged()
+        present(host, animated: false)
     }
 
-    /// 菜单被拖下去关掉了：键盘焦点回到画面（外接键盘接着能用）
     func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
-        menuButton.menuOpen = false
-        if !keyField.isFirstResponder { becomeFirstResponder() }
+        if presentationController.presentedViewController === menuHost { menuClosed() }
+    }
+
+    private func menuClosed() {
+        menuHost = nil
+        game.isUserInteractionEnabled = true
+        updateOverlay()
+        updateMode()
+        gamepadsChanged()
+        becomeFirstResponder()
     }
 
     private func dismissThen(_ f: @escaping () -> Void = {}) {
-        if let p = presentedViewController {
-            p.dismiss(animated: true) { [weak self] in
-                self?.menuButton.menuOpen = false
-                if self?.keyField.isFirstResponder == false { self?.becomeFirstResponder() }
-                f()
-            }
-        } else {
+        guard let host = menuHost, presentedViewController === host, !host.isBeingDismissed else { return }
+        dismiss(animated: false) { [weak self] in
+            self?.menuClosed()
             f()
         }
     }
@@ -1230,8 +1265,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     }
 
     private func showTips() {
-        let mode: Gestures.Mode = gestures.mode
-        let host = UIHostingController(rootView: GestureTips(mode: mode, os: session.os))
+        let host = UIHostingController(rootView: GestureTips(mode: gestures.mode))
         host.overrideUserInterfaceStyle = .dark
         if let sheet = host.sheetPresentationController {
             sheet.detents = [.large()]
@@ -1252,167 +1286,15 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
 @Observable
 final class SessionUIState {
     var hasVideo = false
-    /// 菜单里选的操作方式（电脑）：trackpad / touch；nil = 按设置
+    /// 菜单里选的操作方式：trackpad / touch；nil = 按设置
     var mode: String?
-    var effectiveMode = "trackpad"
+    var effectiveMode = Gestures.Mode.trackpad
 }
 
 final class FilePickerDelegate: NSObject, UIDocumentPickerDelegate {
     let picked: ([URL]) -> Void
     init(_ f: @escaping ([URL]) -> Void) { picked = f }
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) { picked(urls) }
-}
-
-/// 松手后贴到左 / 右边，闲置后收成一条线。细线也可以直接点按、拖动。
-final class FloatingMenuButton: UIView {
-    var onTap: () -> Void = {}
-    var menuOpen = false { didSet { resetIdleTimer() } }
-    var capturesMouse: Bool { hovered || grab != nil || menuOpen }
-    private let icon = UIImageView(image: UIImage(systemName: "circle.grid.2x2.fill"))
-    private let gradient = CAGradientLayer()
-    private var right = UserDefaults.standard.object(forKey: "menu.right") as? Bool ?? true
-    private var yFraction = UserDefaults.standard.object(forKey: "menu.y") as? CGFloat ?? 0.42
-    private var area: CGRect = .zero
-    private var dragging = false
-    private var grab: CGPoint?
-    private var hovered = false
-    private var collapsed = false
-    private var idleTask: Task<Void, Never>?
-    static let size: CGFloat = 46
-    private static let gap: CGFloat = 6
-
-    init() {
-        super.init(frame: CGRect(x: 0, y: 0, width: Self.size, height: Self.size))
-        gradient.colors = [UIColor(Theme.c1).cgColor, UIColor(Theme.c2).cgColor, UIColor(Theme.c3).cgColor]
-        gradient.startPoint = CGPoint(x: 0, y: 0)
-        gradient.endPoint = CGPoint(x: 1, y: 1)
-        gradient.opacity = 0.92
-        layer.addSublayer(gradient)
-        layer.shadowColor = UIColor.black.cgColor
-        layer.shadowOpacity = 0.4
-        layer.shadowRadius = 8
-        layer.shadowOffset = CGSize(width: 0, height: 3)
-        icon.tintColor = .white
-        icon.contentMode = .scaleAspectFit
-        addSubview(icon)
-        alpha = 0.85
-        accessibilityLabel = L.t("menu_more")
-        isAccessibilityElement = true
-        accessibilityTraits = .button
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    override var isHidden: Bool {
-        didSet {
-            guard oldValue != isHidden else { return }
-            hovered = false
-            resetIdleTimer()
-        }
-    }
-
-    override func didMoveToWindow() {
-        super.didMoveToWindow()
-        resetIdleTimer()
-    }
-
-    func hover(at point: CGPoint?) {
-        let inside = !isHidden && point.map { frame.contains($0) } == true
-        guard inside != hovered else { return }
-        hovered = inside
-        resetIdleTimer()
-    }
-
-    private func resetIdleTimer() {
-        idleTask?.cancel()
-        guard window != nil, !isHidden else { return }
-        setCollapsed(false)
-        guard !capturesMouse else { return }
-        idleTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(1800))
-            guard !Task.isCancelled else { return }
-            self?.setCollapsed(true)
-        }
-    }
-
-    private func setCollapsed(_ value: Bool) {
-        guard collapsed != value else { return }
-        collapsed = value
-        UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.16,
-                       delay: 0, options: [.allowUserInteraction, .beginFromCurrentState]) {
-            self.layoutIn(self.area)
-            self.layoutIfNeeded()
-        }
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        let width: CGFloat = collapsed ? 4 : Self.size
-        let gap = collapsed ? 0 : Self.gap
-        let x = right ? bounds.width - gap - width : gap
-        gradient.frame = CGRect(x: x, y: 0, width: width, height: Self.size)
-        gradient.cornerRadius = width / 2
-        icon.frame = CGRect(x: gradient.frame.midX - 10, y: bounds.midY - 10, width: 20, height: 20)
-        icon.alpha = collapsed ? 0 : 1
-    }
-
-    func layoutIn(_ a: CGRect) {
-        area = a
-        guard !dragging else { return }
-        // 展开时热区仍覆盖原来的细线，指针停在屏幕边缘不会反复开合。
-        let width = collapsed ? 24 : Self.size + Self.gap
-        let x = right ? a.maxX - width : a.minX
-        let y = a.minY + max(a.height - Self.size, 0) * min(max(yFraction, 0), 1)
-        frame = CGRect(x: x, y: y, width: width, height: Self.size)
-    }
-
-    override func accessibilityActivate() -> Bool {
-        onTap()
-        return true
-    }
-
-    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        idleTask?.cancel()
-        setCollapsed(false)
-        grab = touches.first?.location(in: self)
-        dragging = false
-        alpha = 1
-    }
-
-    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard let t = touches.first, let sv = superview, let grab else { return }
-        let local = t.location(in: self)
-        if !dragging, hypot(local.x - grab.x, local.y - grab.y) < 10 { return }
-        let p = t.location(in: sv)
-        dragging = true
-        frame.origin = CGPoint(x: p.x - grab.x, y: p.y - grab.y)
-    }
-
-    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        grab = nil
-        alpha = 0.85
-        if dragging {
-            right = center.x > area.midX
-            yFraction = (frame.minY - area.minY) / max(area.height - Self.size, 1)
-            UserDefaults.standard.set(right, forKey: "menu.right")
-            UserDefaults.standard.set(yFraction, forKey: "menu.y")
-            dragging = false
-            setNeedsLayout()
-            UIView.animate(withDuration: 0.3, delay: 0, usingSpringWithDamping: 0.75, initialSpringVelocity: 0.5) { self.layoutIn(self.area) }
-        } else {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            onTap()
-        }
-        resetIdleTimer()
-    }
-
-    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        dragging = false
-        grab = nil
-        alpha = 0.85
-        layoutIn(area)
-        resetIdleTimer()
-    }
 }
 
 /// 把远程画面（UIKit）全屏推出来、收回去（AppModel.showingSession 改了就调用）

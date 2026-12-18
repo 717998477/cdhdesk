@@ -7,7 +7,8 @@
 // 按画面包头里的第几路交给它，确认、要关键帧也各路各算各的。
 // 本机麦克风的声音从音频线程直接送到这里（mic-encoder.ts），编码之后发给控制端服务（二进制，见 media.ts 的 micMessage）。
 import { AckCoalescer, ackMessage } from "./ack";
-import type { Codec } from "./api";
+import type { CameraState, Codec } from "./api";
+import { ScreenOutput, WebcamEncoder } from "./usb-video";
 import { AudioStream } from "./audio-decoder";
 import { AvSync, type AvSyncStats } from "./avsync";
 import type { Area, EnhanceLevel } from "./enhance";
@@ -46,6 +47,8 @@ export type ToWorker =
   | { t: "audio"; id: number; port: MessagePort | null }
   /** 本机麦克风（采集它的音频线程的端口，见 mic.ts）；null = 不发 */
   | { t: "mic"; id: number; port: MessagePort | null }
+  | { t: "camera"; id: number; generation: number; port: MessagePort | null }
+  | { t: "screenOutput"; id: number; generation: number }
   /** 声音时钟：被控端 hostUs 采集的声音在 at（performance.timeOrigin 时基的绝对时间，毫秒）被听到 */
   | { t: "clock"; id: number; hostUs: number; at: number; appliedMs: number }
   /** 主线程要关键帧（例如刚切回这个会话）：每一路 */
@@ -63,6 +66,7 @@ export type FromWorker =
   | { t: "size"; id: number; stream: number; w: number; h: number; firstSeq?: number }
   | { t: "undecodable"; id: number; codec: Codec }
   | { t: "recovered"; id: number }
+  | { t: "screenOutput"; id: number; generation: number; state: CameraState }
   /** 约每秒一次：平均解码耗时（最慢的一路）、音画同步 */
   | { t: "stats"; id: number; decodeMs: number; sync: AvSyncStats }
   /** 被控端复制的文件的一块（回答 remoteRead 的 req）：err 是 FileError 的编号，0xffffffff 是没有错误 */
@@ -125,6 +129,8 @@ class View {
   readonly screens = new Map<number, Screen>();
   /** 现在显示的连接 */
   chan: Chan | null = null;
+  camera: WebcamEncoder | null = null;
+  output: ScreenOutput | null = null;
 
   constructor(id: number, canvas: OffscreenCanvas) {
     this.id = id;
@@ -143,6 +149,9 @@ class View {
       unsupported: (codec) => post({ t: "undecodable", id, codec }),
       recovered: () => post({ t: "recovered", id }),
       resized: (w, h) => post({ t: "size", id, stream, w, h, firstSeq }),
+      presented: () => {
+        if (stream === 0) this.output?.update();
+      },
     });
     this.screens.set(stream, { video, keyAt: -Infinity, seen: false, firstSeq });
   }
@@ -303,6 +312,10 @@ function unbind(ch: number) {
   chans.delete(ch);
   for (const a of chan.acks.values()) a.dispose();
   if (chan.view.chan === chan) {
+    chan.view.camera?.close();
+    chan.view.camera = null;
+    chan.view.output?.close();
+    chan.view.output = null;
     chan.view.chan = null;
     for (const s of chan.view.screens.values()) s.video.reset();
   }
@@ -344,7 +357,7 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
   }
   const view = views.get(m.id);
   if (!view) {
-    if (m.t === "audio" || m.t === "mic") m.port?.close();
+    if (m.t === "audio" || m.t === "mic" || m.t === "camera") m.port?.close();
     return;
   }
   switch (m.t) {
@@ -370,6 +383,21 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
       return;
     case "mic":
       view.mic.setPort(m.port);
+      return;
+    case "camera":
+      view.camera?.close();
+      view.camera = null;
+      if (m.port && ws && view.chan?.sid != null) {
+        view.camera = new WebcamEncoder(m.port, view.chan.sid, m.generation, ws);
+      } else m.port?.close();
+      return;
+    case "screenOutput":
+      view.output?.close();
+      view.output = null;
+      if (m.generation && ws && view.chan?.sid != null) {
+        view.output = new ScreenOutput(ws.url, () => view.screens.get(0)?.video.latest ?? null,
+          (state) => post({ t: "screenOutput", id: m.id, generation: m.generation, state }));
+      }
       return;
     case "clock":
       view.sync.onAudioClock(m.hostUs, m.at - performance.timeOrigin, m.appliedMs);

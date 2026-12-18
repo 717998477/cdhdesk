@@ -13,7 +13,7 @@
 //!   （固定不变，见 `airhand_proto::signal` 的"固定控制码"）、控制台的"我的设备"（见 [`crate::devices`]），
 //!   Windows 上还有开机自动启动（macOS 上是登录时自动启动的记录，见 [`autostart_default_pending`]），
 //!   托盘菜单、控制台里选的界面语言（`language`，见 [`crate::i18n`]），托盘菜单里切换的结束远程后锁屏（`lock_on_end`）、允许远程终端（`remote_terminal`）、不自动睡眠（`prevent_sleep`，macOS）、远程控制时暂停隔空投送（`pause_awdl`，macOS），
-//!   托盘菜单、控制台里选的更新通道和要不要自动检查更新（`update_channel`、`check_updates`，见 [`crate::update`]）。所有数据都只在这一个文件里。位置（见 [`path`]）：
+//!   托盘菜单、控制台里选的更新通道和要不要自动检查更新（`update_channel`、`check_updates`，见 [`crate::update`]）。主页背景和防窥图片另存。配置文件位置（见 [`path`]）：
 //!   * Windows：程序所在目录（安装目录）。为所有用户安装时文件由系统服务里的被控端维护（见 [`crate::winsvc`]），
 //!     托盘进程没有写权限，控制台保存设备时经命名管道交给它写；仅为当前用户安装时（见 `crate::winsvc::user`）
 //!     安装目录在用户自己的目录里，由托盘进程维护；
@@ -187,10 +187,15 @@ pub struct Settings {
     pub autostart: bool,
     /// 界面语言（`language`）：主窗口的设置里选过的。`None`：没选过，跟随系统语言
     pub language: Option<Lang>,
-    /// 主窗口的外观（`theme`）：跟随系统（默认）/ 浅色 / 深色。模板里没有它：在主窗口的设置里切换时写入（[`save_theme`]）
+    /// 主窗口的外观（`theme`）：跟随系统 / 浅色 / 深色（默认）。模板里没有它：在主窗口的设置里切换时写入（[`save_theme`]）
     pub theme: crate::theme::Theme,
     /// 控制端在远程画面上自行绘制光标，默认用系统指针。
     pub software_cursor: bool,
+    /// 新会话是否在控制端播放远程声音，与被控端扬声器静音无关。
+    pub play_remote_sound: bool,
+    /// Windows 被控端是否接入虚拟 USB 键鼠。关闭时只用 SendInput，不影响手柄和麦克风。
+    #[cfg(windows)]
+    pub usb_keyboard_mouse: bool,
     /// 防窥权限和连接时的默认行为，运行中以 `host::virtual_display` 为准。
     pub privacy_policy: PrivacyPolicy,
     /// Windows：用屏保遮住原桌面，不切换到虚拟显示器。和是否允许防窥是两件事。
@@ -273,8 +278,11 @@ impl Default for Settings {
             server_fp: DEFAULT_SERVER_FP.to_string(),
             autostart: true,
             language: None,
-            theme: crate::theme::Theme::System,
+            theme: crate::theme::Theme::default(),
             software_cursor: false,
+            play_remote_sound: true,
+            #[cfg(windows)]
+            usb_keyboard_mouse: true,
             privacy_policy: PrivacyPolicy::Manual,
             #[cfg(windows)]
             privacy_saver: crate::host::virtual_display::saver::supported(),
@@ -437,6 +445,10 @@ fn parse(text: &str) -> Result<Settings> {
     if let Some(v) = doc.get("autostart").and_then(|v| v.as_bool()) {
         s.autostart = v;
     }
+    #[cfg(windows)]
+    if let Some(v) = doc.get("usb_keyboard_mouse").and_then(Item::as_bool) {
+        s.usb_keyboard_mouse = v;
+    }
     s.privacy_policy = PrivacyPolicy::from_doc(&doc);
     #[cfg(windows)]
     if let Some(v) = doc.get("privacy_saver").and_then(Item::as_bool) {
@@ -526,11 +538,17 @@ fn parse(text: &str) -> Result<Settings> {
     if let Some(v) = doc.get("theme").and_then(|v| v.as_str()) {
         match crate::theme::Theme::from_code(v) {
             Some(t) => s.theme = t,
-            None => warn!("config.toml: unknown theme {v:?}, following the system"),
+            None => {
+                warn!("config.toml: unknown theme {v:?}, following the system");
+                s.theme = crate::theme::Theme::System;
+            }
         }
     }
     if let Some(on) = doc.get("software_cursor").and_then(Item::as_bool) {
         s.software_cursor = on;
+    }
+    if let Some(on) = doc.get("play_remote_sound").and_then(Item::as_bool) {
+        s.play_remote_sound = on;
     }
     #[cfg(target_os = "linux")]
     {
@@ -1094,6 +1112,13 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     if let Some(on) = old.get("software_cursor").and_then(Item::as_bool) {
         put_software_cursor(&mut doc, on);
     }
+    if let Some(on) = old.get("play_remote_sound").and_then(Item::as_bool) {
+        put_play_remote_sound(&mut doc, on);
+    }
+    #[cfg(windows)]
+    if let Some(on) = old.get("usb_keyboard_mouse").and_then(Item::as_bool) {
+        put_usb_keyboard_mouse(&mut doc, on);
+    }
     if let Some(on) = old.get("lock_on_end").and_then(Item::as_bool) {
         put_lock_on_end(&mut doc, on);
     }
@@ -1228,14 +1253,15 @@ fn edit_at(path: &Path, f: impl FnOnce(&mut DocumentMut) -> Result<()>) -> Resul
     };
     f(&mut doc)?;
     let text = doc.to_string();
-    write(path, &text)?;
+    write_atomic(path, text.as_bytes())?;
     *last = Some(text);
     Ok(())
 }
 
-/// 先写临时文件再改名：写到一半断电也不会把配置文件弄坏。目录不存在时创建（macOS / Linux 第一次运行、
-/// 整个目录被删掉了）；macOS / Linux 上目录只有本账户能进（700），文件只有本账户能读写（600）
-fn write(path: &Path, text: &str) -> Result<()> {
+/// 先写临时文件再改名，配置文件和当前用户的主页背景都不能被写到一半的文件覆盖。
+/// 调用方串行写同一文件；macOS / Linux 上新目录为 700，文件为 600。
+pub(crate) fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
+    use std::io::Write;
     if let Some(dir) = path.parent() {
         #[cfg(unix)]
         {
@@ -1248,38 +1274,34 @@ fn write(path: &Path, text: &str) -> Result<()> {
         #[cfg(not(unix))]
         std::fs::create_dir_all(dir)?;
     }
-    let tmp = path.with_extension("toml.tmp");
+    let tmp = path.with_added_extension("tmp");
+    let _ = std::fs::remove_file(&tmp);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
     #[cfg(unix)]
     {
-        use std::io::Write;
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        let _ = std::fs::remove_file(&tmp);
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)?;
-        // umask 只会去掉权限，这里再明确设一次
-        f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-        f.write_all(text.as_bytes())?;
-        f.sync_all()?;
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
     }
-    #[cfg(not(unix))]
-    {
-        use std::io::Write;
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&tmp)?;
-        f.write_all(text.as_bytes())?;
+let mut f = options.open(&tmp)?;
+    let result = (|| -> std::io::Result<()> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        }
+        f.write_all(data)?;
         // 落到盘上再改名：虚拟机掉电 / 被挂起时不会留下一个全是 0 的文件
         f.sync_all()?;
+        drop(f);
+        // 同时留一份上一版：文件被写成空/全 0（虚拟机掉电、杀毒软件截断）时能恢复（见 [`read_config`]）
+        let _ = std::fs::copy(&tmp, path.with_extension("toml.bak"));
+        std::fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
-    // 同时留一份上一版：文件被写成空/全 0（虚拟机掉电、杀毒软件截断）时能恢复（见 [`read_config`]）
-    let bak = path.with_extension("toml.bak");
-    let _ = std::fs::copy(&tmp, &bak);
-    std::fs::rename(&tmp, path)?;
+    result?;
     Ok(())
 }
 
@@ -1489,7 +1511,7 @@ pub fn save_theme(theme: crate::theme::Theme) -> Result<()> {
     })
 }
 
-/// 写入 `theme`（模板里没有：默认跟随系统。加上时带一段说明）
+/// 写入 `theme`（模板里没有：默认深色。加上时带一段说明）
 fn put_theme(doc: &mut DocumentMut, theme: crate::theme::Theme) {
     put_setting(doc, "theme", toml_edit::value(theme.code()), theme_note);
 }
@@ -1497,8 +1519,8 @@ fn put_theme(doc: &mut DocumentMut, theme: crate::theme::Theme) {
 /// `theme` 前面的说明
 fn theme_note() -> String {
     tr!(
-        "# 主窗口的外观：\"system\"（跟随系统，默认）、\"light\"（浅色）或 \"dark\"（深色），在主窗口的设置里切换时记下\n",
-        "# The main window's appearance: \"system\" (follow the system, the default), \"light\" or \"dark\", saved when you switch it in the main window's settings\n"
+        "# 主窗口的外观：\"system\"（跟随系统）、\"light\"（浅色）或 \"dark\"（深色，默认），在主窗口的设置里切换时记下\n",
+        "# The main window's appearance: \"system\" (follow the system), \"light\" or \"dark\" (default), saved when you switch it in the main window's settings\n"
     )
 }
 
@@ -1514,6 +1536,40 @@ fn put_software_cursor(doc: &mut DocumentMut, on: bool) {
         tr!(
             "# 控制端用软件光标代替系统指针（鼠标菜单，默认关闭）\n",
             "# Draw a software cursor instead of the system pointer on the controller (Mouse menu, off by default)\n"
+        )
+    });
+}
+
+pub fn save_play_remote_sound(on: bool) -> Result<()> {
+    edit(|doc| {
+        put_play_remote_sound(doc, on);
+        Ok(())
+    })
+}
+
+fn put_play_remote_sound(doc: &mut DocumentMut, on: bool) {
+    put_setting(doc, "play_remote_sound", toml_edit::value(on), || {
+        tr!(
+            "# 控制端连接时播放远程声音（默认开启）\n",
+            "# Play remote sound when connecting (on by default)\n"
+        )
+    });
+}
+
+#[cfg(windows)]
+pub fn save_usb_keyboard_mouse(on: bool) -> Result<()> {
+    edit(|doc| {
+        put_usb_keyboard_mouse(doc, on);
+        Ok(())
+    })
+}
+
+#[cfg(windows)]
+fn put_usb_keyboard_mouse(doc: &mut DocumentMut, on: bool) {
+    put_setting(doc, "usb_keyboard_mouse", toml_edit::value(on), || {
+        tr!(
+            "# Windows 被控端优先使用 USB HID 键鼠（默认开启）。关闭后不接入虚拟键鼠，只用 SendInput\n",
+            "# Prefer USB HID keyboard and mouse on Windows hosts (on by default). Turn off to use SendInput without attaching a virtual keyboard and mouse\n"
         )
     });
 }
@@ -2598,6 +2654,26 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn usb_keyboard_mouse_defaults_on_and_is_independent_of_privacy() {
+        assert!(parse(&template()).unwrap().usb_keyboard_mouse);
+        let invalid = parse("usb_keyboard_mouse = 'false'").unwrap();
+        assert!(invalid.usb_keyboard_mouse);
+        let mut doc = regenerate(None).unwrap();
+        put_privacy_saver_usb(&mut doc, true);
+        for on in [false, true] {
+            put_usb_keyboard_mouse(&mut doc, on);
+            let text = doc.to_string();
+            assert_eq!(text.matches("usb_keyboard_mouse = ").count(), 1);
+            assert_eq!(parse(&text).unwrap().usb_keyboard_mouse, on);
+            doc = regenerate(Some(&text)).unwrap();
+            let saved = parse(&doc.to_string()).unwrap();
+            assert_eq!(saved.usb_keyboard_mouse, on);
+            assert!(saved.privacy_saver_usb);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn virtual_display_gpu_is_optional() {
         assert_eq!(parse(&template()).unwrap().virtual_display_gpu, None);
         assert_eq!(
@@ -2866,6 +2942,12 @@ mod tests {
             quality: None,
             mouse: None,
             swap_ctrl_command: false,
+            auto_privacy: true,
+            view_style: Some(crate::devices::ViewStyle::Native { percent: 75 }),
+            virtual_display: Some(airhand_proto::session::VirtualDisplaySettings {
+                scale: 125,
+                ..Default::default()
+            }),
             host_key: None,
         }
     }
@@ -2987,11 +3069,24 @@ mod tests {
         assert!(!parse(&again.to_string()).unwrap().software_cursor);
     }
 
-    /// 主窗口的外观：默认跟随系统；选过的写在设置里、再选只改值；文件被删掉重新生成时接着用；写错了就跟随系统
+    #[test]
+    fn remote_sound_defaults_on_and_survives_regeneration() {
+        let mut doc = regenerate(None).unwrap();
+        assert!(parse(&doc.to_string()).unwrap().play_remote_sound);
+        assert!(parse("play_remote_sound = 0").unwrap().play_remote_sound);
+        put_play_remote_sound(&mut doc, false);
+        let mut again = regenerate(Some(&doc.to_string())).unwrap();
+        assert!(!parse(&again.to_string()).unwrap().play_remote_sound);
+        put_play_remote_sound(&mut again, true);
+        assert!(parse(&again.to_string()).unwrap().play_remote_sound);
+    }
+
+    /// 主窗口的外观：默认深色；选过的写在设置里、再选只改值；文件被删掉重新生成时接着用；写错了就跟随系统
     #[test]
     fn theme_is_saved() {
         use crate::theme::Theme;
-        assert_eq!(parse("").unwrap().theme, Theme::System);
+        assert_eq!(parse("").unwrap().theme, Theme::Dark);
+        assert_eq!(parse("theme = \"system\"").unwrap().theme, Theme::System);
         assert_eq!(parse("theme = \"dark\"").unwrap().theme, Theme::Dark);
         assert_eq!(parse("theme = \"purple\"").unwrap().theme, Theme::System);
 

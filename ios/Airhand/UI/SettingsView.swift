@@ -123,6 +123,7 @@ struct SettingsView: View {
                     Toggle(isOn: $app.settings.avSync) { labeled("av_sync", "av_sync_desc") }
                     Toggle(isOn: $app.settings.navKeys) { labeled("nav_keys", "nav_keys_desc") }
                     Toggle(isOn: $app.settings.localCursor) { labeled("local_cursor", "local_cursor_desc") }
+                    Toggle(isOn: $app.settings.doubleTapKeyboard) { labeled("double_tap_keyboard", "double_tap_keyboard_desc") }
                     Button(L.t("show_tips")) { showTips = true }
                 }
 
@@ -193,7 +194,7 @@ struct SettingsView: View {
                 app.devices.clear()
             }
         } message: { Text(L.t("clear_devices_confirm")) }
-        .sheet(isPresented: $showTips) { GestureTips(mode: .trackpad, os: .windows).presentationDetents([.large]) }
+        .sheet(isPresented: $showTips) { GestureTips(mode: .trackpad).presentationDetents([.large]) }
     }
 
     private var currentCode: String {

@@ -74,6 +74,9 @@ pub struct HostStatus {
     /// 本机仍在运行的终端（包含没有控制端连着的）。不包含输出和接回凭证。
     #[serde(default)]
     pub terminals: Vec<LocalTerm>,
+    /// Windows 被控端的 USB 键鼠偏好。其他平台、旧版服务没有此设置。
+    #[serde(default)]
+    pub usb_keyboard_mouse: Option<bool>,
     /// Windows 虚拟显示器选卡。None：不可用或旧版被控端；空字符串：自动选择。
     #[serde(default)]
     pub virtual_display_gpu: Option<String>,
@@ -115,6 +118,7 @@ impl Default for HostStatus {
             virtual_sound_problem: None,
             view_only: None,
             terminals: Vec::new(),
+            usb_keyboard_mouse: None,
             virtual_display_gpu: None,
             privacy_settings: None,
         }
@@ -189,6 +193,7 @@ pub struct HostView {
     #[cfg(target_os = "linux")]
     pub wayland_mode: Option<crate::config::wayland::Mode>,
     pub terminals: Vec<LocalTerm>,
+    pub usb_keyboard_mouse: Option<bool>,
     pub virtual_display_gpu: Option<String>,
     pub privacy_settings: Option<PrivacySettings>,
     pub prevent_sleep: Option<bool>,
@@ -325,6 +330,7 @@ impl HostView {
             wayland_mode: (hosting && crate::host::wayland::active())
                 .then(crate::config::wayland::current),
             terminals: h.terminals.clone(),
+            usb_keyboard_mouse: h.usb_keyboard_mouse,
             virtual_display_gpu: h.virtual_display_gpu.clone(),
             privacy_settings: h.privacy_settings,
             prevent_sleep: h.prevent_sleep,

@@ -146,6 +146,9 @@ impl Application {
         if !matches!(state, State::Active | State::Inactive | State::Minimized) {
             return self.list(state).await;
         }
+        let Some(info) = window.selected(&info, state) else {
+            return self.list(State::Closed).await;
+        };
         self.selected = Some(Selected {
             input: InjectorThread::window(target.clone()),
             target,
@@ -198,7 +201,7 @@ impl Application {
         } else if !s.target.ready() && s.started.elapsed() > Duration::from_secs(8) {
             return self.list(State::Failed).await;
         }
-        let Some(info) = super::dpi_aware(|| s.target.window.describe(s.target.id)) else {
+        let Some(info) = s.target.window.selected(&s.info, state) else {
             return self.list(State::Closed).await;
         };
         if s.state != state || s.info != info {
@@ -256,6 +259,14 @@ impl Platform for Application {
                 Some(id) => self.select(id).await?,
                 None => self.list(State::Choose).await?,
             },
+            Request::ResizeApplication { id, size } if self.identity.is_none() => {
+                if let Some(s) = &self.selected
+                    && s.target.id == id
+                    && s.pipeline.is_some()
+                {
+                    s.target.resize(size);
+                }
+            }
             Request::Input(events) => {
                 if let Some(s) = &mut self.selected {
                     // 队列按显示器区分路；应用的注入器不使用这里的坐标，而在注入时取实时窗口位置。

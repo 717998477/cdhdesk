@@ -181,6 +181,8 @@ final class RemoteSession {
             guard let self, !self.viewOnly else { return }
             self.command { Commands.input($0, events) }
         }
+        // 只在新建会话时读偏好。重连沿用这次连接的实际开关。
+        privacyWanted = !viewOnly && extensionSize == nil && saved?.autoPrivacy == true
     }
 
     func start() {
@@ -559,15 +561,18 @@ final class RemoteSession {
                 guard !self.viewOnly, self.extensionSize == nil else { return }
                 let was = self.privacyState
                 let previousDetail = self.privacyDetail
+                let requested = was == nil && self.privacyWanted
                 // 开关跟着对方说的变：别的控制端打开 / 关掉了、没能打开，都以对方的为准
                 self.privacyWanted = state.active
                 self.privacyState = state
                 self.privacyDetail = detail
                 if state == .screenOnly, was != state { self.app?.show(L.t("privacy_screen_only")) }
+                if requested, state == .notAllowed { self.app?.show(L.t("privacy_not_allowed")) }
+                if requested, state == .off { self.app?.show(L.t("privacy_not_started")) }
                 // 没能打开（Windows 换虚拟显示器要几秒，用户可能已经关了菜单）：提示一下
                 if state == .failed, was != .failed { self.app?.show(L.t("privacy_failed", detail ?? "—")) }
                 // 自动开启或重连时尝试过才带原因，单纯缺权限或驱动不打扰。
-                if state == .unavailable, detail != nil, was != state || previousDetail != detail {
+                if state == .unavailable, requested || detail != nil, was != state || previousDetail != detail {
                     self.app?.show(L.t(self.os == .mac ? "privacy_unavailable_mac" : "privacy_unavailable"))
                 }
             }

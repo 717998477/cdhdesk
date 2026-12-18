@@ -3,6 +3,7 @@ package app.airhand.android.ui.phone
 import android.content.Intent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -47,6 +49,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -75,6 +78,7 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.airhand.android.AirhandApp
@@ -138,13 +142,7 @@ internal fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState, catego
         androidx.compose.foundation.ScrollState(0)
     }
     Column(modifier) {
-        TabRow(selectedTabIndex = category.ordinal) {
-            SettingsCategory.entries.forEach { page ->
-                Tab(selected = page == category, onClick = { onCategory(page) }) {
-                    Text(stringResource(page.label), Modifier.padding(vertical = 15.dp), style = MaterialTheme.typography.labelLarge)
-                }
-            }
-        }
+        SettingsTabs(category, onCategory)
         Column(Modifier.fillMaxWidth().verticalScroll(scroll).padding(bottom = 24.dp)) {
             when (category) {
                 SettingsCategory.VIDEO -> {
@@ -523,6 +521,28 @@ internal fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState, catego
     }
 }
 
+@Composable
+private fun SettingsTabs(category: SettingsCategory, onCategory: (SettingsCategory) -> Unit) {
+    val labels = SettingsCategory.entries.map { stringResource(it.label) }
+    val style = MaterialTheme.typography.labelLarge
+    val measurer = rememberTextMeasurer()
+    val tabs = @Composable {
+        SettingsCategory.entries.forEach { page ->
+            Tab(selected = page == category, onClick = { onCategory(page) }) {
+                Text(labels[page.ordinal], Modifier.padding(vertical = 15.dp), style = style)
+            }
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val widest = labels.maxOf { measurer.measure(it, style).size.width }
+        if (widest + with(LocalDensity.current) { 8.dp.roundToPx() } > constraints.maxWidth / labels.size) {
+            ScrollableTabRow(selectedTabIndex = category.ordinal, edgePadding = 0.dp, tabs = tabs)
+        } else {
+            TabRow(selectedTabIndex = category.ordinal, tabs = tabs)
+        }
+    }
+}
+
 /**
  * 崩溃日志：说明记了什么、内容预览（复制之前看得到里面有什么），复制 / 分享 / 清除。
  * 复制、分享的是全部（[CrashLog.export]，不超过 GitHub 一条评论的长度）
@@ -667,17 +687,43 @@ private fun Item(
 
 @Composable
 internal fun Toggle(icon: ImageVector, title: String, desc: String, value: Boolean, onChange: (Boolean) -> Unit) {
-    ListItem(
-        headlineContent = { Text(title) },
-        supportingContent = { Text(desc) },
-        leadingContent = { Icon(icon, null) },
-        trailingContent = { Switch(checked = value, onCheckedChange = null) },
-        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-        modifier = Modifier
-            .fillMaxWidth()
-            .toggleable(value, role = Role.Switch, onValueChange = onChange)
-            .padding(horizontal = 4.dp),
-    )
+    SettingRow(
+        icon, title, desc,
+        modifier = Modifier.toggleable(value, role = Role.Switch, onValueChange = onChange),
+    ) {
+        Switch(checked = value, onCheckedChange = null)
+    }
+}
+
+/** 开关和权限按钮只占标题行，说明可用到右边缘，不被挤成一窄列。 */
+@Composable
+internal fun SettingRow(
+    icon: ImageVector,
+    title: String,
+    desc: String,
+    modifier: Modifier = Modifier,
+    problem: String? = null,
+    trailing: @Composable () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Column(
+        modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val showIcon = maxWidth >= 200.dp * LocalDensity.current.fontScale
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (showIcon) {
+                    Icon(icon, null, tint = colors.onSurfaceVariant)
+                    Spacer(Modifier.width(16.dp))
+                }
+                Text(title, Modifier.weight(1f).padding(end = 12.dp), style = MaterialTheme.typography.titleMedium)
+                trailing()
+            }
+        }
+        Text(desc, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+        problem?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = Brand.warn) }
+    }
 }
 
 @Composable

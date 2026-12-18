@@ -17,5 +17,7 @@
 	<!-- 控制端：读取本机麦克风。 -->
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Airhand sends your voice to the remote computer when you turn on the microphone in a connection. 在连接里打开麦克风时，Airhand 把你的声音发给对方电脑。</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Airhand sends your camera to the remote computer only when you enable camera forwarding. 在连接里主动开启摄像头转发后，Airhand 才会将本机摄像头画面发给对方电脑。</string>
 </dict>
 </plist>

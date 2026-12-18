@@ -347,7 +347,40 @@ pub enum HostMsg {
         #[n(1)]
         locked: bool,
     },
+    /// 0 代的 Available 公布能力。只有收到本端请求那一代的 Streaming，控制端才送图。
+    /// 我们的分支给 Disk 占了 21、后面的变体顺延到 30，所以这两个新变体用 31/32
+    #[n(31)]
+    Camera {
+        #[n(0)]
+        generation: u32,
+        #[n(1)]
+        state: CameraState,
+    },
+    /// 屏幕标注：非零是当前桌面布局的代号。切屏、权限变化时清除旧笔迹；0 撤回能力。
+    #[n(32)]
+    Annotation {
+        #[n(0)]
+        generation: u32,
+    },
 }
+
+open_enum! {
+    /// 反向摄像头。Ready 已插上但没有读者，Streaming 才有程序在读。
+    pub enum CameraState {
+        Unsupported = 0 => "unsupported",
+        Available = 1 => "available",
+        Ready = 2 => "ready",
+        Streaming = 3 => "streaming",
+        Busy = 4 => "busy",
+        NoDriver = 5 => "noDriver",
+        NoPermission = 6 => "noPermission",
+        Failed = 7 => "failed",
+    }
+}
+
+/// 反向 Video(0)：每条帧流的密文里是 `generation u32 LE | 一张 1280×720 的基线 JPEG`。
+/// 和正向屏幕不同方向的密钥、独立计数；只保留最新的完整帧。最大 512 KiB，不含代号。
+pub const MAX_CAMERA_JPEG: usize = 512 * 1024;
 
 /// 只改 Airhand 的虚拟屏。0 × 0 跟随主屏（独立扩展屏保留握手尺寸）。
 /// scale: 0 跟随主屏，1 Windows 推荐，其余为百分比；与串流画质无关。
@@ -422,6 +455,25 @@ pub struct AppWindow {
     pub width: u32,
     #[n(3)]
     pub height: u32,
+    /// 只在选中后提供。旧被控端没有此项，控制端只能在本地等比缩放。
+    #[n(4)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frame: Option<AppFrame>,
+}
+
+/// 窗口自身的标题栏命中区域（相对于采集画面，物理像素），不暴露桌面位置或 HWND。
+#[derive(Encode, Decode, Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppFrame {
+    #[n(0)]
+    pub resizable: bool,
+    #[n(1)]
+    pub maximized: bool,
+    #[n(2)]
+    pub caption_height: u32,
+    /// 可拖动的水平区间 [left, right)，不包括标签页和窗口按钮。
+    #[n(3)]
+    pub drag: Vec<[u32; 2]>,
 }
 
 open_enum! {
@@ -612,6 +664,8 @@ impl HostMsg {
             | HostMsg::MediaPath { .. }
             | HostMsg::PathReport(_)
             | HostMsg::Mic { .. }
+            | HostMsg::Camera { .. }
+            | HostMsg::Annotation { .. }
             | HostMsg::Privacy { .. }
             | HostMsg::HostMute { .. }
             | HostMsg::ViewOnly { .. }
@@ -929,6 +983,47 @@ impl Codec {
     }
 }
 
+/// 屏幕标注。每次落笔提交一条完整折线（箭头、方框等由控制端生成），不靠配对的按下 / 松开。
+/// 撤销和清空只影响本次会话，绝不注入键鼠。
+#[derive(Encode, Decode, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum Annotation {
+    #[n(0)]
+    Stroke {
+        /// 正在看的显示器序号，不是视频流序号。
+        #[n(0)]
+        display: u8,
+        /// 0xRRGGBB，线宽以显示器物理像素为单位。
+        #[n(1)]
+        color: u32,
+        #[n(2)]
+        width: u8,
+        /// 相对该屏的横纵坐标，0 和 65535 分别为首尾像素。
+        #[n(3)]
+        points: Vec<(u16, u16)>,
+    },
+    #[n(1)]
+    Undo,
+    #[n(2)]
+    Clear,
+}
+
+impl Annotation {
+    pub fn valid(&self) -> bool {
+        match self {
+            Self::Stroke {
+                color,
+                width,
+                points,
+                ..
+            } => {
+                *color <= 0xffffff && (1..=32).contains(width) && (2..=2048).contains(&points.len())
+            }
+            Self::Undo | Self::Clear => true,
+        }
+    }
+}
+
 /// 控制端 → 被控端。变体的编号是线上的类型，不能改、不能复用。走哪条通道见模块说明
 #[derive(Encode, Decode, Debug, Clone)]
 pub enum ControllerMsg {
@@ -1013,6 +1108,9 @@ pub enum ControllerMsg {
     Application {
         #[n(0)]
         id: Option<u32>,
+        /// 仅在收到 AppWindow.frame 后发送。只改当前已选窗口的可见尺寸，不选择或激活窗口。
+        #[n(1)]
+        size: Option<[u32; 2]>,
     },
     /// 共享磁盘（见 [`crate::disk`]）。不认识的（对方版本新增的）是 `None`：跳过
     #[n(17)]
@@ -1038,6 +1136,20 @@ pub enum ControllerMsg {
         #[n(0)]
         on: bool,
     },
+    /// 仅收到 Camera 能力后才能开启。每次开启用新的非零代号，0 表示关闭，旧帧不能跨代。
+    #[n(21)]
+    Camera {
+        #[n(0)]
+        generation: u32,
+    },
+    /// 只在收到 [`HostMsg::Annotation`] 的非零代号后发送。
+    #[n(22)]
+    Annotate {
+        #[n(0)]
+        generation: u32,
+        #[n(1)]
+        action: Annotation,
+    },
 }
 
 impl ControllerMsg {
@@ -1058,6 +1170,8 @@ impl ControllerMsg {
             | Self::ViewOnly { .. }
             | Self::Direct(_)
             | Self::Mic { .. }
+            | Self::Camera { .. }
+            | Self::Annotate { .. }
             | Self::Privacy { .. }
             | Self::Extend { .. }
             | Self::OrientExtension { .. }

@@ -79,8 +79,10 @@ test("输入事件、命令和连接选项的 JSON 形状与 Rust 一致", () =>
   const cmds = commands.map((c) => c.cmd).sort();
   assert.deepEqual(cmds, [
     "ack",
+    "annotate",
     "application",
     "audio",
+    "camera",
     "clipboard",
     "clipboardCleared",
     "clipboardSync",

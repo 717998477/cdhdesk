@@ -1,6 +1,7 @@
 //! Windows Graphics Capture 按 HWND 采集，不能用显示器截图裁剪：窗口被遮住时会把别的程序传出去。
 //! 窗口句柄只留在本机。每一次选择都有独立的采集源、关闭通知和首帧状态。
 
+mod frame;
 mod helper;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -183,6 +184,7 @@ impl Window {
             title,
             width: r.right.abs_diff(r.left),
             height: r.bottom.abs_diff(r.top),
+            frame: None,
         })
     }
 
@@ -743,6 +745,56 @@ mod tests {
         fn drop(&mut self) {
             let _ = unsafe { DestroyWindow(self.0) };
         }
+    }
+
+    /// 只操作测试自己的普通标题栏窗口，不移动指针、不发送按键。
+    #[test]
+    #[ignore]
+    fn window_capture_native_caption_and_resize() {
+        use windows::Win32::UI::WindowsAndMessaging::WS_OVERLAPPEDWINDOW;
+
+        dpi_aware(|| {
+            // STATIC 控件自己处理 WM_NCHITTEST，不使用默认的标题栏命中测试。
+            let test = TestWindow(unsafe {
+                CreateWindowExW(
+                    WS_EX_NOACTIVATE,
+                    w!("#32770"),
+                    w!("Airhand caption test"),
+                    WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                    50,
+                    50,
+                    800,
+                    560,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap()
+            });
+            let window = Window::identify(test.0);
+            let target = Target::new(window, 1);
+            let listed = window.describe(1).unwrap();
+            assert!(listed.frame.is_none());
+            let info = window.selected(&listed, target.state()).unwrap();
+            let frame = info.frame.as_ref().unwrap();
+            assert!(frame.resizable && !frame.maximized);
+            assert!(
+                frame.drag.iter().any(|&[l, r]| l <= 200 && r > 200),
+                "{info:?}"
+            );
+            assert!(frame.drag.iter().all(|&[_, r]| r < info.width - 20));
+
+            target.resize([640, 400]);
+            assert_eq!(window.describe(1).unwrap(), listed, "no first frame yet");
+            target.ready.store(true, Ordering::Release);
+            target.resize([640, 400]);
+            let resized = window.selected(&info, target.state()).unwrap();
+            assert_eq!((resized.width, resized.height), (640, 400));
+            target.closed.store(true, Ordering::Release);
+            target.resize([700, 460]);
+            assert_eq!(window.selected(&resized, target.state()).unwrap(), resized);
+        });
     }
 
     /// 需要已解锁的 Windows 桌面。只采集本测试的白色窗口，另一个黑色窗口完全挡住它，不注入输入。

@@ -5,7 +5,7 @@ import { TOOLBAR_EDGES, watchToolbarEdge } from "../lib/toolbar";
 import { IconExpand, IconShrink, IconToolbar } from "./Icons";
 import { Popover } from "./Popover";
 
-/** 桌面、终端和单独窗口共用。单独打开的远程应用在窗口模式下仍从顶部唤出。 */
+/** 桌面、终端和单独窗口共用。只有网页版的应用弹窗从顶部唤出工具栏。 */
 export function SessionToolbar({ fullscreen, popout = false, application = false, children }: {
   fullscreen: boolean;
   popout?: boolean;

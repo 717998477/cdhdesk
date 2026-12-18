@@ -36,6 +36,10 @@ cargo test --lib plugs_one_keyboard_and_mouse -- --ignored --nocapture
 # as a 1 kHz tone; still plugged after it's turned off, unplugged when the session ends. AIRHAND_TEST_MIC_SERIAL=<new serial>
 # makes it a microphone this computer has never seen (Windows sets it up the first time)
 cargo test --lib mic_reaches_airhand_microphone -- --ignored --nocapture
+# Windows, usbip-win2 and FFmpeg: verify synthetic 1080p NV12 over local WebSocket → Airhand Screen → DirectShow
+cargo test --lib screen_camera_directshow -- --ignored --nocapture
+# With a local relay running as below, verify synthetic JPEG from controller → relay → host → Airhand Camera
+cargo test --lib e2e_camera -- --ignored --nocapture
 # a virtual Xbox 360 gamepad plugged and unplugged through airhand-dock (Windows: needs usbip-win2; Linux: root or access to /dev/uinput)
 cargo test --lib plugs_a_virtual_gamepad -- --ignored --nocapture
 # macOS 14.2+ / Linux with PipeWire and pactl: crash recovery, disconnect and uninstall during forwarding

@@ -159,6 +159,11 @@ pub fn note_bulk() {
 
 /// 最近 1.5 秒里有没有大块数据在路上
 pub fn bulk_recent() -> bool {
+    // 单元测试是并行跑的：只要有一个测试摸过磁盘/文件通道，这 1.5 秒就会把别的测试的
+    // 码率判决全变哑（判决直接 Keep），所以测试里一律当没有大块数据
+    if cfg!(test) {
+        return false;
+    }
     let Some(zero) = BULK_EPOCH.get() else {
         return false;
     };

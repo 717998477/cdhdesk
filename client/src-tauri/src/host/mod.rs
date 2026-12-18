@@ -1,8 +1,10 @@
 //! 被控端服务：保持与服务器的连接（自动重连、取回原控制码），并为每个控制端请求启动会话。
 
+mod annotation;
 #[cfg(windows)]
 mod application;
 pub(crate) mod audio;
+pub(crate) mod camera;
 pub mod capture;
 pub(crate) mod clock;
 mod cursor;
@@ -159,6 +161,28 @@ pub(crate) fn set_lock_on_end(hub: &StatusHub, on: bool) {
     hub.send_modify(|s| s.host.lock_on_end = Some(on));
 }
 
+/// 同时控制桌面的会话共用键鼠。只在创建新的一套时读取，不在改设置时插拔设备。
+#[cfg(windows)]
+static USB_KEYBOARD_MOUSE: std::sync::LazyLock<Mutex<bool>> =
+    std::sync::LazyLock::new(|| Mutex::new(config::settings().usb_keyboard_mouse));
+
+#[cfg(windows)]
+fn usb_keyboard_mouse() -> bool {
+    *USB_KEYBOARD_MOUSE.lock().unwrap()
+}
+
+#[cfg(windows)]
+pub(crate) fn set_usb_keyboard_mouse(hub: &StatusHub, on: bool) {
+    // 多个托盘可以同时修改：按保存顺序更新偏好和界面。
+    let mut preference = USB_KEYBOARD_MOUSE.lock().unwrap();
+    if let Err(e) = config::save_usb_keyboard_mouse(on) {
+        warn!("can't save the USB keyboard and mouse setting: {e:#}");
+        return;
+    }
+    *preference = on;
+    hub.send_modify(|s| s.host.usb_keyboard_mouse = Some(on));
+}
+
 /// 菜单栏图标的菜单里切换"不自动睡眠"（macOS，见 [`power`]）：写进 config.toml，马上生效，菜单里跟着变。
 /// 设置里切换"使用虚拟声卡"（见 `audio::virtual_sound`）。开着时装（没有权限时弹 UAC），关掉时删掉。
 /// 写不进去就不改
@@ -294,6 +318,10 @@ impl HostService {
         // 使用虚拟声卡（同上，只有 Windows 有）
         let virtual_sound = cfg!(windows).then(|| crate::config::settings().virtual_sound);
         #[cfg(windows)]
+        let usb_keyboard_mouse = Some(usb_keyboard_mouse());
+        #[cfg(not(windows))]
+        let usb_keyboard_mouse = None;
+        #[cfg(windows)]
         let virtual_display_gpu =
             virtual_display::available().then(virtual_display::gpu::preference);
         #[cfg(not(windows))]
@@ -306,20 +334,17 @@ impl HostService {
             let changed = s.host.lock_on_end != lock_on_end
                 || s.host.prevent_sleep != prevent_sleep
                 || s.host.remote_terminal != remote_terminal
-                || s.host.always_virtual != always_virtual
-                || s.host.virtual_sound != virtual_sound;
+|| s.host.always_virtual != always_virtual
+                || s.host.virtual_sound != virtual_sound
+                || s.host.usb_keyboard_mouse != usb_keyboard_mouse
+                || s.host.virtual_display_gpu != virtual_display_gpu
+                || s.host.privacy_settings != privacy_settings;
             s.host.lock_on_end = lock_on_end;
             s.host.prevent_sleep = prevent_sleep;
             s.host.remote_terminal = remote_terminal;
             s.host.always_virtual = always_virtual;
             s.host.virtual_sound = virtual_sound;
-            || {
-                s.host.virtual_display_gpu != virtual_display_gpu
-                    || s.host.privacy_settings != privacy_settings
-            };
-            s.host.lock_on_end = lock_on_end;
-            s.host.prevent_sleep = prevent_sleep;
-            s.host.remote_terminal = remote_terminal;
+            s.host.usb_keyboard_mouse = usb_keyboard_mouse;
             s.host.virtual_display_gpu = virtual_display_gpu;
             s.host.privacy_settings = privacy_settings;
             changed

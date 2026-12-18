@@ -1,23 +1,10 @@
 import { useEffect, useId, useState } from "react";
-import { watchLocalScreen } from "../lib/actions";
+import { watchLocalScreen } from "../lib/local-screen";
 import type { VirtualDisplayStatus } from "../lib/api";
 import { extensionResolution, resolutionPresets, screenResolution } from "../lib/connection-form";
 import { t } from "../lib/i18n";
 import type { RemoteSession } from "../lib/session";
-
-export function useVirtualDisplayFollow(s: RemoteSession) {
-  const status = s.virtualDisplay;
-  useEffect(() => {
-    if (!status?.settings.follow || s.extension || status.state === "shared" || status.state === "applying") return;
-    return watchLocalScreen((screen) => {
-      const size = extensionResolution({ local: true, width: "", height: "" }, screen);
-      const old = status.settings;
-      if (s.virtualDisplay === status && size && (size.width !== old.width || size.height !== old.height)) {
-        s.configureVirtualDisplay({ ...old, ...size });
-      }
-    });
-  }, [s, status]);
-}
+import { GlassSelect } from "./LiquidGlass";
 
 export function VirtualDisplayPanel({ s, status }: { s: RemoteSession; status: VirtualDisplayStatus }) {
   const id = useId();
@@ -47,7 +34,7 @@ export function VirtualDisplayPanel({ s, status }: { s: RemoteSession; status: V
       <strong>{t("virtual.title")}</strong>
       {!s.extension && <>
         <label htmlFor={`${id}-size`}>{t("virtual.resolution")}</label>
-        <select className="text-input" id={`${id}-size`} name="resolution" disabled={busy} value={mode}
+        <GlassSelect id={`${id}-size`} name="resolution" disabled={busy} value={mode}
           onChange={(e) => {
             const value = e.currentTarget.value;
             const preset = sizes[Number(value)];
@@ -63,7 +50,7 @@ export function VirtualDisplayPanel({ s, status }: { s: RemoteSession; status: V
           <optgroup label={t("extension.presets")}>
             {sizes.map((p, i) => <option key={i} value={i}>{p.width} × {p.height}</option>)}
           </optgroup>
-        </select>
+        </GlassSelect>
         {mode === "custom" && <div className="virtual-size">
           {(["width", "height"] as const).map((axis) => (
             <div key={axis}>
@@ -79,17 +66,17 @@ export function VirtualDisplayPanel({ s, status }: { s: RemoteSession; status: V
         {invalid && <span role="alert" className="field-error" id={`${id}-error`}>{t("extension.invalid")}</span>}
       </>}
       <label htmlFor={`${id}-scale`}>{t("virtual.scale")}</label>
-      <select className="text-input" id={`${id}-scale`} name="scale" disabled={busy} value={scale}
+      <GlassSelect id={`${id}-scale`} name="scale" disabled={busy} value={scale}
         onChange={(e) => setScale(Number(e.currentTarget.value))}>
         <option value={0}>{t("virtual.primary")}</option>
         <option value={1}>{t("virtual.recommended")}</option>
         {[100, 125, 150, 175, 200].map((n) => <option value={n} key={n}>{n}%</option>)}
-      </select>
+      </GlassSelect>
       <div className="field-hint" role="status">
         {status.width > 0 && <div>{status.width} × {status.height}{status.scale ? ` · ${status.scale}%` : ""}</div>}
         {t(`virtual.${status.state}`)}
       </div>
-      <button type="submit" className="primary-btn small" disabled={busy}>{t("virtual.apply")}</button>
+      <button type="submit" className="primary-btn" disabled={busy}>{t("virtual.apply")}</button>
     </form>
   );
 }

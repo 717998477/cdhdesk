@@ -23,7 +23,8 @@
 //! 调黑、盖上采集时去掉的黑窗口，挡住本机的键盘鼠标（见 [`curtain`]）。
 //!
 //! * 整台被控端一份：哪个控制端打开的都一样，哪一个都能关；
-//! * 自动开启只在每一轮普通远程桌面的第一个会话确认握手时尝试。之后加入、断线重连的会话
+//! * 手动模式在确认握手后接受控制端按设备发来的防窥请求；
+//! * 被控端自动开启只在每一轮普通远程桌面的第一个会话确认握手时尝试。之后加入、断线重连的会话
 //!   接着持有已经打开的防窥；本轮手动关过、打开失败，都不会擅自再开。自动开启不抢占扩展屏；
 //! * 打开它的控制端都走了：接着开着，远程控制结束了才关掉（[`release_privacy`]，见 `host::ending`）——
 //!   控制端断开了马上关（一个会话都不剩的话先锁屏），断线了等它重连一会儿（重连时在介绍里带着它，接着开着，
@@ -221,7 +222,7 @@ impl Wanted {
         }
     }
 
-    /// `requested` 是控制端握手里带的重连状态，不是用户刚刚操作了开关。
+    /// `requested` 是控制端握手里带的设备偏好或重连状态，不是用户刚刚操作了开关。
     fn start_privacy(&mut self, id: u64, first: bool, requested: bool, now: Instant) {
         if first {
             self.failed = None;
@@ -971,6 +972,21 @@ mod tests {
         assert_eq!(w.capture(t), Capture::Other);
         assert!(w.sessions(t));
         assert!(!w.sessions(t + SESSION_LINGER));
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn manual_policy_accepts_an_initial_request_without_displacing_an_extension() {
+        let now = Instant::now();
+        let mut w = desktop(PrivacyPolicy::Manual);
+        w.start_privacy(1, true, true, now);
+        assert_eq!(privacy_status(&w, now).state, PrivacyState::Starting);
+        w.set_privacy(1, false, now);
+        w.set_extension(1, true, None, now);
+        w.start_privacy(2, false, true, now);
+        assert_eq!(privacy_status(&w, now).state, PrivacyState::Failed);
+        assert_eq!(w.extension(1, true, now), ExtensionState::On);
+        assert!(!w.privacy(now));
     }
 
     #[cfg(any(windows, target_os = "macos"))]

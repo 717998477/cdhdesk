@@ -1,5 +1,5 @@
 // 桌面端把本机和连接表单并列；控制端没有被控服务，用相同位置展示最近连接。
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { api, type HostState } from "../lib/api";
 import { fmtCode, hostAction } from "../lib/actions";
 import { useT, type MsgKey } from "../lib/i18n";
@@ -8,22 +8,68 @@ import { store, useStore } from "../lib/store";
 import { AccountDevices } from "./AccountPanel";
 import { ConnectCard } from "./ConnectCard";
 import { DeviceList } from "./DeviceList";
-import { IconCheck, IconCopy, IconInfo, IconMonitor, IconRefresh, IconShieldCheck, IconTerminal, IconWarn } from "./Icons";
+import { IconCheck, IconChevron, IconCopy, IconInfo, IconLock, IconMonitor, IconRefresh, IconShieldCheck, IconTerminal, IconWarn } from "./Icons";
 import { PairingCode } from "./PairingCode";
+import { AccessToggle } from "./SettingsView";
 
 const LocalTerminals = lazy(() => import("./LocalTerminals"));
 
 export function HomeView() {
+  const t = useT();
   const host = useStore((s) => s.host);
+  const root = useRef<HTMLDivElement>(null);
   const showHost = !!api.host && (host === null || host.available);
+
+  // 跟手的高光只在主页、精确指针移动时更新。不要把帧循环或监听器留给远程画面。
+  useEffect(() => {
+    const home = root.current!;
+    const mark = home.querySelector<HTMLElement>(".crystal-mark")!;
+    const motion = matchMedia("(prefers-reduced-motion: no-preference) and (hover: hover)");
+    let frame = 0;
+    const move = (e: PointerEvent) => {
+      if (!motion.matches) return;
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        const target = (e.target as Element).closest<HTMLElement>(".glass-panel, .choices, .connect-button, .code-entry");
+        const box = target?.getBoundingClientRect();
+        if (target && box) {
+          target.style.setProperty("--shine-x", `${e.clientX - box.x}px`);
+          target.style.setProperty("--shine-y", `${e.clientY - box.y}px`);
+        }
+        mark.style.setProperty("--tilt-x", `${(e.clientX / innerWidth - 0.5) * 26}deg`);
+        mark.style.setProperty("--tilt-y", `${(0.5 - e.clientY / innerHeight) * 24}deg`);
+      });
+    };
+    const reset = () => {
+      cancelAnimationFrame(frame);
+      mark.style.removeProperty("--tilt-x");
+      mark.style.removeProperty("--tilt-y");
+    };
+    motion.addEventListener("change", reset);
+    home.addEventListener("pointermove", move);
+    home.addEventListener("pointerleave", reset);
+    return () => {
+      cancelAnimationFrame(frame);
+      motion.removeEventListener("change", reset);
+      home.removeEventListener("pointermove", move);
+      home.removeEventListener("pointerleave", reset);
+    };
+  }, []);
   return (
-    <div className="home">
+    <div className="home" ref={root}>
       <div className={`home-inner ${showHost ? "with-host" : "controller-only"}`}>
-        <ConnectCard />
-        {showHost && <ThisDevice host={host} />}
-        <DeviceList />
-        {/* 同账号的设备：登录了才显示 */}
-        <AccountDevices />
+        <div className="connect-scroll"><ConnectCard /></div>
+        <aside className="device-pane glass-panel">
+          <div className="device-scroll">
+            {showHost && <ThisDevice host={host} />}
+            <DeviceList />
+            {/* 同账号的设备：登录了才显示 */}
+            <AccountDevices />
+            {showHost && host?.runtime === "running" && host.controllers.length === 0 && (
+              <p className="card-foot"><IconLock size={19} />{t("host.share")}</p>
+            )}
+          </div>
+        </aside>
       </div>
     </div>
   );
@@ -54,17 +100,12 @@ function ThisDevice({ host }: { host: HostState | null }) {
   return (
     <section className="card host-card" aria-labelledby="host-title">
       <header className="card-head">
-        <h2 id="host-title" className="card-title"><IconMonitor size={21} />{t("host.title")}</h2>
+        <div className="host-identity">
+          <h2 id="host-title" className="card-title"><IconMonitor size={26} />{t("host.title")}</h2>
+          {name && <p className="host-name ellipsis" title={name}>{name}</p>}
+        </div>
         <span className={`status-pill ${status.tone}`}><span className="dot" />{t(status.label)}</span>
       </header>
-      <div className="host-access">
-        {name && <p className="host-name ellipsis" title={name}>{name}</p>}
-        {running && host.viewOnly != null && (
-          <button className="text-btn" onClick={() => store.openSettings("host")}>
-            {t(host.viewOnly ? "host.accessView" : "host.accessControl")}
-          </button>
-        )}
-      </div>
       {running && host.controllers.length > 0 && <Controllers host={host} />}
       {running && count > 0 && (
         <>
@@ -80,8 +121,15 @@ function ThisDevice({ host }: { host: HostState | null }) {
       )}
       {host && <HostAlerts host={host} />}
       {running && <Codes host={host} />}
-      {running && host.controllers.length === 0 && (
-        <p className="card-foot"><IconShieldCheck size={17} />{t("host.share")}</p>
+      {running && host.viewOnly != null && (
+        <details className="host-access">
+          <summary>
+            <IconShieldCheck size={21} />{t(host.viewOnly ? "host.accessView" : "host.accessControl")}
+            <IconChevron size={20} />
+          </summary>
+          <AccessToggle viewOnly={host.viewOnly} />
+          <button className="text-btn" onClick={() => store.openSettings("host")}>{t("settings.remote")}</button>
+        </details>
       )}
     </section>
   );
@@ -174,13 +222,13 @@ function Codes({ host }: { host: HostState }) {
           <span>{t("host.code")}</span>
           {primary && <span className="field-hint ellipsis" title={primary}>{primary}</span>}
           <button className="icon-btn" title={t("host.newCode")} aria-label={t("host.newCode")} disabled={!code}
-            onClick={() => store.setConfirm({ kind: "newCode" })}><IconRefresh size={16} /></button>
+            onClick={() => store.setConfirm({ kind: "newCode" })}><IconRefresh size={20} /></button>
         </div>
         <button className="big-code" title={t("host.clickToCopy")} disabled={!code} onClick={() => copy("code")}>
           <span>{code ? fmtCode(code) : "––– –––"}</span>
-          <span className="copy-action" aria-label={t("host.copyCode")}>
-            {copied === "code" ? <IconCheck size={17} /> : <IconCopy size={17} />}
-            {t(copied === "code" ? "common.copied" : "common.copy")}
+          <span className={`copy-action ${copied === "code" ? "done" : ""}`}>
+            {copied === "code" ? <IconCheck size={20} /> : <IconCopy size={20} />}
+            <span className="visually-hidden">{t(copied === "code" ? "common.copied" : "host.copyCode")}</span>
           </span>
         </button>
         {!code && host.server.state === "disconnected" && <p className="field-error">{problemText(host.server.reason)}</p>}
@@ -201,10 +249,10 @@ function Codes({ host }: { host: HostState }) {
           <div className="pairing-actions">
             <PairingCode value={pairing} />
             <button className="icon-btn" title={t("host.copyPairing")} aria-label={t("host.copyPairing")} onClick={() => copy("pairing")}>
-              {copied === "pairing" ? <IconCheck size={17} /> : <IconCopy size={17} />}
+              {copied === "pairing" ? <IconCheck size={20} /> : <IconCopy size={20} />}
             </button>
             <button className="icon-btn" title={t("host.newPairing")} aria-label={t("host.newPairing")}
-              onClick={() => hostAction({ cmd: "newPairing" })}><IconRefresh size={16} /></button>
+              onClick={() => hostAction({ cmd: "newPairing" })}><IconRefresh size={20} /></button>
           </div>
         </div>
       )}

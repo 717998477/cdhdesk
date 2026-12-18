@@ -2,7 +2,7 @@ import { useCallback, useId, useState } from "react";
 import type { RoutePolicy, RouteStats } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { store, useStore } from "../lib/store";
-import { IconChevron, IconLink, IconServer, IconSettings } from "./Icons";
+import { IconCheck, IconChevron, IconLink, IconServer, IconSettings } from "./Icons";
 import { Popover } from "./Popover";
 
 const POLICIES: RoutePolicy[] = ["auto", "preferDirect", "relayOnly"];
@@ -16,14 +16,14 @@ export function RoutePreference() {
       <legend>{t("route.preference")}</legend>
       {POLICIES.map((policy) => (
         <label className="route-option" key={policy} htmlFor={`${id}-${policy}`}>
-          <input type="radio" id={`${id}-${policy}`} name={id} value={policy}
+          <input type="radio" className="visually-hidden" id={`${id}-${policy}`} name={id} value={policy}
             checked={policy === route} onChange={() => store.setRoute(policy)}
             aria-labelledby={`${id}-${policy}-name`} aria-describedby={`${id}-${policy}-desc`} />
-          <span className="route-mark" aria-hidden="true" />
           <span>
             <span className="row-title" id={`${id}-${policy}-name`}>{t(`route.${policy}`)}</span>
             <span className="row-desc" id={`${id}-${policy}-desc`}>{t(`route.${policy}Hint`)}</span>
           </span>
+          <IconCheck className="choice-check" />
         </label>
       ))}
     </fieldset>

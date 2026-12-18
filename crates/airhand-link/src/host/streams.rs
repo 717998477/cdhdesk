@@ -27,7 +27,7 @@ use airhand_proto::session::{
 use airhand_proto::{MAX_STREAMS, SessionLane};
 use anyhow::{Context, Result, anyhow};
 use bytes::Bytes;
-use tokio::sync::{Notify, mpsc, oneshot};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tracing::{debug, info, warn};
 
 use super::Incoming;
@@ -88,6 +88,7 @@ pub struct HostStreams {
 /// 控制端的请求，交给会话的主循环（Ping、确认已经在读任务里处理掉了，见模块说明）。
 /// 控制和大块消息使用独立信箱，批量剪贴板不能占满输入的接收位置。
 pub struct ControllerReceiver {
+    camera: watch::Receiver<Option<crate::camera::Frame>>,
     control: mpsc::Receiver<Request>,
     bulk: mpsc::Receiver<Request>,
     bulk_open: bool,
@@ -103,6 +104,7 @@ impl ControllerReceiver {
         express: Express,
     ) -> Self {
         Self {
+            camera: express.camera.subscribe(),
             control,
             bulk,
             bulk_open: true,
@@ -119,6 +121,11 @@ impl ControllerReceiver {
                 m = self.bulk.recv(), if self.bulk_open => match m {
                     Some(m) => return Some(m),
                     None => self.bulk_open = false,
+                },
+                Ok(()) = self.camera.changed() => {
+                    if let Some((generation, jpeg)) = self.camera.borrow_and_update().clone() {
+                        return Some(Request::CameraFrame { generation, jpeg });
+                    }
                 }
             }
         }
@@ -160,6 +167,7 @@ pub(crate) struct Express {
     pong: Arc<dyn Fn(u64) + Send + Sync>,
     acks: Arc<OnceLock<Arc<dyn Acks>>>,
     mic: Arc<Mutex<Option<Arc<dyn MicSink>>>>,
+    camera: watch::Sender<Option<crate::camera::Frame>>,
     /// 上次收到控制端消息的时刻（tokio 的时钟：测试里可以拨）
     heard: Arc<Mutex<tokio::time::Instant>>,
     /// 每一路在途的帧流
@@ -173,6 +181,7 @@ impl Express {
             pong: Arc::new(pong),
             acks: Arc::default(),
             mic: Arc::default(),
+            camera: watch::Sender::new(None),
             heard: Arc::new(Mutex::new(tokio::time::Instant::now())),
             frames: Vec::new(),
         }
@@ -275,7 +284,11 @@ pub(crate) fn request(m: ControllerMsg) -> Option<Request> {
             Request::Keyframe(Some((stream, after)))
         }
         ControllerMsg::SelectDisplay { index } => Request::View(vec![StreamView::display(index)]),
-        ControllerMsg::Application { id } => Request::Application(id),
+        ControllerMsg::Application { id, size: None } => Request::Application(id),
+        ControllerMsg::Application {
+            id,
+            size: Some(size),
+        } => Request::ResizeApplication { id: id?, size },
         ControllerMsg::View { mut streams } => {
             // 太长的不要（平台再按自己有几个显示器、能发几路去掉不要的，见 resolve_view）
             streams.truncate(MAX_STREAMS as usize);
@@ -288,8 +301,15 @@ pub(crate) fn request(m: ControllerMsg) -> Option<Request> {
         ControllerMsg::Clipboard { text } => Request::Clipboard(text),
         ControllerMsg::Audio { enabled } => Request::Audio(enabled),
         ControllerMsg::HostMute { on } => Request::HostMute(on),
+        ControllerMsg::Annotate { generation, action } => {
+            if generation == 0 || !action.valid() {
+                return None;
+            }
+            Request::Annotate { generation, action }
+        }
         ControllerMsg::ViewOnly { on } => Request::ViewOnly(on),
         ControllerMsg::Mic { enabled } => Request::Mic(enabled),
+        ControllerMsg::Camera { generation } => Request::Camera(generation),
         ControllerMsg::Privacy { on } => Request::Privacy(on),
         ControllerMsg::Extend { on } => Request::Extend(on),
         ControllerMsg::OrientExtension { landscape } => Request::OrientExtension(landscape),
@@ -416,12 +436,16 @@ impl HostStreams {
         let frames: Vec<Arc<FrameStreams>> =
             (0..secured.video.len()).map(|_| Arc::default()).collect();
         let (out, ctl_rx, bulk_rx) = queue::channel();
-        let (video_tx, video): (Vec<_>, Vec<_>) = std::mem::take(&mut secured.video)
+        let (sealers, mut openers): (Vec<_>, Vec<_>) = std::mem::take(&mut secured.video)
+            .into_iter()
+            .map(|k| (k.sealer, k.opener))
+            .unzip();
+        let (video_tx, video): (Vec<_>, Vec<_>) = sealers
             .into_iter()
             .zip(&frames)
-            .map(|(keys, streams)| {
+            .map(|(sealer, streams)| {
                 let (tx, rx) = mpsc::channel(video_queue);
-                (tx, (streams.clone(), rx, keys.sealer))
+                (tx, (streams.clone(), rx, sealer))
             })
             .unzip();
         let (audio_tx, audio_rx) = mpsc::channel(audio_queue);
@@ -529,7 +553,12 @@ impl HostStreams {
                     started: started.clone(),
                 })))
             });
-        let reader = OwnedTask(tokio::spawn(read_all(Readers {
+        let camera = crate::camera::receive(
+            inbox.video.remove(0),
+            openers.remove(0),
+            express.camera.clone(),
+        );
+        let readers = Readers {
             session_id,
             control,
             bulk,
@@ -544,7 +573,13 @@ impl HostStreams {
             bulk_tx,
             answers: answers_tx,
             echoes: echoes_tx,
-        })));
+        };
+        let reader = OwnedTask(tokio::spawn(async move {
+            tokio::select! {
+                r = read_all(readers) => r,
+                () = camera => Ok(()),
+            }
+        }));
         Ok((
             Self {
                 out,
@@ -884,6 +919,21 @@ mod tests {
         assert_eq!(
             request(ControllerMsg::SelectDisplay { index: 3 }),
             Some(Request::View(vec![StreamView::display(3)]))
+        );
+        let size = [1200, 900];
+        assert_eq!(
+            request(ControllerMsg::Application {
+                id: Some(3),
+                size: Some(size)
+            }),
+            Some(Request::ResizeApplication { id: 3, size })
+        );
+        assert_eq!(
+            request(ControllerMsg::Application {
+                id: None,
+                size: Some(size)
+            }),
+            None
         );
         let many: Vec<_> = (0..9).map(StreamView::display).collect();
         assert_eq!(

@@ -18,6 +18,7 @@ import type { LocalFiles } from "./files";
 import type { Lang } from "./i18n";
 import type { ThemePref } from "./theme";
 import type { VisibilityWindow } from "./visibility";
+import type { Wallpaper } from "./wallpaper";
 
 export type Codec = "h264" | "h265" | "av1";
 
@@ -62,6 +63,13 @@ export interface AppWindow {
   title: string;
   width: number;
   height: number;
+  /** 只有选中后的新被控端报告，坐标相对窗口左上角，不含桌面位置。 */
+  frame?: {
+    resizable: boolean;
+    maximized: boolean;
+    captionHeight: number;
+    drag: [number, number][];
+  };
 }
 
 export type ApplicationState = "choose" | "closed" | "locked" | "active" | "inactive" | "minimized" | "failed";
@@ -256,6 +264,8 @@ export interface HostState {
   viewOnly: boolean | null;
   waylandMode?: "portal" | "remember" | "wlr" | null;
   terminals: LocalTerminal[];
+  /** Windows 被控端是否接入虚拟 USB 键鼠。旧版服务没有此设置。 */
+  usbKeyboardMouse: boolean | null;
   /** Windows 装了虚拟显示器时："" 自动选，"default" 由驱动选，其他值是显卡的 DXGI 名称 */
   virtualDisplayGpu: string | null;
   /** Windows、macOS：旧版服务没有 policy；只有支持隐私屏保的 Windows 可以选择防窥方式。 */
@@ -316,6 +326,7 @@ export type HostAction =
   | { cmd: "setViewOnly"; on: boolean }
   | { cmd: "setWaylandMode"; mode: NonNullable<HostState["waylandMode"]> }
   | { cmd: "endTerminal"; number: number }
+  | { cmd: "setUsbKeyboardMouse"; on: boolean }
   | { cmd: "setVirtualDisplayGpu"; gpu: string }
   | { cmd: "setPrivacySettings"; change: PrivacyChange }
   | { cmd: "setPreventSleep"; on: boolean }
@@ -441,6 +452,12 @@ export interface SavedDevice {
   mouse?: MouseMode | null;
   /** 操作这台 Mac 时互换物理 Ctrl 和 Command 键，默认关闭 */
   swapCtrlCommand?: boolean;
+  /** 新建远程桌面时请求防窥。实际状态、是否允许和防窥方式仍由对方决定。 */
+  autoPrivacy?: boolean;
+  /** 远程桌面的本地显示方式。默认适应窗口不记，原始大小是 100%。 */
+  viewStyle?: { mode: "localFit" } | { mode: "native"; percent: number } | null;
+  /** 用户在普通桌面应用的虚拟屏设置，不是 Windows 读回的实际值。 */
+  virtualDisplay?: VirtualDisplaySettings | null;
   /** 对方的端到端加密公钥（64 位十六进制，第一次连上时记下）：之后只认它 */
   hostKey: string | null;
 }
@@ -614,6 +631,12 @@ export type SystemAction =
   | "volumeUp"
   | "volumeDown";
 
+export type CameraState = "unsupported" | "available" | "ready" | "streaming" | "busy" | "noDriver" | "noPermission" | "failed";
+/** 一笔是一条完整的折线。坐标相对单块显示器，两个轴分别为 0..65535。 */
+export type Annotation =
+  | { type: "stroke"; display: number; color: number; width: number; points: [number, number][] }
+  | { type: "undo" | "clear" };
+
 export type SessionEvent =
   | {
       type: "hello";
@@ -659,7 +682,9 @@ export type SessionEvent =
   | { type: "clipboard"; text: string }
   /** 被控端能不能接本机的麦克风：会话开始时一次，之后有变化再来；对方的版本旧时没有。detail：出错时的技术信息 */
   | { type: "mic"; state: MicState; detail: string | null }
+  | { type: "camera"; generation: number; state: CameraState }
   | { type: "hostMute"; on: boolean; failed: boolean }
+  | { type: "annotation"; generation: number }
   | { type: "viewOnly"; on: boolean; locked: boolean }
   | { type: "virtualDisplay"; status: VirtualDisplayStatus | null }
   /** 被控端的防窥模式：会话开始时一次，之后有变化再来；对方不支持（Linux、手机、版本旧）时没有。detail：没能打开的原因 */
@@ -732,17 +757,19 @@ export type Command =
   | { cmd: "keyframe"; sid: number; stream?: number }
   /** 只看被控端的第 index 个显示器 */
   | { cmd: "display"; sid: number; index: number }
-  | { cmd: "application"; sid: number; window: number | null }
+  | { cmd: "application"; sid: number; window: number | null; size?: [number, number] }
   /** 看被控端的哪几个显示器：第 i 项是第 i 路画面（多屏同时显示） */
   | { cmd: "view"; sid: number; streams: StreamView[] }
   /** 开启 / 关闭被控端的声音 */
   | { cmd: "audio"; sid: number; enabled: boolean }
   | { cmd: "hostMute"; sid: number; on: boolean }
+  | { cmd: "annotate"; sid: number; generation: number; action: Annotation }
   | { cmd: "viewOnly"; sid: number; on: boolean }
   | { cmd: "orientExtension"; sid: number; landscape: boolean }
   | { cmd: "virtualDisplay"; sid: number; settings: VirtualDisplaySettings }
   /** 打开 / 关闭本机的麦克风（打开之后 Worker 把编好的声音包发给控制端服务，见 media.ts 的 micMessage） */
   | { cmd: "mic"; sid: number; enabled: boolean }
+  | { cmd: "camera"; sid: number; generation: number }
   /** 打开 / 关闭被控端的防窥模式，实际保护范围由对方的 privacy 状态说明 */
   | { cmd: "privacy"; sid: number; on: boolean }
   | { cmd: "extend"; sid: number; on: boolean }
@@ -767,12 +794,17 @@ export type Command =
 
 /** 桌面版的弹出窗口（Tauri 窗口，按 label 找到它，见 src-tauri/src/popout.rs） */
 export interface PopoutFrames {
+  app(label: string, action: AppWindowAction): Promise<void>;
   setFullscreen(label: string, on: boolean): Promise<void>;
   isFullscreen(label: string): Promise<boolean>;
   /** 把窗口拿到前面（最小化了的先还原） */
   focus(label: string): Promise<void>;
   close(label: string): Promise<void>;
 }
+
+export type AppWindowAction =
+  | { type: "drag" | "minimize" }
+  | { type: "fit"; size: [number, number]; maximized: boolean };
 
 /** sid、画面通道和文件请求编号都只在这一条连接内唯一。 */
 export type SessionLink = Pick<Backend,
@@ -889,8 +921,12 @@ export interface Backend {
   setLanguage(lang: Lang): Promise<void>;
   /** 记下选的外观（桌面版：config.toml，窗口本身也跟着换；网页版：localStorage）。界面由 theme.ts 切换 */
   setTheme(theme: ThemePref): Promise<void>;
+  /** 主页背景只保存在当前设备（桌面版按登录用户，网页版按浏览器）。 */
+  loadWallpaper(): Promise<Wallpaper>;
+  saveWallpaper(value: Wallpaper): Promise<void>;
   /** 桌面版在 config.toml 里记住软件光标开关；网页版由 store 写入浏览器存储。 */
   saveSoftwareCursor?(on: boolean): Promise<void>;
+  savePlayRemoteSound?(on: boolean): Promise<void>;
   /** 语言被切换（包括在托盘菜单里切换） */
   onLangChanged(cb: (lang: Lang) => void): () => void;
   /** 让窗口全屏（桌面版；网页版只有网页全屏，什么也不做） */

@@ -7,6 +7,7 @@ import { OS } from "../lib/platform";
 import { store } from "../lib/store";
 import { createTerminal } from "../lib/terminal";
 import { IconClose, IconTerminal, IconTrash } from "./Icons";
+import { GlassSelect } from "./LiquidGlass";
 
 export default function LocalTerminals({ terminals, onClose }: {
   terminals: LocalTerminal[];
@@ -26,13 +27,13 @@ export default function LocalTerminals({ terminals, onClose }: {
         <h1 className="card-title" id="local-term-title">
           <IconTerminal size={18} />{t("terminal.local")}
         </h1>
-        <select aria-label={t("terminal.label")} value={current.number} onChange={(e) => setSelected(Number(e.target.value))}>
+        <GlassSelect name="terminal" aria-label={t("terminal.label")} value={current.number} onChange={(e) => setSelected(Number(e.target.value))}>
           {terminals.map((term) => (
             <option key={term.number} value={term.number}>
               #{term.number} · {term.name || t("host.unknownDevice")} · {t(term.attached ? "terminal.attached" : "common.disconnected")}
             </option>
           ))}
-        </select>
+        </GlassSelect>
         <button className="danger-ghost small" onClick={() => store.setConfirm({ kind: "endTerminal", n: current.number })}>
           <IconTrash size={16} />{t("confirm.endTerminal.ok")}
         </button>

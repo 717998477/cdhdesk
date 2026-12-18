@@ -414,6 +414,34 @@ final class GestureTests: XCTestCase {
         func touch(_ id: Int, _ phase: String, _ nx: CGFloat, _ ny: CGFloat) { events.append("touch-\(phase)") }
     }
 
+    func testSessionInputModeFollowsPreferenceOnPhonesAndComputers() {
+        XCTAssertEqual(Gestures.sessionMode("auto", phone: false, multitouch: false), .trackpad)
+        XCTAssertEqual(Gestures.sessionMode("auto", phone: true, multitouch: true), .multitouch)
+        XCTAssertEqual(Gestures.sessionMode("trackpad", phone: true, multitouch: true), .trackpad)
+        XCTAssertEqual(Gestures.sessionMode("touch", phone: true, multitouch: false), .passthrough)
+        XCTAssertEqual(Gestures.sessionMode("touch", phone: false, multitouch: false), .touch)
+    }
+
+    func testOpeningMenuCancelsDragAndPendingClicks() {
+        let o = Out()
+        let g = Gestures()
+        g.out = o
+        let p = Gestures.P(id: 1, x: 100, y: 100)
+        g.down(p, 0)
+        g.move([.init(id: 1, x: 150, y: 100)], 400)
+        g.cancel()
+        g.up(p, 500)
+        XCTAssertEqual(o.events.filter { $0 != "move" }, ["left↓", "left↑"])
+        o.events.removeAll()
+        for mode in [Gestures.Mode.trackpad, .passthrough] {
+            g.mode = mode
+            g.down(p, 0)
+            g.cancel()
+            g.up(p, 80)
+        }
+        XCTAssertTrue(o.events.isEmpty)
+    }
+
     func testTapIsLeftClick() {
         let o = Out()
         let g = Gestures()

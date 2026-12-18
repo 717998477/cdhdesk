@@ -4,7 +4,7 @@ import { useT } from "../lib/i18n";
 import { pageFullscreen, SHORTCUT_MODES, type ShortcutStatus } from "../lib/keyboard-lock";
 import { OS } from "../lib/platform";
 import type { RemoteSession } from "../lib/session";
-import { IconKeyboard, IconWarn } from "./Icons";
+import { IconCheck, IconKeyboard, IconWarn } from "./Icons";
 
 // 只有 Windows 桌面版的 WebView2 能在保持原窗口大小的同时进入网页全屏并锁定键盘。
 const WINDOWED = api.kind === "desktop" && OS === "win";
@@ -20,8 +20,9 @@ export function ShortcutPicker({ s }: { s: RemoteSession }) {
         {SHORTCUT_MODES.map((mode) => (
           <label key={mode} className="dd-item toggle">
             {t(`shortcuts.${mode}`)}
-            <input type="radio" name="shortcuts" value={mode} checked={s.shortcutMode === mode}
+            <input type="radio" className="visually-hidden" name="shortcuts" value={mode} checked={s.shortcutMode === mode}
               onChange={() => s.setShortcutMode(mode)} />
+            <IconCheck className="choice-check" />
           </label>
         ))}
         <div id="shortcut-hint" className="dd-foot muted small">{t("shortcuts.hint")}</div>

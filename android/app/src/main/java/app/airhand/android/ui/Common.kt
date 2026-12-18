@@ -12,9 +12,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -32,6 +34,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -43,6 +46,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -54,6 +58,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -138,7 +143,7 @@ fun serverColor(s: ServerState): Color = when (s) {
 fun ServerPill(state: ServerState, onClick: (() -> Unit)? = null) {
     val text = when (state) {
         ServerState.Connected -> stringResource(R.string.server_online)
-        ServerState.Connecting -> stringResource(R.string.server_connecting)
+        ServerState.Connecting -> stringResource(R.string.connecting)
         is ServerState.Disconnected -> stringResource(R.string.server_offline)
     }
     Surface(
@@ -165,6 +170,38 @@ fun SectionTitle(text: String, modifier: Modifier = Modifier) {
         color = MaterialTheme.colorScheme.primary,
         modifier = modifier.padding(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 8.dp),
     )
+}
+
+/** 侧栏和画质面板共用。开关只和标题并排，长说明独占一行，整块只响应一次点击。 */
+@Composable
+internal fun ToggleRow(
+    title: String,
+    desc: String? = null,
+    checked: Boolean,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    warning: Boolean = false,
+    icon: ImageVector? = null,
+    horizontalPadding: Dp = 16.dp,
+    onChange: (Boolean) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Column(
+        modifier.fillMaxWidth()
+            .toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = onChange)
+            .heightIn(min = 48.dp)
+            .padding(horizontal = horizontalPadding, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (icon != null) Icon(icon, null, Modifier.size(20.dp), tint = if (checked) colors.primary else colors.onSurfaceVariant)
+            Text(title, Modifier.weight(1f).alpha(if (enabled) 1f else 0.65f), style = MaterialTheme.typography.titleSmall)
+            Switch(checked = checked, onCheckedChange = null, enabled = enabled)
+        }
+        if (desc != null) {
+            Text(desc, style = MaterialTheme.typography.bodySmall, color = if (warning) colors.error else colors.onSurfaceVariant)
+        }
+    }
 }
 
 /** 在系统设置里从「跟随系统」改为相同的语言时，Android 不一定会重建界面。 */

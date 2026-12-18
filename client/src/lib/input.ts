@@ -60,6 +60,8 @@ const META_KEYS = new Set(["MetaLeft", "MetaRight"]);
 const MODIFIERS = new Set(["ShiftLeft", "ShiftRight", "ControlLeft", "ControlRight", "AltLeft", "AltRight", "MetaLeft", "MetaRight", "CapsLock", "Fn"]);
 /** PointerEvent.buttons 的位 → 鼠标键 */
 const BUTTON_BITS: [number, MouseButton][] = [[1, "left"], [2, "right"], [4, "middle"], [8, "back"], [16, "forward"]];
+/** PointerEvent.button（0 左、1 中、2 右、3 后退、4 前进）→ buttons 的位 */
+const POINTER_BITS = [1, 4, 2, 8, 16];
 /** 被控端光标隐藏着、只是移动（没按键）时，持续这么久光标还是隐藏的才锁定（见文件开头） */
 const AUTO_LOCK_AFTER_MS = 300;
 /**
@@ -127,6 +129,11 @@ export class RemoteInput {
   }
   /** 按着的鼠标键（PointerEvent.buttons 的位） */
   private buttons = 0;
+  /** 无边框应用：标题栏的单击、双击仍交给对方，拖动才交给本机窗口管理器。 */
+  windowDrag: { hit(x: number, y: number, alt: boolean): boolean; start(): void } | null = null;
+  private captionPress: PointerEvent | null = null;
+  /** 暂停输入前后不能用仍按着的 buttons 补出点击（例如正在画箭头时被控端撤回标注）。 */
+  private waitForPress = false;
   /** 拦下来的快捷键：抬起时也不发 */
   private swallowed = new Set<string>();
   private abort = new AbortController();
@@ -187,6 +194,8 @@ export class RemoteInput {
   set interactive(v: boolean) {
     this._interactive = v;
     if (!v) {
+      this.captionPress = null;
+      this.waitForPress = true;
       this.cursor.leave();
       this.cancelEscHold();
       this.unlock();
@@ -252,6 +261,7 @@ export class RemoteInput {
   }
 
   reset() {
+    this.captionPress = null;
     this.generation++;
     clearTimeout(this.timer);
     this.timer = undefined;
@@ -274,6 +284,7 @@ export class RemoteInput {
   }
   dispose() { this.reset(); this.abort.abort(); }
   releaseAll() {
+    this.captionPress = null;
     this.cancelEscHold();
     this.pressed.clear();
     this.swallowed.clear();
@@ -427,6 +438,8 @@ export class RemoteInput {
 
   private onLockChange() {
     this.lockPending = false;
+    // 请求发出后才进入标注或仅观看，迟到的锁定也要放开。
+    if (!this._interactive && this.locked) this.unlock();
     this.frac = { x: 0, y: 0 };
     if (!this.locked) {
       // 用户按了 Esc（或者浏览器收回了锁定）：自动锁定到下一次点击之前不再来；游戏模式等用户点画面
@@ -484,16 +497,25 @@ export class RemoteInput {
    * 视角走走停停。按下 / 松开（pointerdown / pointerup，同时按几个键时 button 不是 -1 的 pointermove）
    * 来自普通的鼠标消息，它们的 buttons 是对的
    */
-  private buttonsAfter(e: PointerEvent, move: boolean): number {
+  private buttonsAfter(e: PointerEvent, move: boolean, edge?: "down" | "up"): number {
     if (move && this.locked && !(e.button >= 0)) return this.buttons;
+    // macOS 的 WebKit 按硬件此刻的状态（[NSEvent pressedMouseButtons]）填 buttons：触控板轻点（tap to click）
+    // 没有真的按下，pointerdown 的 buttons 是 0，这一下就丢了。按下 / 松开以事件自己的 button 为准
+    const bit = e.button >= 0 ? POINTER_BITS[e.button] ?? 0 : 0;
+    if (edge === "down") return e.buttons | bit;
+    if (edge === "up") return e.buttons & ~bit;
     return e.buttons;
   }
 
-  /** 一个指针事件：位置（绝对坐标时）+ 按键变化。`move`：是 pointermove */
-  private pointer(e: PointerEvent, urgent: boolean, move = false) {
+  /** 一个指针事件：位置（绝对坐标时）+ 按键变化。`move`：是 pointermove；`edge`：pointerdown / pointerup */
+  private pointer(e: PointerEvent, urgent: boolean, move = false, edge?: "down" | "up") {
     // 游戏模式没锁定：什么也不发（不发绝对坐标，对方的光标留在原处）；点画面重新锁定的那一下也不发
     if (this.gamePaused || this.swallowing) return;
-    const buttons = this.buttonEvents(this.buttonsAfter(e, move));
+    if (this.waitForPress) {
+      if (edge !== "down" && (edge === "up" || e.buttons)) return;
+      this.waitForPress = false;
+    }
+    const buttons = this.buttonEvents(this.buttonsAfter(e, move, edge));
     if (this.relative) {
       this.moveBy(e);
       if (this._mode === "auto" && !this.locked && this.remoteHidden && !this.userUnlocked && move) {
@@ -524,7 +546,7 @@ export class RemoteInput {
       // 切到别的程序或系统收回键盘锁时，画面元素不一定收到 blur / keyup。
       const releaseHeld = () => {
         this.cursor.leave();
-        if (!this.pressed.size && !this.buttons && !this.swallowed.size) return;
+        if (!this.pressed.size && !this.buttons && !this.swallowed.size && !this.captionPress) return;
         this.releaseAll();
       };
       doc.defaultView?.addEventListener("blur", releaseHeld, { signal });
@@ -541,7 +563,23 @@ export class RemoteInput {
       if (this._interactive && e.pointerType === "mouse") this.cursor.move({ clientX: e.clientX, clientY: e.clientY });
     });
     on("pointerleave", e => { if (e.pointerType === "mouse") this.cursor.leave(); });
-    on("pointermove", e => { if (this._interactive) this.pointer(e, false, true); });
+    on("pointermove", e => {
+      if (!this._interactive) return;
+      const down = this.captionPress;
+      if (down) {
+        if (down.pointerId !== e.pointerId) return;
+        if (!(e.buttons & 1)) this.captionPress = null;
+        else if (Math.hypot(e.clientX - down.clientX, e.clientY - down.clientY) >= 4) {
+          this.captionPress = null;
+          // 系统拖动可能接管后续的松开。不能在重新进入画面时用 buttons 补出远端点击。
+          this.waitForPress = true;
+          if (this.pressed.size) this.releaseAll();
+          this.windowDrag?.start();
+        }
+        return;
+      }
+      this.pointer(e, false, true);
+    });
     on("pointerdown", e => {
       if (!this._interactive) return;
       e.preventDefault(); this.focus();
@@ -553,24 +591,36 @@ export class RemoteInput {
       }
       // 锁定时不能再捕获指针（会抛异常），也用不着
       if (!this.locked) try { c.setPointerCapture(e.pointerId); } catch { /* 已经锁定 */ }
+      if (this.windowDrag && e.button === 0 && !this.buttons) {
+        const { x, y } = this.pos(e);
+        if (this.windowDrag.hit(x, y, e.altKey)) {
+          this.captionPress = e;
+          return;
+        }
+      }
       // 点一下：Esc 之后暂停的自动锁定恢复；被控端光标隐藏着就锁定（这次按下就是用户操作）
       if (this.userUnlocked) { this.userUnlocked = false; this.onModeChange?.(); }
       if (this._mode === "auto" && this.remoteHidden) this.lock();
-      this.pointer(e, true);
+      this.pointer(e, true, false, "down");
     });
     on("pointerup", e => {
       if (!this._interactive) return;
       e.preventDefault();
+      if (this.captionPress) {
+        if (this.captionPress.pointerId !== e.pointerId) return;
+        this.pointer(this.captionPress, true, false, "down");
+        this.captionPress = null;
+      }
       // 重新锁定的那一下松开了（按下时一起按着的键都松开）：之后的照常发
       if (this.swallowing) {
         if (e.buttons === 0) this.swallowing = false;
         return;
       }
-      this.pointer(e, true);
+      this.pointer(e, true, false, "up");
     });
     on("pointercancel", e => {
       if (e.pointerType === "mouse") this.cursor.leave();
-      this.releaseAll();
+      if (this._interactive) this.releaseAll();
     });
     on("contextmenu", e => e.preventDefault());
     on("auxclick", e => e.preventDefault());
@@ -588,13 +638,18 @@ export class RemoteInput {
     }, { passive: false });
     on("paste", e => { if (this._interactive) this.onPaste?.(e); });
     on("keydown", e => {
-      if (!this._interactive) return;
+      // 本地按下的键可能在恢复控制后才松开（例如 Esc 结束标注）。
+      if (!this._interactive) {
+        this.swallowed.add(physicalCode(e));
+        return;
+      }
       // 粘贴键：不拦住浏览器，它接着触发 paste 事件（见 onPaste）；这个键放到它后面发
       const paste = this.onPaste !== null && !e.repeat && isPasteKey(e);
       if (!paste) e.preventDefault();
       e.stopPropagation();
       const code = physicalCode(e);
       if (!code) return;
+      if (!e.repeat) this.swallowed.delete(code);
       if (!this.pressed.size) this.swapForChord = this.shouldSwapCtrlCommand?.() ?? false;
       if (paste) {
         this.pressed.add(code);
@@ -617,7 +672,10 @@ export class RemoteInput {
       this.enqueue([{ type: "key", code: this.outgoingCode(code), down: true }], true);
     });
     on("keyup", e => {
-      if (!this._interactive) return;
+      if (!this._interactive) {
+        this.swallowed.delete(physicalCode(e));
+        return;
+      }
       e.preventDefault(); e.stopPropagation();
       const code = physicalCode(e);
       if (!code) return;
@@ -636,7 +694,7 @@ export class RemoteInput {
       events.push({ type: "key", code: this.outgoingCode(code), down: false });
       this.enqueue(events, true);
     });
-    on("blur", () => this.releaseAll());
+    on("blur", () => { if (this._interactive) this.releaseAll(); });
   }
 
   private tapCaps() {

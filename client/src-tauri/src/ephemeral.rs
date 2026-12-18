@@ -1,7 +1,7 @@
 //! 运行时产生的文件：用完就删，不留在系统里。
 //!
-//! Airhand 要保存的东西（设置、控制码、我的设备）都只在 config.toml 一个文件里（见 [`crate::config`]）；
-//! 除此之外不在磁盘上留下任何东西。控制台没打开时完全不创建 WebView，因此不会产生其它文件。
+//! 设置、控制码、我的设备在 config.toml 里（见 [`crate::config`]），主页背景和防窥图片另存。
+//! 不靠保留网页数据来保存设置。控制台没打开时完全不创建 WebView。
 //! 控制端界面需要 WebView（Windows：WebView2；Linux：WebKitGTK），WebView 需要一个用户数据目录；
 //! 这里把它放到临时目录中的随机子目录，并开启隐私模式（不持久化 Cookie/缓存），在窗口关闭和程序退出时彻底删除。
 //! macOS 的 WKWebView 不需要数据目录，隐私模式下不保存网页数据；不过 WebKit 和 Metal 会以 bundle ID

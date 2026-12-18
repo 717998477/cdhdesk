@@ -4,16 +4,22 @@ import vm from "node:vm";
 import { stripTypeScriptTypes } from "node:module";
 import { test } from "node:test";
 
-/** 网页版的剪贴板同步（会话部分在 console.ts，这里换成记录调用的假的） */
+/** 网页版控制台（会话部分在 console.ts，这里换成记录调用的假的） */
 function harness(writeText: (text: string) => Promise<void>) {
   const source = fs.readFileSync(new URL("../src/lib/backend/web.ts", import.meta.url), "utf8")
     .replace(/^import[\s\S]*?from "[^"]+";\r?\n/gm, "");
   const js = stripTypeScriptTypes(source).replace(/\bexport\s+/g, "") + "\nglobalThis.WebConsole = WebConsole;";
   const commands: any[] = [];
+  const prefs = new Map<string, string>();
   const link: { events: ((ev: any) => void) | null; reply: Promise<any> } = { events: null, reply: Promise.resolve({ sid: 7 }) };
   const sandbox: any = {
     document: { hasFocus: () => true },
     navigator: { clipboard: { writeText } },
+    THEME_KEY: "airhand.theme",
+    localStorage: {
+      setItem: (key: string, value: string) => prefs.set(key, value),
+      removeItem: (key: string) => prefs.delete(key),
+    },
     ConsoleLink: class {
       command(c: any) { commands.push(c); return Promise.resolve(); }
       connect(_code: string, _opts: unknown, _view: unknown, events: (ev: any) => void) {
@@ -28,8 +34,16 @@ function harness(writeText: (text: string) => Promise<void>) {
     clipSeen: null, clipToWrite: null, clipBusy: false, clipRevision: 0, clipWriteTask: null,
     clips: new Set(),
   });
-  return { backend, commands, link };
+  return { backend, commands, link, prefs };
 }
+
+test("网页版明确选择跟随系统时也保存，不能在刷新后变回默认深色", async () => {
+  const { backend, prefs } = harness(async () => {});
+  for (const theme of ["light", "dark", "system"]) {
+    await backend.setTheme(theme);
+    assert.equal(prefs.get("airhand.theme"), theme);
+  }
+});
 
 function deferred() {
   let resolve!: () => void;

@@ -1,4 +1,4 @@
-//! 主窗口的外观：跟随系统（默认）/ 浅色 / 深色。在主窗口的设置里切换，记在 `config.toml` 的 `theme` 里。
+//! 主窗口的外观：跟随系统 / 浅色 / 深色（默认）。在主窗口的设置里切换，记在 `config.toml` 的 `theme` 里。
 //!
 //! 界面自己按它切换颜色（见 `client/src/lib/theme.ts`）；这里只管窗口本身：系统画的部分（macOS 的标题栏）跟着它，
 //! 窗口刚打开、网页还没画出来时的底色和界面的背景一样，不会闪一下白 / 黑。
@@ -9,9 +9,9 @@ use tauri::window::Color;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Theme {
-    #[default]
     System,
     Light,
+    #[default]
     Dark,
 }
 
@@ -55,9 +55,9 @@ impl Theme {
 /// 窗口的底色：和界面的 `--bg` 一样（见 styles.css）
 pub fn background(dark: bool) -> Color {
     if dark {
-        Color(17, 17, 19, 255)
+        Color(5, 15, 29, 255)
     } else {
-        Color(246, 246, 247, 255)
+        Color(231, 241, 252, 255)
     }
 }
 
@@ -90,9 +90,6 @@ mod tests {
         assert_eq!(Theme::from_code(" Dark "), Some(Theme::Dark));
         assert_eq!(Theme::from_code("auto"), Some(Theme::System));
         assert_eq!(Theme::from_code("blue"), None);
-        assert_eq!(
-            serde_json::to_string(&Theme::Light).unwrap(),
-            "\"light\""
-        );
+        assert_eq!(serde_json::to_string(&Theme::Light).unwrap(), "\"light\"");
     }
 }

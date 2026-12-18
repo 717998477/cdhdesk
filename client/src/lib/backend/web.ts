@@ -7,6 +7,7 @@ import type { AppInfo, Backend, Command, ConnectOptions, Problem, SessionEvent, 
 import { ConsoleLink, type MediaView } from "../console";
 import { getLang } from "../i18n";
 import { THEME_KEY, type ThemePref } from "../theme";
+import { browserWallpaper, type Wallpaper } from "../wallpaper";
 
 /** 一个会话的剪贴板同步 */
 interface Clip {
@@ -209,14 +210,15 @@ class WebConsole extends ConsoleLink implements Backend {
 
   // 网页版没有托盘和窗口
   async setLanguage() {}
-  /** 外观记在浏览器里（跟随系统时不记） */
+  /** 未设置时默认深色，用户明确选择的“跟随系统”也必须保存。 */
   async setTheme(theme: ThemePref) {
-    try {
-      if (theme === "system") localStorage.removeItem(THEME_KEY);
-      else localStorage.setItem(THEME_KEY, theme);
-    } catch {
-      // 浏览器不让用存储：只在这次有效
-    }
+    localStorage.setItem(THEME_KEY, theme);
+  }
+  loadWallpaper() {
+    return browserWallpaper();
+  }
+  async saveWallpaper(value: Wallpaper) {
+    await browserWallpaper(value);
   }
   onLangChanged() {
     return () => {};

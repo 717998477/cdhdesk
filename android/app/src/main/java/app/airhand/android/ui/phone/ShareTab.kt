@@ -17,10 +17,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -158,32 +160,33 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
                 shape = RoundedCornerShape(24.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
             ) {
-                Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Box(
-                        Modifier
-                            .size(72.dp)
-                            .clip(CircleShape)
-                            .background(Brand.gradient),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(Icons.AutoMirrored.Outlined.ScreenShare, null, tint = androidx.compose.ui.graphics.Color.White, modifier = Modifier.size(36.dp))
+                Column(Modifier.padding(20.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Box(
+                            Modifier.size(44.dp).clip(CircleShape).background(Brand.gradient),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.AutoMirrored.Outlined.ScreenShare, null, tint = androidx.compose.ui.graphics.Color.White)
+                        }
+                        Text(stringResource(R.string.share_intro_title), style = MaterialTheme.typography.titleMedium)
                     }
-                    Spacer(Modifier.height(16.dp))
-                    Text(stringResource(R.string.share_intro_title), style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(12.dp))
                     Text(
                         stringResource(R.string.share_intro_body),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
                     )
+                    if (perms.accessibility && !settings.hostViewOnly) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(stringResource(R.string.share_control_active), style = MaterialTheme.typography.labelLarge)
+                    }
                     st.stoppedReason?.let {
                         Spacer(Modifier.height(12.dp))
-                        Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
+                        Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
                     }
-                    Spacer(Modifier.height(20.dp))
-                    Button(onClick = { start() }, modifier = Modifier.fillMaxWidth().height(52.dp)) {
-                        Text(stringResource(R.string.share_start), style = MaterialTheme.typography.titleSmall)
+                    Spacer(Modifier.height(16.dp))
+                    Button(onClick = { start() }, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
+                        Text(stringResource(R.string.share_start), style = MaterialTheme.typography.titleSmall, textAlign = TextAlign.Center)
                     }
                 }
             }
@@ -276,9 +279,12 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
         }
 
         Card(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp),
             shape = RoundedCornerShape(20.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+            colors = CardDefaults.cardColors(
+                containerColor = if (settings.hostViewOnly) MaterialTheme.colorScheme.primaryContainer
+                    else MaterialTheme.colorScheme.surfaceContainer,
+            ),
         ) {
             Toggle(Icons.Outlined.Visibility, stringResource(R.string.share_view_only),
                 stringResource(R.string.share_view_only_hint), settings.hostViewOnly) { on ->
@@ -562,19 +568,13 @@ private fun PermissionRow(
     onAction: () -> Unit,
     problem: String? = null,
 ) {
-    Row(Modifier.padding(start = 20.dp, end = 12.dp, top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(icon, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(Modifier.width(16.dp))
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
-            Text(desc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            problem?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = Brand.warn) }
-        }
-        Spacer(Modifier.width(8.dp))
+    SettingRow(icon, title, desc, problem = problem) {
         if (granted) {
-            Icon(Icons.Outlined.CheckCircle, stringResource(R.string.granted), tint = Brand.good, modifier = Modifier.padding(12.dp))
+            Icon(Icons.Outlined.CheckCircle, stringResource(R.string.granted), tint = Brand.good, modifier = Modifier.padding(vertical = 4.dp))
         } else {
-            FilledTonalButton(onClick = onAction) { Text(action) }
+            FilledTonalButton(onClick = onAction, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
+                Text(action)
+            }
         }
     }
 }

@@ -1,6 +1,6 @@
 // "我的设备"的列表操作（纯函数）。保存在 config.toml 的 [[device]] 里（见 Rust 端 devices.rs），
 // 每次变化都把整个列表交给 api.saveDevices（见 actions.ts）。
-import type { MouseMode, QualitySettings, ResumeToken, SavedDevice } from "./api";
+import type { MouseMode, Platform, QualitySettings, ResumeToken, SavedDevice } from "./api";
 
 /** 最多保存多少台（与 Rust 端 devices::MAX 相同） */
 export const MAX_DEVICES = 50;
@@ -13,6 +13,16 @@ export const fmtCode = (code: string) => (code.length === 6 ? `${code.slice(0, 3
 
 /** 显示的名字：自己起的名字 > 对方的设备名 > 控制码 */
 export const deviceTitle = (d: SavedDevice) => d.alias?.trim() || d.name.trim() || fmtCode(d.code);
+
+/** 历史记录只有系统名称，Linux 上可能是发行版的 PRETTY_NAME（例如 Ubuntu 24.04 LTS）。 */
+export function devicePlatform(os: string): Platform | "unknown" {
+  if (/android/i.test(os)) return "android";
+  if (/\b(ios|ipados|iphone|ipad)\b/i.test(os)) return "ios";
+  if (/\b(mac|macos|macintosh|os x|darwin|apple)\b/i.test(os)) return "mac";
+  if (/\bwin(dows|32|64|\d+|\b)/i.test(os)) return "windows";
+  if (/linux|ubuntu|debian|fedora|centos|red hat|suse|manjaro|nixos|pop!_os|deepin|kylin|统信|麒麟|\b(arch|mint|uos|rhel)\b/i.test(os)) return "linux";
+  return "unknown";
+}
 
 /** 最近连过的在前面 */
 export const sortDevices = (list: SavedDevice[]) => [...list].sort((a, b) => b.lastUsed - a.lastUsed);
@@ -43,6 +53,10 @@ export function remember(
     quality: seen.quality ?? old?.quality ?? null,
     mouse: seen.mouse ?? old?.mouse ?? null,
     swapCtrlCommand: seen.swapCtrlCommand ?? old?.swapCtrlCommand ?? false,
+    // 只在用户更改时更新，连接和重连（包括终端、扩展屏）不覆盖。
+    autoPrivacy: old?.autoPrivacy ?? false,
+    viewStyle: old?.viewStyle ?? null,
+    virtualDisplay: old?.virtualDisplay ?? null,
     // 对方的公钥：连上时确认过的（第一次连上、或者用户信任了新的身份）代替旧的
     hostKey: seen.hostKey ?? old?.hostKey ?? null,
   };
@@ -53,7 +67,7 @@ export function remember(
 export function patchDevice(
   list: SavedDevice[],
   id: DeviceId,
-  patch: Partial<Pick<SavedDevice, "alias" | "quality" | "mouse" | "swapCtrlCommand">>,
+  patch: Partial<Pick<SavedDevice, "alias" | "quality" | "mouse" | "swapCtrlCommand" | "autoPrivacy" | "viewStyle" | "virtualDisplay">>,
 ) {
   if (!list.some((d) => sameDevice(d, id))) return list;
   return list.map((d) => (sameDevice(d, id) ? { ...d, ...patch } : d));

@@ -29,8 +29,8 @@
     <string name="view_only">仅观看</string>
     <string name="view_only_locked">对方仅允许观看</string>
     <string name="share_view_only">仅允许观看</string>
-    <string name="share_view_only_hint">对方只能看画面、听声音，不能操作手机或同步剪贴板。对当前和之后的连接都生效。</string>
-    <string name="view_only_hint">只看画面、听声音，不操作对方设备，也不同步剪贴板。</string>
+    <string name="share_view_only_hint">对方只能看画面、听声音，不能操作手机或同步剪贴板。对当前和后续连接生效。</string>
+    <string name="view_only_hint">只看画面、听声音，不操作设备，也不同步剪贴板。</string>
     <string name="connecting">连接中…</string>
     <string name="disconnect">断开</string>
     <string name="hardware">硬件</string>
@@ -76,6 +76,7 @@
     <string name="device_waiting">对方不在线 · 上线后自动连接</string>
     <string name="device_waiting_tv">对方不在线 · 上线后自动连接（再按一次取消）</string>
     <string name="device_rename">重命名</string>
+    <string name="device_auto_privacy">连接时自动开启防窥模式</string>
     <string name="copy_code">复制控制码</string>
     <string name="device_delete_title">删除设备？</string>
     <string name="device_delete_text">从“我的设备”里删除“%1$s”。之后需要重新输入控制码才能连接。</string>
@@ -93,8 +94,9 @@
 
     <!-- 共享本机 -->
     <string name="share_title">共享本机</string>
-    <string name="share_intro_title">让别人远程协助这台手机</string>
-    <string name="share_intro_body">开始共享后，对方在 Airhand 里输入本机的控制码和配对码（配对码只在第一次要）就能看到这台手机的屏幕；开启“远程操作”后还能帮你操作。只把这两个码告诉信任的人。</string>
+    <string name="share_intro_title">请他人远程协助</string>
+    <string name="share_intro_body">对方在 Airhand 输入控制码即可查看屏幕，首次连接还需配对码。请只把这两个码告诉信任的人。</string>
+    <string name="share_control_active">远程操作已开启，对方可以操作这台手机。</string>
     <string name="share_start">开始共享屏幕</string>
     <string name="share_cancelled">已取消，没有开始共享</string>
     <string name="share_your_code">本机控制码</string>
@@ -490,6 +492,7 @@
     <string name="privacy_unavailable">对方电脑无法使用当前防窥方式。隔离需要虚拟显示器驱动；Windows 10 2004 及以上可在对方的设置 → 本机里选择隐私屏保</string>
     <string name="privacy_unavailable_mac">对方 Mac 无法使用防窥模式。请在那台 Mac 的“系统设置 → 隐私与安全性 → 辅助功能”里允许 Airhand</string>
     <string name="privacy_not_allowed">对方电脑已禁止使用防窥模式</string>
+    <string name="privacy_not_started">防窥模式未开启，对方的屏幕可能仍然可见</string>
     <string name="privacy_note">对方电脑前的人可以断开它的网络或者重启它来结束防窥模式</string>
 
     <!-- 手柄：这台设备接着的手柄作为 Xbox 360 手柄插到对方电脑上 -->

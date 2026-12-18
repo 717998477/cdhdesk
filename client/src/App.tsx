@@ -9,6 +9,7 @@ import { SessionView } from "./components/SessionView";
 import { SettingsView } from "./components/SettingsView";
 import { TitleBar } from "./components/TitleBar";
 import { TransferDialog, TRANSFER_EVENT } from "./components/TransferView";
+import { WallpaperProvider } from "./components/Wallpaper";
 import { WebUnsupported, webUnsupported } from "./components/WebUnsupported";
 import { allowClose, applyFullscreen, closeTab, loadDevices, reopenLast, setTrayAvailable } from "./lib/actions";
 import { api } from "./lib/api";
@@ -78,10 +79,11 @@ function Main() {
     const unVisibility = watchVisibility(document, store.setConsoleHidden, api.frame?.visibilityWindow());
     const unLang = api.onLangChanged(setLang);
     let live = true;
+    // 设备偏好也就绪后才开放连接：直接输入控制码和点击设备要用同一份防窥设置。
     void Promise.all([api.appInfo(), api.serverSettings?.get().catch((e) => {
       console.warn("can't load relay servers", e);
       return undefined;
-    })]).then(([info, cfg]) => {
+    }), loadDevices()]).then(([info, cfg]) => {
       if (!live) return;
       store.configureServers(info, cfg);
       setLang(info.lang);
@@ -93,7 +95,6 @@ function Main() {
     // 自动更新（桌面版）：设置里显示，找到新版本时齿轮上有个小点
     const unUpdate = api.updates?.onChanged(store.setUpdate);
     void api.updates?.status().then(store.setUpdate);
-    void loadDevices();
     void supportedDecoders().then(store.setDecoders);
     // 关闭窗口（标题栏的关闭按钮、任务栏、Alt+F4、macOS 的红灯）：有会话时先确认
     const unClose = api.frame?.onCloseRequested(allowClose);
@@ -162,22 +163,24 @@ function Main() {
 
   return (
     <div className={`app ${immersive ? "immersive" : ""}`}>
-      {!immersive && <TitleBar />}
-      <main className="main">
-        {view === "settings" ? (
-          <SettingsView />
-        ) : view === "grid" && sessions.some(isDesktop) ? (
-          <GridView />
-        ) : active?.kind === "terminal" ? (
-          <Suspense fallback={null}>
-            <TerminalView key={active.id} s={active} />
-          </Suspense>
-        ) : active ? (
-          <SessionView key={active.id} s={active} />
-        ) : (
-          <HomeView />
-        )}
-      </main>
+<WallpaperProvider visible={!active && !immersive}>
+        {!immersive && <TitleBar />}
+        <main className="main">
+          {view === "settings" ? (
+            <SettingsView />
+          ) : view === "grid" && sessions.some(isDesktop) ? (
+            <GridView />
+          ) : active?.kind === "terminal" ? (
+            <Suspense fallback={null}>
+              <TerminalView key={active.id} s={active} />
+            </Suspense>
+          ) : active ? (
+            <SessionView key={active.id} s={active} />
+          ) : (
+            <HomeView />
+          )}
+        </main>
+      </WallpaperProvider>
       {transfer && api.pane && (
         <TransferDialog code={transfer} onClose={() => setTransfer(null)} />
       )}

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { RemoteInput, isLockShortcut, physicalCode } from "../src/lib/input.ts";
+import { ApplicationWindow } from "../src/lib/application-window.ts";
 
 /** 记下注册的事件处理函数，测试里直接调用 */
 function fakeCanvas() {
@@ -33,6 +34,75 @@ function fakeLockDocument(canvas: any) {
   (globalThis as any).document = doc;
   return () => { delete (globalThis as any).document; };
 }
+
+function recordMouseButtons() {
+  const { canvas, fire } = fakeCanvas();
+  const sent: string[] = [];
+  const input = new RemoteInput(canvas, () => true, events => {
+    for (const e of events) if (e.type === "mouseButton") sent.push(`${e.button}${e.down ? "+" : "-"}`);
+  });
+  input.interactive = true;
+  const at = { pointerType: "mouse", pointerId: 1, clientX: 10, clientY: 10 };
+  return { input, fire, at, sent };
+}
+
+test("应用标题栏：空白处拖动本地窗口，双击、浏览器标签和窗口按钮仍交给远端", async () => {
+  const { input, fire, at, sent } = recordMouseButtons();
+  let drags = 0;
+  input.windowDrag = new ApplicationWindow({
+    id: 3, title: "Browser", width: 1600, height: 900,
+    frame: { captionHeight: 46, drag: [[500, 1380]], resizable: true, maximized: false },
+  }, null, action => { if (action.type === "drag") drags++; }, () => false);
+  const down = (clientX: number, clientY = 2, altKey = false) =>
+    fire("pointerdown", { ...at, clientX, clientY, altKey, button: 0, buttons: 1 });
+  const move = () => fire("pointermove", { ...at, clientX: 60, clientY: 10, button: -1, buttons: 1 });
+  const up = () => fire("pointerup", { ...at, clientX: 50, clientY: 2, button: 0, buttons: 0 });
+
+  down(50); move(); move(); up();
+  await Promise.resolve();
+  assert.equal(drags, 1);
+  assert.deepEqual(sent, []);
+  down(50); up(); down(50); up();
+  await Promise.resolve();
+  assert.deepEqual(sent.splice(0), ["left+", "left-", "left+", "left-"]);
+  for (const [x, y] of [[15, 2], [98, 2], [50, 25]]) {
+    down(x, y); move(); up();
+    await Promise.resolve();
+    assert.deepEqual(sent.splice(0), ["left+", "left-"]);
+  }
+  down(50, 25, true); move(); up();
+  await Promise.resolve();
+  assert.equal(drags, 2);
+  assert.deepEqual(sent, []);
+  input.dispose();
+});
+
+for (const [gesture, button, remote] of [["单指", 0, "left"], ["双指", 2, "right"]] as const) {
+  test(`macOS 触控板${gesture}轻点：WebKit 的 buttons 是 0，照样发出按下和松开`, async () => {
+    const { input, fire, at, sent } = recordMouseButtons();
+    const tap = { ...at, button, buttons: 0 };
+    fire("pointerdown", tap);
+    await Promise.resolve();
+    assert.deepEqual(sent, [`${remote}+`]);
+    fire("pointerup", tap);
+    await Promise.resolve();
+    assert.deepEqual(sent, [`${remote}+`, `${remote}-`]);
+    input.dispose();
+  });
+}
+
+test("按住左键再点击右键：右键的按下和松开都通过 pointermove 上报，不松开左键", async () => {
+  const { input, fire, at, sent } = recordMouseButtons();
+  fire("pointerdown", { ...at, button: 0, buttons: 1 });
+  fire("pointermove", { ...at, button: 2, buttons: 3 });
+  fire("pointermove", { ...at, button: 2, buttons: 1 });
+  await Promise.resolve();
+  assert.deepEqual(sent, ["left+", "right+", "right-"]);
+  fire("pointerup", { ...at, button: 0, buttons: 0 });
+  await Promise.resolve();
+  assert.deepEqual(sent, ["left+", "right+", "right-", "left-"]);
+  input.dispose();
+});
 
 test("Ctrl / Command 按左右互换，开关不改变按住的组合或菜单发出的按键", async () => {
   const { canvas, fire } = fakeCanvas();
@@ -89,6 +159,31 @@ test("Mac 控制端按本地 Command 清理漏报的 keyup，不跟随远端映�
 
 const LOCK_SHORTCUT = { code: "KeyM", ctrlKey: true, altKey: true, shiftKey: true, metaKey: false, repeat: false };
 const ESC = { code: "Escape", repeat: false };
+
+test("拖动标注时恢复控制：松开画笔和本地 Esc 不会被当作远端输入", async () => {
+  const { canvas, fire } = fakeCanvas();
+  const sent: unknown[] = [];
+  const input = new RemoteInput(canvas, () => true, events => sent.push(...events));
+  const at = { pointerType: "mouse", pointerId: 1, clientX: 20, clientY: 30, button: 0 };
+  input.interactive = false;
+  fire("pointerdown", { ...at, buttons: 1 });
+  fire("keydown", ESC);
+  input.interactive = true;
+  fire("keyup", ESC);
+  fire("pointermove", { ...at, button: -1, buttons: 1 });
+  fire("pointerup", { ...at, buttons: 0 });
+  await Promise.resolve();
+  assert.deepEqual(sent, []);
+  fire("pointerdown", { ...at, buttons: 1 });
+  fire("keydown", ESC);
+  await Promise.resolve();
+  assert.deepEqual(sent, [
+    { type: "mouseMove", x: 0.2, y: 0.3 },
+    { type: "mouseButton", button: "left", down: true },
+    { type: "key", code: "Escape", down: true },
+  ]);
+  input.dispose();
+});
 
 test("pending input cannot leak into a replacement session", async () => {
   const batches: unknown[] = [];

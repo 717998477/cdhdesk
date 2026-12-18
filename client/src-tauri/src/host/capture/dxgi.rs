@@ -773,8 +773,8 @@ impl Capturer for DxgiCapturer {
                 .map(Some)
         };
         drop(res);
-        // 尽早释放，让 DWM 继续合成
-        let _ = unsafe { self.dup.ReleaseFrame() };
+        // 释放时也可能报 ACCESS_LOST，和获取失败一样交给采集循环重开这一路。
+        unsafe { self.dup.ReleaseFrame() }.context("ReleaseFrame")?;
         let Some(copied) = copied? else {
             // 画面没变：光标动了的话，把它画在最新的画面上
             if draw

@@ -4,7 +4,8 @@ import fs from "node:fs";
 import vm from "node:vm";
 import { stripTypeScriptTypes } from "node:module";
 import { ConnectionAttempt } from "../src/lib/connection-attempt.ts";
-import { oriented } from "../src/lib/connection-form.ts";
+import { ApplicationWindow } from "../src/lib/application-window.ts";
+import { extensionResolution, oriented } from "../src/lib/connection-form.ts";
 import { renderPlan } from "../src/lib/enhance.ts";
 import { fitSize, stricter, viewMaxShort } from "../src/lib/fit.ts";
 import * as media from "../src/lib/media.ts";
@@ -52,11 +53,16 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
     .replace(/^import[\s\S]*?from "[^"]+";\r?\n/gm, "");
   const js = stripTypeScriptTypes(source).replace(/\bexport\s+/g, "") + "\nglobalThis.RemoteSession = RemoteSession;";
   let sink: any;
+  let screenChanged: ((size: { width: number; height: number }) => void) | undefined;
   let resolve: (value: any) => void = () => {};
   const calls: any[] = [];
   const timers: (() => void)[] = [];
-  const storeState: any = { enhance: "off", decoders: ["h264"], softwareCursor: false };
-  const sandbox: any = { console, performance, clearTimeout, setTimeout, queueMicrotask, ConnectionAttempt, oriented,
+  const storeState: any = { enhance: "off", decoders: ["h264"], softwareCursor: false, playRemoteSound: true };
+  const sandbox: any = { console, performance, clearTimeout, setTimeout, queueMicrotask, ConnectionAttempt, ApplicationWindow, oriented, extensionResolution,
+    watchLocalScreen(cb: typeof screenChanged) {
+      screenChanged = cb;
+      return () => { screenChanged = undefined; };
+    },
     fitSize, stricter, viewMaxShort, renderPlan, media, hitTest, layoutTiles, placeDisplays, RemoteInput, devicePixelRatio: 1,
     codecUsable: () => true, bestCodec: () => "h264",
     RECOVERS: { captureRecovered: "captureFailed", audioRecovered: "audioFailed" },
@@ -71,6 +77,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
     },
     toProblem: (e: any) => e,
     api: {
+      kind: "desktop",
       connect: (c: any, o: any, _view: any, onEvent: any, clipboard: boolean) => {
         sink = onEvent;
         return connect ? connect(c, o.resume, o, clipboard) : new Promise(res => { resolve = res; });
@@ -78,11 +85,13 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
       command: async (c: any) => {
         calls.push(
           c.cmd === "settings" || c.cmd === "virtualDisplay" ? [c.cmd, c.sid, c.settings]
-          : c.cmd === "mic" ? [c.cmd, c.sid, c.enabled]
+          : c.cmd === "mic" || c.cmd === "audio" ? [c.cmd, c.sid, c.enabled]
+          : c.cmd === "camera" ? [c.cmd, c.sid, c.generation]
+          : c.cmd === "annotate" ? [c.cmd, c.sid, c.generation, plain(c.action)]
           : c.cmd === "orientExtension" ? [c.cmd, c.sid, c.landscape]
           : c.cmd === "privacy" || c.cmd === "extend" || c.cmd === "hostMute" || c.cmd === "viewOnly" ? [c.cmd, c.sid, c.on]
           : c.cmd === "view" ? [c.cmd, c.sid, plain(c.streams)]
-          : c.cmd === "application" ? [c.cmd, c.sid, c.window]
+          : c.cmd === "application" ? [c.cmd, c.sid, c.window, ...(c.size ? [plain(c.size)] : [])]
           : [c.cmd, c.sid],
         );
       },
@@ -95,6 +104,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
   Object.assign(session, {
     link: sandbox.api, server: "a:4433",
     attempt: new ConnectionAttempt(), disposed: false, sid: null, state: "connecting", mode: "desktop", settings: {},
+    annotating: false, annotationGeneration: 0,
     mainVideo: "active", videoMode: "active",
     sentView: null, viewAt: -Infinity, viewport: null, displays: [], currentDisplay: 0,
     shown: [0], maxStreams: 1, allDisplays: false, wantName: null, sentLayouts: [],
@@ -111,15 +121,20 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
   });
   session.input.cursor = new LocalCursor(session.screen);
   // 也可以走真正的构造函数和输入队列。
-  const create = (mode: string, target = { server: "a:4433", link: sandbox.api }) => {
+  const create = (mode: string, target = { server: "a:4433", link: sandbox.api }, saved: any = { mouse: "game" }, extension?: any) => {
     sandbox.document = { createElement: () => Object.assign(new EventTarget(), fakeCanvas(), { appendChild() {}, focus() {} }) };
     sandbox.ViewScroll = class { detach() {} };
     sandbox.AudioOutput = class { enable() {} disable() {} };
     sandbox.MicCapture = class {};
+    sandbox.CameraCapture = class {
+      start(generation: number) { calls.push(["cameraStart", generation]); }
+      stop() { calls.push(["cameraStop"]); }
+    };
     sandbox.api.view = () => session.view;
-    return new sandbox.RemoteSession(target, "123456", {}, { mouse: "game" }, null, mode);
+    return new sandbox.RemoteSession(target, "123456", {}, saved, null, mode, extension);
   };
-  return { session, create, calls, timers, store: storeState, event: (ev: any) => sink(ev), resolve: () => resolve({ sid: 7, resume: [], hostName: "host", hostOs: "Android" }) };
+  return { session, create, calls, timers, store: storeState, get screenChanged() { return screenChanged; },
+    event: (ev: any) => sink(ev), resolve: () => resolve({ sid: 7, resume: [], hostName: "host", hostOs: "Android" }) };
 }
 
 test("文字分块保留 emoji 的代理对，每块都能独立编码成 UTF-8", () => {
@@ -430,6 +445,81 @@ test("应用会话：不选屏，弹窗被拦截时在标签内接收，关闭�
   assert.equal(s.appWindow, null);
 });
 
+test("桌面应用按窗口而非编码分辨率显示，双向调整、最小化和还原只作用于当前窗口", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { session: s, calls } = sessionHarness();
+  const local: any[] = [];
+  s.link.popouts = { app: async (_label: string, action: any) => local.push(plain(action)) };
+  Object.assign(s, {
+    mode: "application", state: "live", sid: 7, appState: "choose", applyCursor() {},
+    input: { mode: "desktop", reset() {}, releaseAll() {} },
+  });
+  const frame = { resizable: true, maximized: false, captionHeight: 30, drag: [[50, 700]] };
+  const w = { id: 5, title: "Window", width: 1000, height: 800, frame };
+  const report = (state: string, window = w) =>
+    s.onApplications({ type: "applications", windows: [window], firstSeq: 4, state });
+  s.appWindows = [w];
+  s.selectApplication(5, false);
+  report("active");
+  const p = fakePopout(1000, 800);
+  const classes = new Set<string>();
+  p.root.classList.add = (name: string) => classes.add(name);
+  s.attachPopout(s.displays[0].name, p);
+  s.appReady = true;
+  s.frames[0] = { w: 626, h: 500 };
+  s.layout();
+  assert.ok(classes.has("seamless"));
+  assert.equal(s.canvases[0].style.width, undefined, "铺满窗口，不能留下 fitSize 的黑边");
+  assert.deepEqual(local, []);
+  const resize = (w: number, h: number) => { p.viewport = { w, h }; p.onResize(); };
+  const sizes = () => calls.filter(c => c[0] === "application" && c.length === 4);
+  resize(1010, 760);
+  resize(1440, 960);
+  assert.deepEqual(sizes(), []);
+  t.mock.timers.tick(200);
+  assert.deepEqual(sizes(), [["application", 7, 5, [1440, 960]]]);
+  report("active", { ...w, width: 1080, height: 720 }); // 对方工作区较小
+  assert.deepEqual(local, []);
+  report("active", { ...w, width: 1920, height: 1080, frame: { ...frame, maximized: true } });
+  assert.deepEqual(local.pop(), { type: "fit", size: [1920, 1080], maximized: true });
+  resize(2560, 1440);
+  report("active");
+  assert.deepEqual(local.pop(), { type: "fit", size: [1000, 800], maximized: false });
+  resize(1000, 800);
+  t.mock.timers.tick(2000);
+  assert.equal(sizes().length, 1, "程序调整本地尺寸不会回传");
+  report("minimized");
+  assert.deepEqual(local.pop(), { type: "minimize" });
+  p.hide(true);
+  p.hide(false);
+  assert.deepEqual(calls.at(-1), ["application", 7, 5]);
+  report("active");
+  resize(900, 660);
+  s.listApplications();
+  t.mock.timers.tick(2000);
+  assert.equal(sizes().length, 1, "返回应用列表撤销未送出的调整");
+  assert.ok(p.closed);
+});
+
+test("旧版和拒绝改大小的窗口按比例贴合，不重试改远端大小", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const resizable of [undefined, false, true]) {
+    const actions: any[] = [];
+    const app = new ApplicationWindow({
+      width: 1000, height: 800, id: 2, title: "",
+      frame: resizable === undefined ? undefined : { resizable, maximized: false, drag: [], captionHeight: 32 },
+    }, { w: 1000, h: 800 }, a => actions.push(a), size => { actions.push(size); return true; });
+    app.resized({ w: 900, h: 800 });
+    t.mock.timers.tick(200);
+    t.mock.timers.tick(2000);
+    if (resizable) assert.deepEqual(actions.shift(), [900, 800]);
+    assert.deepEqual(actions, [{ type: "fit", size: [900, 720], maximized: false }]);
+    app.resized({ w: 900, h: 720 });
+    t.mock.timers.tick(2000);
+    assert.equal(actions.length, 1);
+  }
+});
+
 test("画面增强：只给正在操作的会话，关着时不发显示区域；增强时和 1:1 一样对齐到设备像素", () => {
   const h = sessionHarness();
   const s = h.session;
@@ -616,6 +706,70 @@ test("选路偏好保存在控制端，未知值回退到自动", () => {
   assert.equal(load().get().route, "auto");
 });
 
+test("连接时播放远程声音默认开启，桌面配置和浏览器存储互不影响", () => {
+  const prefs = new Map<string, string>();
+  const web = loadStore(prefs);
+  assert.equal(web.get().playRemoteSound, true);
+  web.setPlayRemoteSound(false);
+  assert.equal(loadStore(prefs).get().playRemoteSound, false);
+  const saved: boolean[] = [];
+  const desktop = loadStore(prefs, {
+    __AIRHAND_PLAY_REMOTE_SOUND__: true,
+    api: { async savePlayRemoteSound(on: boolean) { saved.push(on); } },
+  });
+  assert.equal(desktop.get().playRemoteSound, true);
+  desktop.setPlayRemoteSound(false);
+  desktop.setPlayRemoteSound(false);
+  desktop.setPlayRemoteSound(true);
+  assert.deepEqual(saved, [false, true]);
+  assert.equal(loadStore(prefs).get().playRemoteSound, false);
+  web.setPlayRemoteSound(true);
+  assert.equal(loadStore(prefs, { __AIRHAND_PLAY_REMOTE_SOUND__: false }).get().playRemoteSound, false);
+});
+
+test("声音偏好保存失败时提示用户，本次仍能静音，下次保存成功清除提示", async () => {
+  const web = loadStore(new Map(), { localStorage: undefined });
+  await web.setPlayRemoteSound(false);
+  assert.equal(web.get().soundSaveFailed, true);
+  assert.equal(web.get().playRemoteSound, false);
+  const desktop = loadStore(new Map(), {
+    api: { async savePlayRemoteSound(on: boolean) { if (!on) throw new Error("read-only"); } },
+  });
+  await desktop.setPlayRemoteSound(false);
+  assert.equal(desktop.get().soundSaveFailed, true);
+  await desktop.setPlayRemoteSound(true);
+  assert.equal(desktop.get().soundSaveFailed, false);
+});
+
+test("关闭默认播放：握手和切到前台均不订阅，临时打开只在本会话重连时保留", async () => {
+  const audio: boolean[] = [];
+  const h = sessionHarness(async (_code, _resume, opts) => {
+    audio.push(opts.audio);
+    return granted;
+  });
+  assert.equal(h.create("desktop").audioEnabled, true);
+  assert.equal(h.create("application").audioEnabled, false);
+  h.store.playRemoteSound = false;
+  const s = h.create("desktop");
+  assert.equal(s.micEnabled, false);
+  assert.equal(h.create("viewOnly").audioEnabled, false);
+  assert.equal(h.create("extension", undefined, {}, { width: 1280, height: 720 }).audioEnabled, false);
+  const sent = () => h.calls.filter((c) => ["audio", "mic", "hostMute"].includes(c[0]));
+  s.setForeground(true);
+  await s.start();
+  s.setForeground(false);
+  s.setForeground(true);
+  assert.deepEqual(audio, [false]);
+  assert.deepEqual(sent(), []);
+  s.setAudioEnabled(true);
+  assert.deepEqual(sent(), [["audio", 7, true]]);
+  h.event({ type: "closed", reason: { kind: "serverLost" }, retry: true });
+  await s.start();
+  assert.deepEqual(audio, [false, true]);
+  assert.equal(h.create("desktop").audioEnabled, false);
+  s.dispose();
+});
+
 test("软件光标默认关闭，浏览器和桌面版分别保存，切换立即刷新所有桌面会话", () => {
   const prefs = new Map<string, string>();
   const web = loadStore(prefs);
@@ -660,6 +814,63 @@ test("系统快捷键默认仅全屏，窗口接管只属于当前连接，不�
   assert.equal(s.canCaptureKeyboard, false);
 });
 
+test("标注必须等被控端允许，暂停输入，不跨显示器布局或仅观看权限", async () => {
+  const h = sessionHarness(async () => granted);
+  const s = h.create("desktop");
+  await s.start();
+  h.event(windowsHello);
+  s.setInteractive(true);
+  s.setAnnotating(true);
+  assert.equal(s.annotating, false);
+  h.event({ type: "annotation", generation: 3 });
+  s.setAnnotating(true);
+  assert.equal(s.input.interactive, false);
+  assert.equal(s.gamePaused, false);
+  assert.equal(s.canCaptureKeyboard, false);
+  await Promise.resolve();
+  const count = h.calls.length;
+  s.screen.dispatchEvent(new Event("pointerdown"));
+  s.screen.dispatchEvent(new Event("pointermove"));
+  s.screen.dispatchEvent(new Event("pointerup"));
+  s.sendCombo(["MetaLeft"]);
+  await Promise.resolve();
+  assert.equal(h.calls.length, count);
+  s.annotate(3, { type: "undo" });
+  h.event({ type: "annotation", generation: 4 });
+  s.annotate(3, { type: "undo" });
+  s.setAnnotating(false);
+  assert.equal(s.input.interactive, true);
+  assert.equal(s.mouseMode, "game");
+  s.setAnnotating(true);
+  h.event({ type: "viewOnly", on: true, locked: true });
+  h.event({ type: "annotation", generation: 5 });
+  s.setAnnotating(true);
+  s.annotate(5, { type: "undo" });
+  assert.equal(s.annotating, false);
+  assert.equal(s.input.interactive, false);
+  assert.deepEqual(h.calls.filter(([cmd]) => cmd === "annotate"), [
+    ["annotate", 7, 3, { type: "undo" }],
+    ["annotate", 7, 4, { type: "clear" }],
+  ]);
+  s.dispose();
+});
+
+test("标注按画面所在窗口和实际显示器命中，不把多屏间隙算在相邻屏幕上", () => {
+  const { session: s } = sessionHarness();
+  const popup = {};
+  const a = fakeCanvas(), b = fakeCanvas();
+  Object.assign(a.style, { left: "15px", width: "100px", height: "80px" });
+  Object.assign(b.style, { left: "180px", width: "150px", height: "60px" });
+  for (const c of [a, b]) Object.assign(c, { parentElement: s.screen });
+  Object.assign(s, { canvases: [a, b], displays: [{ index: 0 }, { index: 1 }], shown: [1, 0] });
+  assert.equal(s.annotationTarget(s.screen, 50, 55).display.index, 1);
+  assert.equal(s.annotationTarget(s.screen, 150, 55), undefined);
+  assert.equal(s.annotationTarget(s.screen, 190, 55).display.index, 0);
+  Object.assign(b, { parentElement: popup });
+  assert.equal(s.annotationTarget(s.screen, 190, 55), undefined);
+  assert.equal(s.annotationTarget(popup, 190, 55).display.index, 0);
+});
+
 test("仅观看：主画面、弹出窗口、快捷键、手柄、剪贴板都不能操作，重连仍只接收画面和声音", async () => {
   const attempts: any[] = [];
   const h = sessionHarness(async (_code, _resume, opts, clipboard) => {
@@ -701,6 +912,9 @@ test("仅观看：主画面、弹出窗口、快捷键、手柄、剪贴板都�
   assert.equal(s.hostMute, null);
   h.event({ type: "extension", state: "off" });
   h.event({ type: "mic", state: "ready" });
+  h.event({ type: "camera", state: "available", generation: 0 });
+  s.setCameraEnabled(true);
+  assert.equal(s.cameraEnabled, false);
   h.event({ type: "clipboardFiles", clip: 1, items: [] });
   s.setMicEnabled(true);
   s.setPrivacy(true);
@@ -724,6 +938,41 @@ test("仅观看：主画面、弹出窗口、快捷键、手柄、剪贴板都�
   }
   s.dispose();
   assert.deepEqual(new Set(h.calls.map(([cmd]) => cmd)), new Set(["view", "audio", "settings", "disconnect"]));
+});
+
+test("USB 视频：仅本机能启动摄像头；无读者不采集，旧代和切换连接后的请求无效", () => {
+  const h = sessionHarness();
+  const s = h.create("desktop");
+  s.view.setScreenOutput = (gen: number) => h.calls.push(["screen", gen]);
+  Object.assign(s, { state: "live", sid: 7, foreground: true });
+  const status = (generation: number, state: string) => s.onEvent({ type: "camera", generation, state });
+  status(1, "streaming");
+  s.setCameraEnabled(true);
+  assert.equal(s.cameraEnabled, false);
+  status(0, "available");
+  s.setCameraEnabled(true);
+  status(1, "ready");
+  assert.ok(!h.calls.some(c => c[0] === "cameraStart"));
+  status(1, "streaming");
+  status(1, "streaming");
+  status(1, "ready");
+  s.setCameraEnabled(false);
+  s.setCameraEnabled(true);
+  status(1, "streaming");
+  status(2, "streaming");
+  s.setScreenEnabled(true);
+  s.onScreenStatus(1, "streaming");
+  s.setVisible(false, true);
+  assert.equal(s.videoMode, "active", "最小化不暂停 OBS");
+  s.setForeground(false);
+  status(2, "streaming");
+  s.onScreenStatus(1, "streaming");
+  assert.equal(s.screenEnabled, false);
+  assert.equal(s.cameraEnabled, false);
+  assert.equal(s.videoMode, "paused");
+  assert.deepEqual(h.calls.filter(c => c[0] === "cameraStart"), [["cameraStart", 1], ["cameraStart", 2]]);
+  assert.deepEqual(h.calls.filter(c => c[0] === "camera").map(c => c[2]), [1, 0, 2, 0]);
+  assert.deepEqual(h.calls.filter(c => c[0] === "screen"), [["screen", 1], ["screen", 0]]);
 });
 
 test("会话内切换仅观看：立即收回输入，等对方确认才恢复，不能绕过本机限制", async () => {
@@ -1436,6 +1685,147 @@ test("仅新版本独占扩展屏可切换方向，重连使用被控端确认�
   assert.equal(s.extensionRotatable, false);
 });
 
+test("桌面和仅观看恢复本地显示方式，固定倍率与 Windows 缩放互不覆盖", () => {
+  const h = sessionHarness();
+  const saved = { virtualDisplay: { width: 0, height: 0, scale: 125, follow: false } };
+  const s = h.create("desktop", undefined, saved);
+  s.onDisplaySettingsChange = (patch: object) => Object.assign(saved, plain(patch));
+  for (const [mode, zoom] of [["native", 1.5], ["native", 1], ["localFit", 1], ["fit", 1]] as const) {
+    s.setScaleMode(mode, zoom);
+    const next = h.create("viewOnly", undefined, saved);
+    assert.deepEqual([next.scaleMode, next.zoom], [mode, zoom]);
+  }
+  assert.deepEqual(saved, { virtualDisplay: { width: 0, height: 0, scale: 125, follow: false }, viewStyle: null });
+  assert.equal(h.calls.some(c => c[0] === "virtualDisplay"), false);
+});
+
+const windowsHello = { type: "hello", hostname: "PC", os: "Windows", platform: "windows", displays: [],
+  current: 0, shown: [0], maxStreams: 1, actions: [], codecs: ["h264"] };
+const primary = { width: 0, height: 0, scale: 0, follow: false };
+const custom = { width: 2560, height: 1440, scale: 150, follow: false };
+const displayReport = (state: string, settings = primary) => ({
+  type: "virtualDisplay", status: { settings, state, width: 1920, height: 1080, scale: 125 },
+});
+
+test("只记住用户应用的虚拟屏请求，重连等能力和独占权限，恢复一次，不用读回值覆盖", async () => {
+  const h = sessionHarness(async () => granted);
+  const s = h.create("desktop");
+  const changes: object[] = [];
+  s.onDisplaySettingsChange = (patch: object) => changes.push(plain(patch));
+  const sent = () => h.calls.filter(c => c[0] === "virtualDisplay").map(c => plain(c[2]));
+  await s.start();
+  h.event(windowsHello);
+  h.event(displayReport("shared"));
+  s.configureVirtualDisplay(custom);
+  assert.deepEqual(changes, []);
+  h.event(displayReport("prepared"));
+  s.configureVirtualDisplay(custom);
+  h.event(displayReport("ready", custom));
+  assert.deepEqual(changes, [{ virtualDisplay: custom }]);
+  assert.equal(s.virtualDisplay.scale, 125);
+  h.event({ type: "closed", retry: true, reason: { kind: "serverLost" } });
+  await s.start();
+  h.event(windowsHello);
+  h.event(displayReport("applying"));
+  h.event(displayReport("shared"));
+  assert.deepEqual(sent(), [custom]);
+  h.event(displayReport("ready"));
+  h.event(displayReport("prepared"));
+  h.event(displayReport("scaleFailed", custom));
+  assert.deepEqual(sent(), [custom, custom]);
+  assert.deepEqual(changes, [{ virtualDisplay: custom }]);
+  s.configureVirtualDisplay(primary);
+  assert.deepEqual(changes.at(-1), { virtualDisplay: null });
+  h.event({ type: "closed", retry: true, reason: { kind: "serverLost" } });
+  await s.start();
+  h.event(windowsHello);
+  h.event(displayReport("prepared"));
+  assert.deepEqual(sent(), [custom, custom, primary]);
+});
+
+test("从我的设备打开：虚拟屏能力早于 sid 或 Hello 也能恢复，断线重连已沿用选择则不重发", async () => {
+  for (const early of ["status", "sid"]) {
+    const h = sessionHarness();
+    const s = h.create("desktop", undefined, { virtualDisplay: custom });
+    const sent = () => h.calls.filter(c => c[0] === "virtualDisplay");
+    const opening = s.start();
+    if (early === "status") h.event(windowsHello);
+    else { h.resolve(); await opening; }
+    h.event(displayReport("prepared"));
+    assert.deepEqual(sent(), []);
+    if (early === "status") { h.resolve(); await opening; }
+    else h.event(windowsHello);
+    assert.deepEqual(sent(), [["virtualDisplay", 7, custom]]);
+    h.event({ type: "closed", retry: true, reason: { kind: "serverLost" } });
+    const retry = s.start();
+    h.resolve();
+    await retry;
+    h.event(windowsHello);
+    h.event(displayReport("ready", custom));
+    assert.equal(sent().length, 1);
+  }
+});
+
+test("跟随本机用当前屏幕恢复，旋转不改保存值，权限撤回或用户改选后丢弃在途读数", async () => {
+  const h = sessionHarness(async () => granted);
+  const saved = { virtualDisplay: { ...custom, follow: true } };
+  const s = h.create("desktop", undefined, saved);
+  const changes: object[] = [];
+  s.onDisplaySettingsChange = (patch: object) => changes.push(plain(patch));
+  const sent = () => h.calls.filter(c => c[0] === "virtualDisplay").map(c => plain(c[2]));
+  s.setForeground(true);
+  await s.start();
+  h.event(windowsHello);
+  h.event(displayReport("prepared"));
+  const portrait = { width: 1080, height: 1920, scale: 150, follow: true };
+  h.screenChanged!({ width: 8192, height: 8192 });
+  assert.deepEqual(sent(), []);
+  h.screenChanged!(portrait);
+  h.event(displayReport("ready", portrait));
+  h.screenChanged!(portrait);
+  const landscape = { ...portrait, width: 1920, height: 1080 };
+  h.screenChanged!(landscape);
+  const late = h.screenChanged!;
+  h.event(displayReport("shared", landscape));
+  assert.equal(h.screenChanged, undefined);
+  late(portrait);
+  assert.deepEqual(sent(), [portrait, landscape]);
+  assert.deepEqual(changes, []);
+  h.event(displayReport("ready", landscape));
+  const old = h.screenChanged!;
+  s.configureVirtualDisplay(custom);
+  old(portrait);
+  assert.deepEqual(sent(), [portrait, landscape, custom]);
+  assert.deepEqual(changes, [{ virtualDisplay: custom }]);
+});
+
+test("仅观看、扩展屏和远程应用不下发桌面虚拟屏偏好，扩展屏仍只手动改缩放", async () => {
+  for (const mode of ["viewOnly", "extension", "application"]) {
+    const h = sessionHarness(async () => granted);
+    const ext = mode === "extension" ? { width: 1080, height: 1920 } : undefined;
+    const s = h.create(mode, undefined, { virtualDisplay: custom, viewStyle: { mode: "localFit" } }, ext);
+    s.onDisplaySettingsChange = () => assert.fail("不覆盖普通桌面的选择");
+    await s.start();
+    h.event(windowsHello);
+    h.event(displayReport("ready"));
+    s.configureVirtualDisplay(custom);
+    assert.equal(h.calls.some(c => c[0] === "virtualDisplay"), false);
+    if (mode === "viewOnly") {
+      h.event({ type: "viewOnly", on: false, locked: false });
+      h.event(displayReport("prepared"));
+      assert.deepEqual(h.calls.filter(c => c[0] === "virtualDisplay"), [["virtualDisplay", 7, custom]]);
+    } else {
+      assert.equal(s.scaleMode, "fit");
+      s.setScaleMode("native");
+      if (ext) {
+        const scale = { ...primary, scale: 125 };
+        s.configureVirtualDisplay(scale);
+        assert.deepEqual(h.calls.filter(c => c[0] === "virtualDisplay"), [["virtualDisplay", 7, scale]]);
+      }
+    }
+  }
+});
+
 test("虚拟屏以被控端报告为准，旧端、共享、调整中及重连时不改显示设置", async () => {
   const h = sessionHarness(async () => ({ sid: 8, resume: [] }));
   const s = h.session;
@@ -1507,6 +1897,41 @@ test("被控端静音和声音播放独立；只在对方支持时发送，重�
   report(false);
   assert.deepEqual(sent().at(-1), ["hostMute", 7, false]);
   assert.equal(s.audioEnabled, true);
+});
+
+test("只有普通远程桌面在首次握手请求自动防窥，临时关闭后重连不重开", async () => {
+  const privacy: boolean[] = [];
+  const h = sessionHarness(async (_code, _resume, opts) => {
+    privacy.push(opts.privacy);
+    return granted;
+  });
+  const saved = { autoPrivacy: true, os: "Windows 11" };
+  const open = async (mode: string, device = saved) => {
+    const size = mode === "extension" ? { width: 1280, height: 720 } : undefined;
+    const s = h.create(mode, undefined, device, size);
+    await s.start();
+    return s;
+  };
+  for (const mode of ["application", "extension", "viewOnly"]) (await open(mode)).dispose();
+  (await open("desktop", { ...saved, autoPrivacy: false })).dispose();
+  const s = await open("desktop");
+  assert.deepEqual(privacy, [false, false, false, false, true]);
+  assert.equal(s.privacyState, null, "发出请求不等于已经生效");
+  h.event({ type: "privacy", state: "on", detail: null });
+  assert.equal(h.calls.some((c) => c[0] === "privacy"), false);
+  s.setPrivacy(false);
+  h.event({ type: "privacy", state: "off", detail: null });
+  h.event({ type: "closed", reason: { kind: "serverLost" }, retry: true });
+  await s.start();
+  assert.equal(privacy.at(-1), false);
+  s.dispose();
+  const next = await open("desktop");
+  assert.equal(privacy.at(-1), true);
+  h.event({ type: "privacy", state: "notAllowed", detail: null });
+  assert.equal(next.privacyWarning, true);
+  assert.equal(next.privacyWanted, false);
+  assert.deepEqual(h.calls.filter((c) => c[0] === "privacy"), [["privacy", 7, false]]);
+  next.dispose();
 });
 
 test("防窥模式：对方说了状态才能开；打开时先显示正在打开；开着时重连在连接选项里带上；对方说没能打开就关掉", async () => {

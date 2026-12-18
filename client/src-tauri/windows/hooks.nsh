@@ -144,14 +144,14 @@ LangString AirhandVddRemove 2052 "同时删除虚拟显示器驱动"
 LangString AirhandVddRemove 1033 "Also remove the virtual display driver"
 
 ; 虚拟 USB 设备的驱动 usbip-win2（见文件开头）
-LangString AirhandAskUsbip 2052 "要安装虚拟 USB 设备驱动 usbip-win2 吗？$\r$\n$\r$\n装上后，Windows 会把远程键鼠识别为 USB 键盘和鼠标。不装也能用普通的远程键鼠输入。$\r$\n$\r$\n控制端的手柄（包括手机屏幕上的虚拟手柄）和麦克风需要这个驱动，才能作为支持震动的 Xbox 360 手柄和录音设备 Airhand Microphone 插到这台电脑上。$\r$\n$\r$\nusbip-win2 是免费的开源 USB/IP 驱动（BSD 许可，有微软的签名），随安装包带着，作为单独的程序装上，以后可以在$\"设置 → 应用$\"里卸载。安装时这台电脑的 USB 设备（键盘、鼠标等）会断开一两秒再恢复；usbip-win2 建议装好后重新启动一次电脑。$\r$\n$\r$\n现在不装的话，以后重新运行 Airhand 的安装程序会再问。"
-LangString AirhandAskUsbip 1033 "Install the virtual USB device driver usbip-win2?$\r$\n$\r$\nWith it, Windows sees the remote keyboard and mouse as USB devices. Ordinary remote keyboard and mouse input also works without it.$\r$\n$\r$\nThe driver is required to plug in remote gamepads (including the phone's on-screen gamepad) as Xbox 360 controllers with vibration, and the remote microphone as the recording device Airhand Microphone.$\r$\n$\r$\nusbip-win2 is a free, open-source USB/IP driver (BSD license, signed by Microsoft). It's shipped with this installer and installed as a separate program, which you can remove under Settings → Apps. While it installs, this computer's USB devices (keyboard, mouse…) disconnect for a second or two; usbip-win2 recommends restarting the computer afterwards.$\r$\n$\r$\nIf you skip it now, running the Airhand installer again asks again."
+LangString AirhandAskUsbip 2052 "要安装虚拟 USB 设备驱动 usbip-win2 吗？$\r$\n$\r$\n装上后，Windows 会把远程键鼠识别为 USB 键盘和鼠标。不装也能用普通的远程键鼠输入。$\r$\n$\r$\n这台电脑要接收远程手柄、麦克风和摄像头，或把远程画面输出给本机 OBS 等软件，需要这个驱动。$\r$\n$\r$\nusbip-win2 是免费的开源 USB/IP 驱动（BSD 许可，有微软的签名），随安装包带着，作为单独的程序装上，以后可以在$\"设置 → 应用$\"里卸载。安装时这台电脑的 USB 设备（键盘、鼠标等）会断开一两秒再恢复；usbip-win2 建议装好后重新启动一次电脑。$\r$\n$\r$\n现在不装的话，以后重新运行 Airhand 的安装程序会再问。"
+LangString AirhandAskUsbip 1033 "Install the virtual USB device driver usbip-win2?$\r$\n$\r$\nWith it, Windows sees the remote keyboard and mouse as USB devices. Ordinary remote keyboard and mouse input also works without it.$\r$\n$\r$\nThis computer needs the driver to receive remote gamepads, microphones and cameras, or to make the remote screen available to local apps such as OBS.$\r$\n$\r$\nusbip-win2 is a free, open-source USB/IP driver (BSD license, signed by Microsoft). It's shipped with this installer and installed as a separate program, which you can remove under Settings → Apps. While it installs, this computer's USB devices (keyboard, mouse…) disconnect for a second or two; usbip-win2 recommends restarting the computer afterwards.$\r$\n$\r$\nIf you skip it now, running the Airhand installer again asks again."
 LangString AirhandUsbipNeedsAdmin 2052 "安装它需要管理员权限：Windows 会请你确认（普通账户要输入管理员密码）。"
 LangString AirhandUsbipNeedsAdmin 1033 "Installing it needs administrator rights: Windows will ask you to confirm (other accounts need an administrator password)."
-LangString AirhandUsbipFailed 2052 "没能安装 usbip-win2（$0），这台电脑暂时不能接控制端的手柄和麦克风。$\r$\n$\r$\n以后可以重新运行 Airhand 的安装程序再装，或者从 github.com/vadimgrn/usbip-win2/releases 下载安装。"
+LangString AirhandUsbipFailed 2052 "没能安装 usbip-win2（$0），这台电脑暂时不能使用虚拟 USB 手柄、麦克风和摄像头。$\r$\n$\r$\n以后可以重新运行 Airhand 的安装程序再装，或者从 github.com/vadimgrn/usbip-win2/releases 下载安装。"
 LangString AirhandWinFspFailed 2052 "没能安装 WinFsp（$0），这台电脑暂时不能把对方的盘挂成盘符；以后可以重新运行 Airhand 的安装程序，或者从 winfsp.dev 下载安装。"
 LangString AirhandWinFspFailed 1033 "Couldn't install WinFsp ($0), so this computer can't mount the other side's disks as drive letters for now; run the Airhand installer again later, or install it from winfsp.dev."
-LangString AirhandUsbipFailed 1033 "Couldn't install usbip-win2 ($0), so this computer can't take the controller's gamepads and microphone for now.$\r$\n$\r$\nYou can run the Airhand installer again later, or install it from github.com/vadimgrn/usbip-win2/releases."
+LangString AirhandUsbipFailed 1033 "Couldn't install usbip-win2 ($0). Virtual USB gamepads, microphones and cameras are unavailable for now.$\r$\n$\r$\nYou can run the Airhand installer again later, or install it from github.com/vadimgrn/usbip-win2/releases."
 
 ; 选择安装目录的页面：说明两种方式各能装在哪里（不符合时"下一步"不能点，见 .onVerifyInstDir）
 LangString AirhandDirTop 2052 "为所有用户安装时只能装在 Program Files 里：Airhand 作为系统服务运行，别的位置普通用户可能改得了它的程序。仅为我安装时不能装在 Program Files 或 Windows 文件夹里：设置要保存在程序旁边。"
@@ -738,7 +738,7 @@ FunctionEnd
       DeleteRegKey HKLM "${AIRHAND_VDDKEY}"
     ${EndIf}
     DeleteRegKey /ifempty HKLM "${MANUKEY}"
-    ; Tauri 的应用数据目录（Tauri 同样只在勾选"删除应用程序数据"时删除；Airhand 不用它们，以防万一）。
+    ; Tauri 的应用数据目录（含当前用户的主页背景；升级时保留）。
     ; 要在上面按 SHCTX 删完之后再切换到当前用户
     SetShellVarContext current
     RMDir /r "$APPDATA\${BUNDLEID}"

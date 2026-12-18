@@ -28,6 +28,8 @@
 #[cfg(feature = "client")]
 mod audio;
 #[cfg(feature = "client")]
+mod camera;
+#[cfg(feature = "client")]
 mod clock;
 #[cfg(feature = "console")]
 pub mod console;

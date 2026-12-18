@@ -5,6 +5,8 @@ import "./lib/theme";
 import { App } from "./App";
 import { store } from "./lib/store";
 import "./styles.css";
+import "./glass.css";
+import "./home.css";
 
 // 仅开发模式：方便用 DevTools / 自动化脚本查看会话状态（例如测量音画同步）
 if (import.meta.env.DEV) Object.assign(window, { __airhand: { store } });

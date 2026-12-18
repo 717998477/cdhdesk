@@ -266,7 +266,10 @@ impl Platform for Phone {
             Request::Keyframe(Some((0, after))) => sh.video.request_keyframe(self.id, Some(after)),
             Request::Keyframe(None) => sh.video.request_keyframe(self.id, None),
             // 手机只有一块屏幕、一路画面
-            Request::Keyframe(Some(_)) | Request::View(_) | Request::Application(_) => {}
+            Request::Keyframe(Some(_))
+            | Request::View(_)
+            | Request::Application(_)
+            | Request::ResizeApplication { .. } => {}
             Request::Clipboard(text) => sh.event(json!({ "type": "clipboard", "text": text })),
             // 控制端复制了文件：交给 Kotlin 放进手机的剪贴板（content URI，别的应用读的时候才取，见 crate::files）
             Request::ClipboardFiles(offer) => {
@@ -279,13 +282,14 @@ impl Platform for Phone {
             }
             Request::Audio(false) => sh.audio.unsubscribe(self.id),
             // 手机不接控制端的麦克风：没有 Platform::mic，也不发 HostMsg::Mic，控制端不会显示麦克风
-            Request::Mic(_) => {}
+            Request::Mic(_) | Request::Camera(_) | Request::CameraFrame { .. } => {}
             // 手机被控端没有防窥模式和扩展屏：不发状态，控制端不会显示开关
             Request::Privacy(_)
             | Request::Extend(_)
             | Request::OrientExtension(_)
             | Request::VirtualDisplay(_)
-            | Request::HostMute(_) => {}
+            | Request::HostMute(_)
+            | Request::Annotate { .. } => {}
             // 手机开不了终端（Gate::terminal 默认不提供，终端会话进不来；终端的请求也不会到平台）
             Request::Terminal(_) => {}
         }

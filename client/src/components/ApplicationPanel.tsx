@@ -1,4 +1,5 @@
 import { useId, useState } from "react";
+import { api } from "../lib/api";
 import { useT } from "../lib/i18n";
 import type { RemoteSession } from "../lib/session";
 import { IconAppWindow, IconArrowRight, IconPopIn, IconPopOut, IconRefresh, IconSearch } from "./Icons";
@@ -56,7 +57,7 @@ export function ApplicationPicker({ s }: { s: RemoteSession }) {
         )}
         <label className="app-location">
           <input type="checkbox" className="switch" checked={separate} onChange={(e) => setSeparate(e.currentTarget.checked)} />
-          {t("session.popOut")}
+          {t(api.kind === "desktop" ? "apps.seamless" : "session.popOut")}
         </label>
       </div>
     </section>
@@ -88,13 +89,17 @@ export function ApplicationStatus({ s }: { s: RemoteSession }) {
 
 export function DetachedApplication({ s }: { s: RemoteSession }) {
   const t = useT();
+  const seamless = api.kind === "desktop";
   return (
     <div className="stage-overlay">
       <div className="overlay-card">
         <h2 className="overlay-title">{s.appWindow?.title}</h2>
-        <p className="muted small">{t("apps.detached")}</p>
+        <p className="muted small">{t(seamless ? "apps.standaloneHint" : "apps.detached")}</p>
+        {seamless && s.appState === "inactive" && <p role="status">{t("apps.inactive")}</p>}
         <div className="overlay-actions">
-          <button className="primary-btn" onClick={() => s.focusPopout(0)}><IconPopOut size={16} />{t("apps.focus")}</button>
+          <button className="primary-btn" onClick={() => s.appState === "inactive" ? s.activateApplication() : s.focusPopout(0)}>
+            <IconPopOut size={16} />{t("apps.focus")}
+          </button>
           <button className="ghost-btn" onClick={() => s.dockDisplay(0)}><IconPopIn size={16} />{t("session.popIn")}</button>
         </div>
       </div>

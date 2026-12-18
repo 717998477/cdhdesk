@@ -1,8 +1,9 @@
 // 跨组件的操作：连接、我的设备、重新打开关闭的会话、关闭窗口（先确认）、对本机的操作、全屏。
-import { api, toProblem, type ExtensionResolution, type HostAction, type QualitySettings, type SavedDevice } from "./api";
-import { extensionResolution, followsScreen, screenResolution, type ExtensionChoice } from "./connection-form";
+import { api, toProblem, type HostAction, type QualitySettings, type SavedDevice } from "./api";
+import { extensionResolution, followsScreen, type ExtensionChoice } from "./connection-form";
 import * as devices from "./devices";
 import { pageFullscreen } from "./keyboard-lock";
+import { localScreen } from "./local-screen";
 import { OS } from "./platform";
 import { RemoteSession, type DesktopMode } from "./session";
 import { emptyDraft, isDesktop, selectedRelay, store, type Session } from "./store";
@@ -32,40 +33,9 @@ function targetFor(opts: OpenOptions) {
   return { server, link };
 }
 
-export async function localScreen() {
-  return (await api.frame?.monitorSize().catch(() => null)) ?? screenResolution();
-}
-
-/** 拖到另一块显示器、系统旋转时重新读屏幕像素，不根据窗口宽高判方向。 */
-export function watchLocalScreen(update: (size: ExtensionResolution) => void) {
-  let timer: number;
-  let revision = 0;
-  const refresh = () => {
-    const current = ++revision;
-    clearTimeout(timer);
-    timer = window.setTimeout(async () => {
-      const size = await localScreen();
-      if (current === revision && size.width > 0 && size.height > 0) update(size);
-    }, 150);
-  };
-  refresh();
-  const unlisten = api.frame?.onMoved(refresh);
-  window.addEventListener("resize", refresh);
-  window.addEventListener("focus", refresh);
-  window.screen.orientation?.addEventListener("change", refresh);
-  return () => {
-    revision++;
-    clearTimeout(timer);
-    unlisten?.();
-    window.removeEventListener("resize", refresh);
-    window.removeEventListener("focus", refresh);
-    window.screen.orientation?.removeEventListener("change", refresh);
-  };
-}
-
 /**
  * 连接控制码为 `code` 的电脑，在主页上显示进度和错误，连上后打开一个会话标签。
- * 已经有这台电脑的标签：切过去（断开了就重新连接）。
+ * 已经有这台电脑的活动标签：切过去。已断开的标签从主页重新连接时按新会话处理。
  */
 export async function openSession(code: string, settings: QualitySettings, opts: OpenOptions & { mode?: DesktopMode; extension?: ExtensionChoice } = {}): Promise<void> {
   const target = targetFor(opts);
@@ -89,18 +59,13 @@ export async function openSession(code: string, settings: QualitySettings, opts:
   // 仅观看绝不能复用能操作的标签。同一台电脑的不同应用仍可同时打开。
   const id = { server: target.server, code };
   const dup = mode !== "application" && st.sessions.filter(isDesktop).find((s) => s.mode === mode && devices.sameDevice(s, id));
-  if (dup && dup.state === "closed" && extension &&
-      (dup.extension?.width !== extension.width || dup.extension.height !== extension.height || dup.extension.follow !== extension.follow)) {
-    store.remove(dup.id);
-  } else if (dup) {
+  if (dup && dup.state !== "closed") {
     store.setView(dup.id);
-    if (dup.state === "closed") {
-      if (opts.pairing) dup.pairWith(opts.pairing);
-      else dup.reconnect();
-    }
     return;
   }
   if (st.draft.busy) return;
+  // 从主页发起新连接，不沿用旧标签里临时打开的声音或关闭的防窥。标签内重连仍保留本次选择。
+  if (dup) store.remove(dup.id);
   if (st.view !== "home") store.setView("home");
   store.patchDraft({ code, pairing: opts.pairing ?? "", busy: true, error: null, mode });
   // 我的设备里有：带着上次的重连凭证连（对方不在线时等它上线，而不是报错），连上之前就显示它的名字；
@@ -125,6 +90,7 @@ export async function openSession(code: string, settings: QualitySettings, opts:
   s.onConnected = rememberSession;
   s.onSettingsChange = rememberQuality;
   s.onInputSettingsChange = rememberInputSettings;
+  s.onDisplaySettingsChange = (patch) => setDevices(devices.patchDevice(store.get().devices, s, patch));
 }
 
 /**
@@ -227,7 +193,11 @@ function saveDevices() {
     try {
       if (!dirty) return;
       dirty = false;
-      await api.saveDevices(store.get().devices).catch((e) => console.warn("can't save the devices", e));
+      await api.saveDevices(store.get().devices);
+      store.setDevicesSaveFailed(false);
+    } catch (e) {
+      console.warn("can't save the devices", e);
+      store.setDevicesSaveFailed(true);
     } finally {
       unsaved--;
     }
@@ -282,11 +252,24 @@ function rememberInputSettings(s: RemoteSession) {
 
 export const renameDevice = (id: devices.DeviceId, name: string) =>
   setDevices(devices.renameDevice(store.get().devices, id, name));
+export const setAutoPrivacy = (id: devices.DeviceId, autoPrivacy: boolean) =>
+  setDevices(devices.patchDevice(store.get().devices, id, { autoPrivacy }));
 export const forgetDevice = (id: devices.DeviceId) => setDevices(devices.forgetDevice(store.get().devices, id));
 export const restoreDevice = (d: SavedDevice) => setDevices(devices.restoreDevice(store.get().devices, d));
 
-/** 等正在保存的存完（关闭窗口之前） */
-const devicesSaved = () => Promise.race([saving, new Promise((r) => setTimeout(r, 1500))]);
+/** 临时 WebView 关闭后，尚未发给托盘的选择和正在转换的图片都会丢失。 */
+const appearanceSaves = new Set<Promise<void>>();
+export function trackAppearanceSave(task: Promise<void>) {
+  appearanceSaves.add(task);
+  const done = () => appearanceSaves.delete(task);
+  void task.then(done, done);
+}
+
+/** 关闭前等待设备列表和外观写入。大图转换多留一点时间，但存储异常不能一直拦住关窗。 */
+const preferencesSaved = () => Promise.race([
+  Promise.allSettled([saving, ...appearanceSaves]),
+  new Promise((r) => setTimeout(r, appearanceSaves.size ? 5000 : 1500)),
+]);
 
 /** 键盘回到当前会话的远程画面（关掉主菜单之后等） */
 export function focusActive() {
@@ -319,13 +302,13 @@ export function allowClose(): boolean {
   // 没有托盘（某些 Linux 桌面）就只能真的关，不然没地方再打开它
   if (tray) {
     // 我的设备还没存完：存完再藏
-    if (unsaved > 0) void devicesSaved().then(hideWindow);
+    if (unsaved > 0 || appearanceSaves.size > 0) void preferencesSaved().then(hideWindow);
     else hideWindow();
     return false;
   }
   // 我的设备还没存完：存完再关
-  if (unsaved > 0) {
-    void devicesSaved().then(() => api.frame?.destroy());
+  if (unsaved > 0 || appearanceSaves.size > 0) {
+    void preferencesSaved().then(() => api.frame?.destroy());
     return false;
   }
   return true;
@@ -346,7 +329,7 @@ function hideWindow() {
 /** 用户确认之后关闭窗口（有会话时问过之后的这条） */
 export async function closeWindow() {
   store.setConfirm(null);
-  await devicesSaved();
+  await preferencesSaved();
   if (tray) {
     // 有托盘：先断开所有会话，再把窗口藏起来。窗口不销毁，下次从托盘打开就不用重建 WebView
     // （之前这里是 destroy，所以在断开远程桌面再打开时会白屏几秒）
@@ -360,7 +343,7 @@ export async function closeWindow() {
 /** 用户确认之后退出 Airhand（被控端也停下） */
 export async function quitApp() {
   store.setConfirm(null);
-  await devicesSaved();
+  await preferencesSaved();
   hostAction({ cmd: "quit" });
 }
 

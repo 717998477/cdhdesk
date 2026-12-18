@@ -121,6 +121,10 @@ pub enum ToAgent {
     SetSoftwareCursor {
         on: bool,
     },
+    /// 仅控制本机作为控制端时的默认播放行为。
+    SetPlayRemoteSound {
+        on: bool,
+    },
     /// 主窗口的设置里的"结束远程后锁屏"（见 `crate::host::ending`）：写进 config.toml，马上生效
     SetLockOnEnd {
         on: bool,
@@ -147,6 +151,9 @@ pub enum ToAgent {
     },
     EndTerminal {
         number: u32,
+    },
+    SetUsbKeyboardMouse {
+        on: bool,
     },
     /// 虚拟显示器渲染显卡。被控端核对名称并保存后，通过 HostStatus 通知托盘。
     SetVirtualDisplayGpu {
@@ -396,6 +403,15 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) -> Option<FromAgen
                 Err(e) => warn!("can't save the software cursor setting: {e}"),
             }
         }
+        ToAgent::SetPlayRemoteSound { on } => {
+            let r = tokio::task::spawn_blocking(move || crate::config::save_play_remote_sound(on))
+                .await;
+            match r {
+                Ok(Ok(())) => debug!(on, "remote sound preference saved"),
+                Ok(Err(e)) => warn!("can't save the remote sound preference: {e:#}"),
+                Err(e) => warn!("can't save the remote sound preference: {e}"),
+            }
+        }
         ToAgent::SetLockOnEnd { on } => {
             let hub = hub.clone();
             let _ =
@@ -427,6 +443,12 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) -> Option<FromAgen
             });
         }
         ToAgent::EndTerminal { number } => terminal::host().terminate(number),
+        ToAgent::SetUsbKeyboardMouse { on } => {
+            let hub = hub.clone();
+            let _ =
+                tokio::task::spawn_blocking(move || crate::host::set_usb_keyboard_mouse(&hub, on))
+                    .await;
+        }
         ToAgent::SetVirtualDisplayGpu { gpu } => {
             let hub = hub.clone();
             let _ = tokio::task::spawn_blocking(move || {
@@ -575,10 +597,11 @@ async fn run(
 ) {
     let name = pipe_name(my_session());
     let mut seen_running = false;
-    // 断开期间选的界面语言、外观、软件光标、更新的设置：连上之后先发，不然就没记进配置文件
+    // 断开期间选的界面和更新偏好：连上之后先发，不然就没记进配置文件
     let mut lang = None;
     let mut theme = None;
     let mut software_cursor = None;
+    let mut play_remote_sound = None;
     let mut update = None;
     loop {
         match open(&name) {
@@ -587,6 +610,7 @@ async fn run(
                     lang.take(),
                     theme.take(),
                     software_cursor.take(),
+                    play_remote_sound.take(),
                     update.take(),
                 ];
                 if let Err(e) =
@@ -613,6 +637,7 @@ async fn run(
                 ToAgent::SetLanguage { .. } => lang = Some(msg),
                 ToAgent::SetTheme { .. } => theme = Some(msg),
                 ToAgent::SetSoftwareCursor { .. } => software_cursor = Some(msg),
+                ToAgent::SetPlayRemoteSound { .. } => play_remote_sound = Some(msg),
                 ToAgent::SetUpdate { .. } => update = Some(msg),
                 _ => {}
             }
@@ -702,7 +727,7 @@ async fn talk(
     rx: &mut mpsc::UnboundedReceiver<ToAgent>,
     reads: &mut mpsc::Receiver<TerminalRead>,
     seen_running: &mut bool,
-    first: [Option<ToAgent>; 4],
+    first: [Option<ToAgent>; 5],
 ) -> Result<()> {
     let (r, mut w) = tokio::io::split(pipe);
     let mut lines = BufReader::new(r).lines();
@@ -804,6 +829,13 @@ mod tests {
         assert_eq!(next().await.host.lock_on_end, Some(true));
         assert!(crate::host::ending::lock_on_end());
         crate::host::ending::set_lock_on_end(false);
+
+        for on in [false, true] {
+            send_line(&mut w, &ToAgent::SetUsbKeyboardMouse { on })
+                .await
+                .unwrap();
+            assert_eq!(next().await.host.usb_keyboard_mouse, Some(on));
+        }
 
         // 托盘和服务只交换策略、方式、有没有图片和保存结果，状态中没有图片内容。
         use crate::config::PrivacyPolicy;

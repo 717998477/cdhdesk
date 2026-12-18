@@ -449,6 +449,7 @@ async fn e2e_roundtrip() {
                     started = Instant::now();
                 }
             }
+            HostMsg::Camera { .. } | HostMsg::Annotation { .. } => {}
             HostMsg::Mic { state, detail } => {
                 println!("麦克风: {state:?} {detail:?}");
                 rep.mic = Some(state);
@@ -762,6 +763,137 @@ async fn e2e_multi_display() {
     assert_eq!(got[0].first_key, Some(true));
     assert!(got[0].frames >= 1);
     let _ = ctl.send.finish();
+}
+
+/// 使用合成 JPEG 和真实的控制端服务、中转、被控端、USB/IP 和 DirectShow。不访问物理摄像头。
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires a local relay, usbip-win2 and FFmpeg"]
+async fn e2e_camera() {
+    use airhand_link::controller::{
+        Command, ConnectOptions, ControllerService, Frontend, SessionEvent, SessionUi, UiClosed,
+    };
+    use airhand_proto::{handshake::RoutePolicy, session::CameraState};
+    use tokio::process::Command as Process;
+
+    struct Ui(tokio::sync::mpsc::UnboundedSender<(u32, CameraState)>);
+    impl SessionUi for Ui {
+        fn packet(&self, _: Vec<u8>) -> Result<(), UiClosed> {
+            Ok(())
+        }
+        fn event(&self, event: SessionEvent) -> Result<(), UiClosed> {
+            if let SessionEvent::Camera { generation, state } = event {
+                let _ = self.0.send((generation, state));
+            }
+            Ok(())
+        }
+    }
+    let jpeg = Process::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=blue:size=1280x720",
+            "-frames:v",
+            "1",
+            "-f",
+            "mjpeg",
+            "-",
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(jpeg.status.success() && !jpeg.stdout.is_empty());
+    let hub = status::new_hub();
+    let _host = HostService::start(hub.clone(), HostCode::default());
+    let (code, pairing) = wait_host(&hub).await;
+    let svc = ControllerService::start(
+        crate::config::link(),
+        tokio::runtime::Handle::current(),
+        Arc::new(|_| {}),
+        Arc::new(|_| {}),
+        Identity::generate(),
+    );
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let check = async {
+        let sid = loop {
+            let opts = ConnectOptions {
+                pairing: pairing.clone(),
+                route: RoutePolicy::RelayOnly,
+                settings: QualitySettings {
+                    video_paused: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            match svc
+                .connect(
+                    &code.to_string(),
+                    opts,
+                    Arc::new(Ui(tx.clone())),
+                    Frontend::Browser,
+                )
+                .await
+            {
+                Err(airhand_link::Problem::NotConnected) => {
+                    tokio::time::sleep(Duration::from_millis(50)).await
+                }
+                r => break r.unwrap().sid,
+            }
+        };
+        assert_eq!(rx.recv().await, Some((0, CameraState::Available)));
+        svc.command(Command::Camera { sid, generation: 7 }).unwrap();
+        assert_eq!(rx.recv().await, Some((7, CameraState::Ready)));
+        // Windows 异步发布摄像头。FFmpeg 只打开指定的虚拟设备。
+        let capture = async {
+            loop {
+                tokio::time::sleep(Duration::from_millis(400)).await;
+                let out = Process::new("ffmpeg")
+                    .kill_on_drop(true)
+                    .args([
+                        "-nostdin",
+                        "-v",
+                        "error",
+                        "-f",
+                        "dshow",
+                        "-vcodec",
+                        "mjpeg",
+                        "-i",
+                        "video=Airhand Camera",
+                        "-frames:v",
+                        "3",
+                        "-c:v",
+                        "copy",
+                        "-f",
+                        "mjpeg",
+                        "-",
+                    ])
+                    .output()
+                    .await
+                    .unwrap();
+                if out.status.success() {
+                    return out.stdout;
+                }
+            }
+        };
+        let feed = async {
+            assert_eq!(rx.recv().await, Some((7, CameraState::Streaming)));
+            svc.camera(sid, 7, jpeg.stdout.clone().into());
+        };
+        let (video, ()) = tokio::join!(capture, feed);
+        svc.command(Command::Camera { sid, generation: 0 }).unwrap();
+        assert_eq!(video.len(), jpeg.stdout.len() * 3);
+        assert!(
+            video
+                .chunks_exact(jpeg.stdout.len())
+                .all(|frame| frame == jpeg.stdout)
+        );
+    };
+    tokio::time::timeout(Duration::from_secs(24), check)
+        .await
+        .expect("摄像头转发超时");
 }
 
 /// 控制端的麦克风，从协议级的控制端一直到系统录音设备。每 20 ms 发一包 1 kHz 的声音，
