@@ -186,6 +186,8 @@ fn exchange(
 
 pub(super) struct Capture {
     target: Arc<Target>,
+    /// 整屏模式：不是某个窗口，不查窗口状态，只复制共享纹理
+    monitor: bool,
     source: Arc<D3dSource>,
     shared: Option<Shared>,
     waiting: Option<Instant>,
@@ -198,6 +200,12 @@ pub(super) struct Capture {
 impl Capture {
     pub(super) fn open(target: Arc<Target>) -> Result<Self> {
         Self::start(target, launch("--capture-window")?)
+    }
+
+    /// 整屏采集（SYSTEM 服务里激活不了 WGC 时用登录用户的助手）
+    pub(super) fn open_display(index: u8) -> Result<Self> {
+        Self::start(Target::new(Window { handle: 0, pid: 0, tid: 0 }, index as u32 + 1),
+            launch(&format!("--capture-window monitor={index}"))?)
     }
 
     pub(super) fn start(target: Arc<Target>, child: Child) -> Result<Self> {
@@ -220,6 +228,7 @@ impl Capture {
                 }
             })?;
         Ok(Self {
+            monitor: target.window.handle == 0,
             target,
             source,
             shared: None,
@@ -254,7 +263,7 @@ impl Capturer for Capture {
         self.waiting = None;
         match reply {
             IDLE => {}
-            CLOSED => {
+            CLOSED if !self.monitor => {
                 self.target.closed.store(true, Ordering::Release);
                 bail!("the selected window closed");
             }
@@ -262,6 +271,9 @@ impl Capturer for Capture {
                 let shared = self.shared.as_ref().context("frame before texture")?;
                 let (w, h) = shared.size;
                 let frame = shared.access(1, |tex| {
+                    if self.monitor {
+                        return copy_frame(pool, &self.source, tex, w, h).map(Some);
+                    }
                     // 助手启动和取帧期间可能已锁屏、换了窗口或改了录屏保护。
                     match self.target.state() {
                         ApplicationState::Active | ApplicationState::Inactive => {
@@ -296,6 +308,7 @@ pub(crate) fn helper_main(args: &[String]) -> i32 {
     let result = match args {
         [arg] if arg == "probe" => super::probe(),
         [] => capture(),
+        [arg] if arg.starts_with("monitor=") => capture_monitor(arg[8..].parse().unwrap_or(0)),
         _ => return 1,
     };
     if let Err(e) = result {
@@ -362,4 +375,48 @@ mod tests {
         assert!(size(u32::MAX, 1).is_err());
         assert!(dimensions(u64::MAX).is_err());
     }
+}
+
+// ───────────────────────────── 整屏（显示器）采集 ─────────────────────────────
+
+/// 被控端在 SYSTEM 服务里激活不了 WGC（`CreateForMonitor` 要求登录用户身份），
+/// 但登录会话里仍有桌面在合成——这时让登录用户的助手进程来采整屏。
+/// 协议和窗口采集一样（尺寸词、共享纹理句柄、NEXT / FRAME / IDLE），只是把目标换成显示器。
+fn capture_monitor(index: u8) -> Result<()> {
+    let mut input = io::stdin().lock();
+    let mut output = io::stdout().lock();
+    let mut send = |word: u64| -> io::Result<()> {
+        output.write_all(&word.to_le_bytes())?;
+        output.flush()
+    };
+    let _ = read_word(&mut input)?; // 显示器序号（主进程也写三个词，保持同一格式）
+    let _ = read_word(&mut input)?;
+    let luid = read_word(&mut input)?;
+
+    let mut capture = super::MonitorCapture::open_with_luid(index, Some(luid))?;
+    let mut shared: Option<Shared> = None;
+    let mut size = capture.size;
+    while let Ok(NEXT) = read_word(&mut input) {
+        let source = capture.source.clone();
+        let device = capture.device.clone();
+        let frame = capture.stream.next(
+            &device,
+            &mut size,
+            &mut capture.resized,
+            Duration::from_millis(100),
+            |tex, w, h| {
+                if shared.as_ref().is_none_or(|s| s.size != (w, h)) {
+                    send((u64::from(w) << 32) | u64::from(h))?;
+                    let handle = read_word(&mut input)?;
+                    shared = Some(Shared::open(&source, (w, h), handle)?);
+                }
+                shared.as_ref().unwrap().access(0, |dst| {
+                    unsafe { source.context().CopyResource(dst, tex) };
+                    Ok(())
+                })
+            },
+        )?;
+        send(if frame.is_some() { FRAME } else { IDLE })?;
+    }
+    Ok(())
 }

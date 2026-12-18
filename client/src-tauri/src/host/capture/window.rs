@@ -99,7 +99,14 @@ pub(super) fn open(target: Arc<Target>) -> Result<Box<dyn Capturer>> {
 /// DXGI 桌面复制在这类机器上会只剩零星几帧，WGC 由系统图形捕获管线主动取画面。
 /// SYSTEM 服务进程不能激活 WGC，这种身份仍走原来的 DXGI / GDI 路径。
 pub(super) fn open_display(index: u8) -> Result<Box<dyn Capturer>> {
-    ensure!(!crate::winsvc::is_agent(), "WGC requires a user process");
+    // SYSTEM 服务激活不了 WGC，但登录会话里仍有桌面在合成：借登录用户的助手进程采
+    if crate::winsvc::is_agent() {
+        airhand_link::trace::line(
+            "wgc",
+            format!("第 {index} 路 由登录用户的助手进程采集（服务进程不能激活 WGC）"),
+        );
+        return Ok(Box::new(helper::Capture::open_display(index)?));
+    }
     Ok(Box::new(MonitorCapture::open(index)?))
 }
 
@@ -381,11 +388,64 @@ struct MonitorCapture {
     _runtime: Runtime,
 }
 
+impl CaptureStream {
+    /// 从 WGC 取最新一帧，交给 `copy` 复制到共享纹理。没有新画面返回 Ok(false)。
+    /// 大小变了会重建帧池，下一帧才出（同 `WindowCapture::copy_next`）。
+    fn next<T>(
+        &mut self,
+        device: &IDirect3DDevice,
+        size: &mut SizeInt32,
+        resized: &mut bool,
+        timeout: Duration,
+        copy: impl FnOnce(&ID3D11Texture2D, u32, u32) -> Result<T>,
+    ) -> Result<Option<T>> {
+        if self.arrived.recv_timeout(timeout).is_err() {
+            if *resized {
+                *resized = false;
+                *self = CaptureStream::start(device, &self.item, *size)?;
+            }
+            return Ok(None);
+        }
+        let Ok(mut frame) = self.pool.TryGetNextFrame() else {
+            return Ok(None);
+        };
+        if self.arrived.try_recv().is_ok()
+            && let Ok(new) = self.pool.TryGetNextFrame()
+        {
+            frame = new;
+        }
+        let content = frame.ContentSize()?;
+        if content.Width <= 0 || content.Height <= 0 {
+            return Ok(None);
+        }
+        if content != *size {
+            check_size(content)?;
+            frame.Close()?;
+            self.pool.Recreate(device, FORMAT, 2, content)?;
+            *size = content;
+            *resized = true;
+            return Ok(None);
+        }
+        let (w, h) = (content.Width as u32, content.Height as u32);
+        let access: IDirect3DDxgiInterfaceAccess = frame.Surface()?.cast()?;
+        let tex: ID3D11Texture2D = unsafe { access.GetInterface()? };
+        let out = copy(&tex, w, h);
+        frame.Close().ok();
+        out.map(Some)
+    }
+}
+
 impl MonitorCapture {
     fn open(index: u8) -> Result<Self> {
-        let runtime = Runtime::init()?;
         ensure!(desktop::user_desktop(), "the user desktop is unavailable");
+        Self::open_with_luid(index, None)
+    }
+
+    /// `luid`：给被控端的助手进程用——它自己的显卡可能不是主进程那张，按主进程的适配器建 D3D 设备
+    pub(super) fn open_with_luid(index: u8, luid_override: Option<u64>) -> Result<Self> {
+        let runtime = Runtime::init()?;
         let (monitor, luid, adapter) = dxgi::monitor_info(index)?;
+        let luid = luid_override.unwrap_or(luid);
         let factory = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()
             .context("IGraphicsCaptureItemInterop")?;
         let item: GraphicsCaptureItem =
@@ -431,6 +491,8 @@ impl MonitorCapture {
 
 struct CaptureStream {
     session: GraphicsCaptureSession,
+    /// 重建采集时要用同一个目标（窗口或显示器）
+    item: GraphicsCaptureItem,
     pool: Direct3D11CaptureFramePool,
     arrived: mpsc::Receiver<()>,
     frame_token: i64,
@@ -454,6 +516,7 @@ impl CaptureStream {
         let _ = session.SetIsCursorCaptureEnabled(false);
         let stream = Self {
             session,
+            item: item.clone(),
             pool,
             arrived,
             frame_token,

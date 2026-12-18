@@ -268,11 +268,19 @@ pub async fn run(inc: Incoming, gate: Arc<DesktopGate>) -> Result<()> {
             use airhand_proto::handshake::SessionMode;
             // 终端、文件互传都不采集画面：同一个平台部分（文件互传只用共享磁盘）
             if matches!(admitted.mode, SessionMode::Terminal | SessionMode::Files) {
+                // 文件互传用的是这个平台部分，不是 Desktop：本机路径读法（DesktopRoots）必须在这里装，
+                // 否则对面发来 Ask 没人能按路径建公告——控制端就卡在 0%，反向还报"对面版本太老"
+                let files_only = admitted.mode == SessionMode::Files;
+                if files_only {
+                    senders
+                        .files
+                        .inspect(|f| f.set_roots(std::sync::Arc::new(super::DesktopRoots)));
+                }
                 return Either::Right(super::terminal::TerminalSession::new(
                     session_id,
-                    senders.out,
+                    senders,
                     identity,
-                    admitted.mode == SessionMode::Files,
+                    files_only,
                 ));
             }
             #[cfg(windows)]

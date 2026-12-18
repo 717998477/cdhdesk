@@ -23,7 +23,7 @@ use std::net::IpAddr;
 use std::sync::{Arc, LazyLock, OnceLock};
 
 use airhand_link::host::{
-    Acks, Admitted, Outbox, Platform, Pty, Request, Shells, SpawnError, Start, TermHost,
+    Acks, Admitted, Outbox, Platform, Pty, Request, Senders, Shells, SpawnError, Start, TermHost,
 };
 use airhand_proto::session::{ByeReason, HostHello, HostMsg};
 use airhand_proto::terminal::{TermError, TermSize};
@@ -138,6 +138,8 @@ pub struct TerminalSession {
     /// 双栏文件互传的会话（[`airhand_proto::handshake::SessionMode::Files`]）：不开终端、只看共享磁盘
     files: bool,
     out: Outbox,
+    /// 双栏互传：能按对面给的本机路径建公告才报 true（Roots 由 host 在 Files 会话里装上）
+    pane_ask: bool,
     /// 控制端确认了握手才在托盘里显示它（同 `Desktop::identity`）
     identity: Option<(Arc<DesktopGate>, IpAddr, Admitted)>,
     /// 本机用户关掉了"允许远程终端"：会话结束
@@ -148,14 +150,15 @@ pub struct TerminalSession {
 impl TerminalSession {
     pub fn new(
         session_id: u64,
-        out: Outbox,
+        senders: Senders,
         identity: (Arc<DesktopGate>, IpAddr, Admitted),
         files: bool,
     ) -> Self {
         Self {
             session_id,
             files,
-            out,
+            pane_ask: senders.files.as_ref().is_some_and(|f| f.can_serve_paths()),
+            out: senders.out,
             identity: Some(identity),
             allowed: ALLOWED.subscribe(),
             _up: None,
@@ -196,7 +199,8 @@ impl Platform for TerminalSession {
             actions: Vec::new(),
             shown: Vec::new(),
             streams: 0,
-            pane_ask: false,
+            // 文件互传的会话：能不能走文件通道下载（见 Desktop::start 的 pane_ask）
+            pane_ask: self.pane_ask,
         }))?;
         Ok(())
     }
