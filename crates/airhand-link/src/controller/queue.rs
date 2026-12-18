@@ -152,6 +152,20 @@ struct Shared {
     /// 界面说的每个手柄现在的样子。排进 `mail` 时才记（拿着它的锁，[`Sender::queue`]），所以总是队列里最后说的；
     /// 和 `mail` 一起锁时先锁 `mail`
     pads: Mutex<Pads>,
+    /// 每秒一行 `ctl:`：界面一共给了多少输入事件、合并后真正发出去多少。
+    /// 和被控端的 `input:` 行对照，就能分开"用户没动鼠标"和"动了但事件没送到"
+    input_log: Mutex<InputLog>,
+}
+
+/// 输入统计（见 [`Sender::note_input`]）
+struct InputLog {
+    at: Instant,
+    /// 界面给的（合并前）
+    raw: u32,
+    /// 合并后发出去的
+    sent: u32,
+    /// 发出去的消息条数
+    msgs: u32,
 }
 
 #[derive(Clone)]
@@ -165,6 +179,12 @@ pub(super) fn channel() -> (Sender, Receiver) {
         view_only: AtomicBool::new(false),
         resume_requested: AtomicBool::new(false),
         pads: Mutex::default(),
+        input_log: Mutex::new(InputLog {
+            at: Instant::now(),
+            raw: 0,
+            sent: 0,
+            msgs: 0,
+        }),
     });
     (Sender(shared.clone()), Receiver(shared))
 }
@@ -267,15 +287,21 @@ impl Sender {
         let ControllerMsg::Input { t, mut events } = msg else {
             return self.send_one(msg);
         };
+        let raw = events.len() as u32;
         InputEvent::coalesce(&mut events);
         if events.is_empty() {
             return Ok(());
         }
         if events.iter().map(input_cost).sum::<usize>() <= INPUT_BUDGET {
-            return self.send_one(ControllerMsg::Input { t, events });
+            let sent = events.len() as u32;
+            let r = self.send_one(ControllerMsg::Input { t, events });
+            self.note_input(raw, sent, 1);
+            return r;
         }
         let mut batch = Vec::new();
         let mut size = 0;
+        let mut sent = 0u32;
+        let mut msgs = 0u32;
         let mut push = |event: InputEvent| -> Result<(), Problem> {
             let cost = input_cost(&event);
             if cost > INPUT_BUDGET {
@@ -284,10 +310,13 @@ impl Sender {
                 ));
             }
             if size + cost > INPUT_BUDGET {
+                let n = batch.len() as u32;
                 self.send_one(ControllerMsg::Input {
                     t,
                     events: std::mem::take(&mut batch),
                 })?;
+                sent += n;
+                msgs += 1;
                 size = 0;
             }
             size += cost;
@@ -313,9 +342,35 @@ impl Sender {
             }
         }
         if !batch.is_empty() {
+            sent += batch.len() as u32;
+            msgs += 1;
             self.send_one(ControllerMsg::Input { t, events: batch })?;
         }
+        self.note_input(raw, sent, msgs);
         Ok(())
+    }
+
+    /// 记一笔发出去的输入，每秒输出一行（只在有输入时输出）
+    fn note_input(&self, raw: u32, sent: u32, msgs: u32) {
+        let mut log = self.0.input_log.lock().unwrap();
+        log.raw += raw;
+        log.sent += sent;
+        log.msgs += msgs;
+        if log.at.elapsed() < Duration::from_secs(1) {
+            return;
+        }
+        let (raw, sent, msgs) = (log.raw, log.sent, log.msgs);
+        *log = InputLog {
+            at: Instant::now(),
+            raw: 0,
+            sent: 0,
+            msgs: 0,
+        };
+        drop(log);
+        crate::trace::line(
+            "ctl",
+            format!("每秒界面给输入 {raw} 个事件，合并后发出去 {sent} 个（{msgs} 条消息）"),
+        );
     }
 
     /// 队列失败了（排满了不能丢的命令）

@@ -378,6 +378,29 @@ impl Encoder {
         self.inner.info()
     }
 
+    /// 为什么需要重建（[`Self::compatible`] 为 false 的那些差别的说明），只用于日志
+    pub fn rebuild_reason(&self, frame: &Frame, s: &QualitySettings) -> String {
+        let (nw, nh) = target_size(frame.width, frame.height, s.max_short);
+        let i = self.info();
+        let mut parts = Vec::new();
+        if (i.width, i.height) != (nw, nh) {
+            parts.push(format!("尺寸 {}x{}→{nw}x{nh}", i.width, i.height));
+        }
+        if self.fps != s.fps {
+            parts.push(format!("帧率 {}→{}", self.fps, s.fps));
+        }
+        if self.codec != s.codec {
+            parts.push(format!("编码 {:?}→{:?}", self.codec, s.codec));
+        }
+        if self.source != frame.gpu.as_ref().map(GpuFrame::source) {
+            parts.push("采集源换了（重新打开了采集）".to_string());
+        }
+        if parts.is_empty() {
+            parts.push("未知".to_string());
+        }
+        parts.join(" ")
+    }
+
     /// 画面不离开显卡（GPU 零拷贝）
     pub fn uses_gpu(&self) -> bool {
         self.gpu

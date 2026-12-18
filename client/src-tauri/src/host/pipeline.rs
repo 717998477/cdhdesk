@@ -468,6 +468,21 @@ fn run(
             .as_ref()
             .is_some_and(|e| e.compatible(&frame, &settings))
         {
+            // 重建编码器必然带来一帧关键帧，控制端要重排解码器——短促的"闪一下"常来自这里。
+            // 把每次重建的原因写清楚，才能和闪屏时刻对上。
+            let (nw, nh) = crate::host::encoder::target_size(
+                frame.width,
+                frame.height,
+                settings.max_short,
+            );
+            let why = match enc.as_ref() {
+                Some(e) => e.rebuild_reason(&frame, &settings),
+                None => "首次创建".to_string(),
+            };
+            airhand_link::trace::line(
+                "enc",
+                format!("重建编码器：{why}｜新编码 {nw}x{nh} {}fps", settings.fps),
+            );
             drop_encoder(&mut enc);
             match Encoder::new(
                 &frame,

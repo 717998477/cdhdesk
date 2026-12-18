@@ -14,6 +14,7 @@
 //! 画面、声音走哪条路由它按两条路上的探测决定（控制端的回声在读任务里转给它）。
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -795,6 +796,24 @@ async fn read_all(r: Readers) -> Result<()> {
         }
         std::future::pending::<Result<()>>().await
     };
+    // 每秒一行 `input:`：不管有没有输入都输出（0 也要看到），才能和画面、文件传输在同一时间轴上对齐
+    let input_stat = Arc::new((AtomicU32::new(0), AtomicU32::new(0)));
+    let tick = {
+        let stat = input_stat.clone();
+        async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                crate::trace::line(
+                    "input",
+                    format!(
+                        "每秒到达输入事件 {}，晚到丢弃批次 {}",
+                        stat.0.swap(0, Ordering::Relaxed),
+                        stat.1.swap(0, Ordering::Relaxed)
+                    ),
+                );
+            }
+        }
+    };
     let control = async {
         // 第一帧是控制端的确认（见 airhand_proto::handshake 的"确认"）：解得开它，这个控制端才是真的在连
         let Some(first) = control.next().await? else {
@@ -806,10 +825,6 @@ async fn read_all(r: Readers) -> Result<()> {
         let _ = confirm.send(());
         // 这一串过时的输入已经换成了一个"释放所有按键"
         let mut released = false;
-        // 和画面日志对齐：上传期间到底是输入没到了，还是到了但被过期策略丢掉。
-        let mut input_stat_at = Instant::now();
-        let mut input_events = 0u32;
-        let mut stale_batches = 0u32;
         while let Some(m) = next_msg::<ControllerMsg>(&mut control, SessionLane::Control).await? {
             express.heard();
             let m = match m {
@@ -821,11 +836,11 @@ async fn read_all(r: Readers) -> Result<()> {
                 ControllerMsg::Input { t, events } => {
                     let stale = clock.lock().unwrap().stale(t, Instant::now());
                     if !stale {
-                        input_events += events.len() as u32;
+                        input_stat.0.fetch_add(events.len() as u32, Ordering::Relaxed);
                         released = false;
                         ControllerMsg::Input { t, events }
                     } else {
-                        stale_batches += 1;
+                        input_stat.1.fetch_add(1, Ordering::Relaxed);
                         if !released {
                             warn!(session_id, "dropping input that arrived too late");
                             crate::trace::line(
@@ -841,17 +856,6 @@ async fn read_all(r: Readers) -> Result<()> {
                 }
                 m => m,
             };
-            if input_stat_at.elapsed() >= Duration::from_secs(1) {
-                if input_events > 0 || stale_batches > 0 {
-                    crate::trace::line(
-                        "input",
-                        format!("每秒到达输入事件 {input_events}，晚到丢弃批次 {stale_batches}"),
-                    );
-                }
-                input_stat_at = Instant::now();
-                input_events = 0;
-                stale_batches = 0;
-            }
             let r = aux(m);
             let Some(r) = r else { continue };
             if control_tx.send(r).await.is_err() {
@@ -865,6 +869,8 @@ async fn read_all(r: Readers) -> Result<()> {
         r = bulk => r,
         r = dgrams => r,
         r = mic => r,
+        // 永不结束：每秒打一行输入统计（见上面的 `tick`）
+        never = tick => match never {},
     }
 }
 
