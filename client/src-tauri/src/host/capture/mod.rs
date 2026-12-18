@@ -860,12 +860,23 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
                     pacer.set_fps(fps);
                     #[cfg(windows)]
                     if let Source::Display(index) = &source {
+                        // 软件显示驱动（Microsoft Basic Render Driver）上换采集器无效：
+                        // DWM 本身就只能产出个位数的新画面，反复重开只会多几次闪屏。
                         basic_render = dxgi::monitor_info(*index)
-                            .map(|m| m.adapter.contains("Microsoft Basic Render Driver"))
+                            .map(|m| m.2.contains("Microsoft Basic Render Driver"))
                             .unwrap_or(false);
+                        if basic_render {
+                            airhand_link::trace::line(
+                                "cap",
+                                format!("第 {index} 路 使用软件显示驱动：不再尝试切换采集器"),
+                            );
+                        }
                     }
                     #[cfg(windows)]
-                    if matches!(&source, Source::Display(_)) && prefer_wgc && !c.is_wgc() {
+                    if let Source::Display(index) = &source
+                        && prefer_wgc
+                        && !c.is_wgc()
+                    {
                         // open 内部已经退回 DXGI：同步真实状态，不能在下一次停滞时误以为 WGC 也失败了。
                         prefer_wgc = false;
                         wgc_unavailable = true;
