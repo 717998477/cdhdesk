@@ -46,7 +46,7 @@ use windows::Win32::Graphics::Dxgi::{
     DXGI_OUTPUT_DESC, IDXGIAdapter, IDXGIAdapter1, IDXGIDevice, IDXGIFactory1, IDXGIOutput1,
     IDXGIOutput5, IDXGIOutputDuplication, IDXGIResource,
 };
-use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITORINFO};
+use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, HMONITOR, MONITORINFO};
 use windows::Win32::UI::WindowsAndMessaging::{
     CURSOR_SHOWING, CURSOR_SUPPRESSED, CURSORINFO, GetCursorInfo,
 };
@@ -443,6 +443,20 @@ pub fn displays() -> Result<Vec<DisplayInfo>> {
             }
         })
         .collect())
+}
+
+/// WGC 按显示器采集要用的句柄，以及帧池应该建在哪块显卡上。
+/// 返回值带显卡名：无头虚拟机常见的 Microsoft Basic Render Driver 上优先走 WGC。
+pub(super) fn monitor_info(index: u8) -> Result<(HMONITOR, u64, String)> {
+    let outs = outputs()?;
+    let o = outs
+        .get(index as usize)
+        .ok_or_else(|| anyhow!("display {index} doesn't exist"))?;
+    Ok((
+        o.desc.Monitor,
+        adapter_luid(&o.adapter)?,
+        adapter_desc(&o.adapter),
+    ))
 }
 
 const DESKTOP_FORMATS: [DXGI_FORMAT; 2] =

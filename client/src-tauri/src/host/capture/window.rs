@@ -5,7 +5,7 @@ mod helper;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use airhand_proto::session::{AppWindow, ApplicationState};
 use anyhow::{Context, Result, ensure};
@@ -92,6 +92,14 @@ pub(super) fn open(target: Arc<Target>) -> Result<Box<dyn Capturer>> {
     } else {
         Ok(Box::new(WindowCapture::open(target, None)?))
     }
+}
+
+/// 无头虚拟机 / 基本渲染驱动上的整屏采集。
+/// DXGI 桌面复制在这类机器上会只剩零星几帧，WGC 由系统图形捕获管线主动取画面。
+/// SYSTEM 服务进程不能激活 WGC，这种身份仍走原来的 DXGI / GDI 路径。
+pub(super) fn open_display(index: u8) -> Result<Box<dyn Capturer>> {
+    ensure!(!crate::winsvc::is_agent(), "WGC requires a user process");
+    Ok(Box::new(MonitorCapture::open(index)?))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -355,6 +363,70 @@ impl WindowCapture {
     }
 }
 
+struct MonitorCapture {
+    index: u8,
+    item: GraphicsCaptureItem,
+    stream: CaptureStream,
+    device: IDirect3DDevice,
+    source: Arc<D3dSource>,
+    size: SizeInt32,
+    closed: Arc<AtomicBool>,
+    closed_token: i64,
+    resized: bool,
+    stat_at: Instant,
+    stat_new: u32,
+    stat_none: u32,
+    _runtime: Runtime,
+}
+
+impl MonitorCapture {
+    fn open(index: u8) -> Result<Self> {
+        let runtime = Runtime::init()?;
+        ensure!(desktop::user_desktop(), "the user desktop is unavailable");
+        let (monitor, luid, adapter) = dxgi::monitor_info(index)?;
+        let factory = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()
+            .context("IGraphicsCaptureItemInterop")?;
+        let item: GraphicsCaptureItem =
+            unsafe { factory.CreateForMonitor(monitor) }.context("CreateForMonitor")?;
+        let size = item.Size()?;
+        check_size(size)?;
+        let source = source(Some(luid))?;
+        let device: IDirect3DDevice = unsafe {
+            CreateDirect3D11DeviceFromDXGIDevice(&source.device().cast::<IDXGIDevice>()?)?.cast()?
+        };
+        let closed = Arc::new(AtomicBool::new(false));
+        let closed_flag = closed.clone();
+        let closed_token =
+            item.Closed(&TypedEventHandler::<_, IInspectable>::new(move |_, _| {
+                closed_flag.store(true, Ordering::Release);
+                Ok(())
+            }))?;
+        let stream = CaptureStream::start(&device, &item, size)?;
+        airhand_link::trace::line(
+            "wgc",
+            format!(
+                "第 {index} 路 打开 Windows 图形采集，{adapter}，{}×{}",
+                size.Width, size.Height
+            ),
+        );
+        Ok(Self {
+            index,
+            item,
+            stream,
+            device,
+            source,
+            size,
+            closed,
+            closed_token,
+            resized: false,
+            stat_at: Instant::now(),
+            stat_new: 0,
+            stat_none: 0,
+            _runtime: runtime,
+        })
+    }
+}
+
 struct CaptureStream {
     session: GraphicsCaptureSession,
     pool: Direct3D11CaptureFramePool,
@@ -488,6 +560,89 @@ impl Capturer for WindowCapture {
             frame,
             ..Default::default()
         })
+    }
+}
+
+impl MonitorCapture {
+    fn copy_next(
+        &mut self,
+        timeout: Duration,
+        pool: &mut FramePool,
+    ) -> Result<Option<Arc<super::Frame>>> {
+        if self.closed.load(Ordering::Acquire) {
+            anyhow::bail!("the monitor capture item was closed");
+        }
+        if self.stream.arrived.recv_timeout(timeout).is_err() {
+            if self.resized {
+                self.resized = false;
+                self.stream = CaptureStream::start(&self.device, &self.item, self.size)?;
+            }
+            return Ok(None);
+        }
+        let Ok(mut frame) = self.stream.pool.TryGetNextFrame() else {
+            return Ok(None);
+        };
+        if self.stream.arrived.try_recv().is_ok()
+            && let Ok(new) = self.stream.pool.TryGetNextFrame()
+        {
+            frame = new;
+        }
+        let size = frame.ContentSize()?;
+        if size.Width <= 0 || size.Height <= 0 {
+            return Ok(None);
+        }
+        if size != self.size {
+            check_size(size)?;
+            frame.Close()?;
+            self.stream.pool.Recreate(&self.device, FORMAT, 2, size)?;
+            self.size = size;
+            self.resized = true;
+            return Ok(None);
+        }
+        let (w, h) = (size.Width as u32, size.Height as u32);
+        let access: IDirect3DDxgiInterfaceAccess = frame.Surface()?.cast()?;
+        let tex: ID3D11Texture2D = unsafe { access.GetInterface()? };
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        unsafe { tex.GetDesc(&mut desc) };
+        ensure!(
+            (desc.Width, desc.Height) == (w, h),
+            "unexpected capture texture size"
+        );
+        self.resized = false;
+        copy_frame(pool, &self.source, &tex, w, h).map(Some)
+    }
+}
+
+impl Capturer for MonitorCapture {
+    fn next(&mut self, timeout: Duration, pool: &mut FramePool, _: bool) -> Result<CaptureUpdate> {
+        let frame = self.copy_next(timeout, pool)?;
+        if frame.is_some() {
+            self.stat_new += 1;
+        } else {
+            self.stat_none += 1;
+        }
+        if self.stat_at.elapsed() >= Duration::from_secs(1) {
+            airhand_link::trace::line(
+                "wgc",
+                format!(
+                    "第 {} 路 图形采集出帧 {} 无变化 {}",
+                    self.index, self.stat_new, self.stat_none
+                ),
+            );
+            self.stat_at = Instant::now();
+            self.stat_new = 0;
+            self.stat_none = 0;
+        }
+        Ok(CaptureUpdate {
+            frame,
+            ..Default::default()
+        })
+    }
+}
+
+impl Drop for MonitorCapture {
+    fn drop(&mut self) {
+        let _ = self.item.RemoveClosed(self.closed_token);
     }
 }
 

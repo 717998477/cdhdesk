@@ -704,7 +704,7 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
                 }
             }
             #[cfg(windows)]
-            let mode = if prefer_gdi { "GDI 截图" } else { "桌面复制" };
+            let mode = if prefer_gdi { "GDI 截图" } else { "自动" };
             #[cfg(not(windows))]
             let mode = "系统采集";
             airhand_link::trace::line(
@@ -722,7 +722,10 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
         #[cfg(windows)]
         if let Source::Display(_) = source {
             if prefer_gdi && gdi_since.is_some_and(|t| t.elapsed() > Duration::from_secs(60)) {
-                info!(screen = index, "retrying desktop duplication after a minute of GDI capture");
+                info!(
+                    screen = index,
+                    "retrying desktop duplication after a minute of GDI capture"
+                );
                 prefer_gdi = false;
                 gdi_since = None;
                 silent = 0;
@@ -756,11 +759,6 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
                 }
             }) {
                 Ok(c) => {
-                    #[cfg(windows)]
-                    airhand_link::trace::line(
-                        "cap",
-                        format!("第 {index} 路 打开采集：{}", if prefer_gdi { "GDI 截图" } else { "桌面复制" }),
-                    );
                     failures = 0;
                     fps = shared.max_fps();
                     pacer.set_fps(fps);
@@ -866,10 +864,7 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
                 }
                 // 常见于：分辨率变化、UAC/锁屏导致的桌面切换、显卡驱动重置
                 info!(screen = index, "capture interrupted, reopening: {e:#}");
-                airhand_link::trace::line(
-                    "cap",
-                    format!("第 {index} 路 采集中断，重开：{e:#}"),
-                );
+                airhand_link::trace::line("cap", format!("第 {index} 路 采集中断，重开：{e:#}"));
                 cap = None;
                 // 池里的纹理属于旧的设备，重新打开之后用不上了（会话还拿着的帧不受影响）
                 pool = FramePool::default();
@@ -924,18 +919,46 @@ fn open(
     if prefer_gdi || crate::host::desktop::input_is_secure() {
         crate::host::desktop::follow();
         info!(screen = index, "secure desktop, using GDI capture");
-        return Ok(Box::new(gdi::GdiCapturer::open(index)?));
+        let c = gdi::GdiCapturer::open(index)?;
+        airhand_link::trace::line("cap", format!("第 {index} 路 打开采集：GDI 截图"));
+        return Ok(Box::new(c));
+    }
+    // 无头虚拟机常由 Microsoft Basic Render Driver 输出。实测传文件后它的 DXGI 桌面复制会
+    // 持续 AcquireNextFrame 超时，即使启用虚拟显示器也一样；这类输出优先用 WGC。
+    // WGC 必须在登录用户的进程里激活，SYSTEM 服务身份不能走这条路。
+    if !crate::winsvc::is_agent()
+        && let Ok((_, _, adapter)) = dxgi::monitor_info(index)
+        && adapter.contains("Basic Render")
+    {
+        match window::open_display(index) {
+            Ok(c) => return Ok(c),
+            Err(e) => {
+                airhand_link::trace::line(
+                    "wgc",
+                    format!("第 {index} 路 Windows 图形采集打不开，回退桌面复制：{e:#}"),
+                );
+                warn!(
+                    screen = index,
+                    "WGC unavailable, using desktop duplication: {e:#}"
+                );
+            }
+        }
     }
     // 桌面复制要求会话里挂着显示器、桌面在合成：无头虚拟机、断开之后没人接回来的远程桌面会话都不满足。
     // 打不开就退回 GDI 截图，控制端至少能看到画面，不会一直黑屏
     match dxgi::DxgiCapturer::open(index) {
-        Ok(c) => Ok(Box::new(c)),
+        Ok(c) => {
+            airhand_link::trace::line("cap", format!("第 {index} 路 打开采集：桌面复制"));
+            Ok(Box::new(c))
+        }
         Err(e) => {
             warn!(
                 screen = index,
                 "desktop duplication unavailable, using GDI capture: {e:#}"
             );
-            Ok(Box::new(gdi::GdiCapturer::open(index)?))
+            let c = gdi::GdiCapturer::open(index)?;
+            airhand_link::trace::line("cap", format!("第 {index} 路 打开采集：GDI 截图"));
+            Ok(Box::new(c))
         }
     }
 }
