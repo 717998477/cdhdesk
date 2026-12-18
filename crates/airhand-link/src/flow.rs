@@ -154,7 +154,10 @@ static BULK_EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock
 pub fn note_bulk() {
     let zero = *BULK_EPOCH.get_or_init(std::time::Instant::now);
     let us = std::time::Instant::now().duration_since(zero).as_micros() as u64;
-    BULK_AT.store(us, std::sync::atomic::Ordering::Relaxed);
+    let previous = BULK_AT.swap(us, std::sync::atomic::Ordering::Relaxed);
+    if previous == 0 || us.saturating_sub(previous) > 1_500_000 {
+        crate::trace::line("bulk", "文件/磁盘大块数据开始通过链路");
+    }
 }
 
 /// 最近 1.5 秒里有没有大块数据在路上

@@ -597,6 +597,7 @@ async fn send_file(
     write(s, Bytes::copy_from_slice(&req.fetch.to_le_bytes())).await?;
     let mut sealer = inner.keys.sealer(req.fetch);
     let mut pos = req.offset;
+    crate::trace::line("lane", format!("发文件开始：{} 字节", req.size));
     let paused = offer.paused.clone();
     let served = offer.served.clone();
     while pos < req.size {

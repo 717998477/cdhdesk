@@ -146,18 +146,17 @@ impl GdiCapturer {
     }
 }
 
-/// 看门狗复核：DXGI/WGC 没给新帧时，屏幕到底是真的静止，还是采集器漏掉了更新？
-/// 只比较 BGR：GDI 的 DIB 和 DXGI 对 alpha 字节的填写不一致，不能把 alpha 差异当成画面变化。
-pub fn differs_from(index: u8, previous: &Frame) -> Result<bool> {
+/// 看门狗复核：DXGI 没给新帧时，屏幕到底是真的静止，还是采集器漏掉了更新？
+/// 必须比较同一路 GDI 的两个时刻：不同采集器的光标、色彩转换和 alpha 可能不同，
+/// 直接拿 GDI 和 DXGI 比会把固定的格式差异误判成画面一直在变化。
+pub fn screen_changing(index: u8) -> Result<bool> {
     let probe = GdiCapturer::open(index)?;
-    let current = probe.grab()?;
-    if (probe.width, probe.height) != (previous.width, previous.height) {
-        return Ok(true);
-    }
-    let previous = previous.pixels()?;
-    Ok(current
+    let before = probe.grab()?;
+    std::thread::sleep(Duration::from_millis(150));
+    let after = probe.grab()?;
+    Ok(before
         .chunks_exact(4)
-        .zip(previous.chunks_exact(4))
+        .zip(after.chunks_exact(4))
         .any(|(a, b)| a[..3] != b[..3]))
 }
 

@@ -150,6 +150,10 @@ async fn save_file_to(
             .unwrap_or_default()
     ));
     let mut file = offer.open(entry.path.clone(), entry.size, entry.mtime);
+    airhand_link::trace::line(
+        "bulk",
+        format!("收文件开始：{}，{} 字节", target.display(), entry.size),
+    );
     let mut out = tokio::fs::File::create(&part).await.map_err(io)?;
     // 一次要 1MiB（4 块）：块越大，每条请求的固定开销越不显眼
     let mut buf = vec![0u8; CHUNK * 4];
@@ -176,6 +180,7 @@ async fn save_file_to(
     out.flush().await.map_err(io)?;
     drop(out);
     tokio::fs::rename(&part, target).await.map_err(io)?;
+    airhand_link::trace::line("bulk", format!("收文件结束：{}", target.display()));
     log(&format!("双栏：存好了 {}", target.display()));
     Ok(1)
 }

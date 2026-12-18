@@ -682,9 +682,9 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
     /// 这台机器已经尝试过 WGC、但实际只能回退 DXGI：本次采集中不再反复激活 WGC。
     #[cfg(windows)]
     let mut wgc_unavailable = false;
-    /// 最近一幅原始画面，供停滞看门狗用 GDI 复核“真静止”还是“漏帧”。
+    /// 是否软件显示驱动。这个驱动上反复换采集器已经证明无效，只会重开闪屏。
     #[cfg(windows)]
-    let mut last_raw: Option<Arc<Frame>> = None;
+    let mut basic_render = false;
     /// 退回截屏的时刻：截屏只是保底，过一阵要再试一次桌面复制（画面静止几秒就退成截屏的话，
     /// 一直用截屏会一直慢——每 15ms 全屏截一次再逐像素比，帧率和 CPU 都差得多）
     #[cfg(windows)]
@@ -718,16 +718,19 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
                 let stuck_timeouts = timeouts.saturating_sub(last_timeouts);
                 last_timeouts = timeouts;
                 let wgc_alive = prefer_wgc && stat_active > 0;
-                if !wgc_alive && (stat_new == 0 || stuck_timeouts >= 3) && !prefer_gdi {
+                if !basic_render
+                    && !wgc_alive
+                    && (stat_new == 0 || stuck_timeouts >= 3)
+                    && !prefer_gdi
+                {
                     starved += 1;
                 } else {
                     starved = 0;
                 }
                 if starved == 2 {
-                    // 静止桌面同样没有新帧、同样 AcquireNextFrame 超时，不能只凭计数重开。
-                    // 用另一路 GDI 截当前屏幕，与最近交付的原始帧比较；只有内容确实变了才认定采集器漏帧。
-                    let changed = match &last_raw {
-                        Some(raw) if index == 0 => match gdi::differs_from(index, raw) {
+                    // 用同一路 GDI 比较相隔 150 ms 的两张截图，避免跨采集器的固定像素差异造成误判。
+                    let changed = if index == 0 {
+                        match gdi::screen_changing(index) {
                             Ok(changed) => changed,
                             Err(e) => {
                                 airhand_link::trace::line(
@@ -736,9 +739,9 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
                                 );
                                 false
                             }
-                        },
-                        // GDI 兜底只支持整块桌面；其他显示器没有上一帧时保留原恢复逻辑。
-                        _ => true,
+                        }
+                    } else {
+                        true
                     };
                     if !changed {
                         starved = 0;
@@ -856,6 +859,12 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
                     fps = shared.max_fps();
                     pacer.set_fps(fps);
                     #[cfg(windows)]
+                    if let Source::Display(index) = &source {
+                        basic_render = dxgi::monitor_info(*index)
+                            .map(|m| m.adapter.contains("Microsoft Basic Render Driver"))
+                            .unwrap_or(false);
+                    }
+                    #[cfg(windows)]
                     if matches!(&source, Source::Display(_)) && prefer_wgc && !c.is_wgc() {
                         // open 内部已经退回 DXGI：同步真实状态，不能在下一次停滞时误以为 WGC 也失败了。
                         prefer_wgc = false;
@@ -926,12 +935,8 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
                 if let Some(f) = u.frame.as_ref().or(u.drawn.as_ref()) {
                     pacer.done(f.captured);
                 }
-                #[cfg(windows)]
-                if let Some(frame) = &u.frame {
-                    last_raw = Some(frame.clone());
-                }
                 // 不再单独按“几秒没有新帧”重开：静止桌面本来就没有新帧。
-                // 是否漏帧统一由上面的每秒统计 + GDI 真实内容复核判断。
+                // 是否漏帧统一由上面的每秒统计 + 同一路 GDI 的连续截图复核判断。
                 if u.frame.is_some()
                     || u.drawn.is_some()
                     || u.cursor_visibility.is_some()

@@ -806,6 +806,10 @@ async fn read_all(r: Readers) -> Result<()> {
         let _ = confirm.send(());
         // 这一串过时的输入已经换成了一个"释放所有按键"
         let mut released = false;
+        // 和画面日志对齐：上传期间到底是输入没到了，还是到了但被过期策略丢掉。
+        let mut input_stat_at = Instant::now();
+        let mut input_events = 0u32;
+        let mut stale_batches = 0u32;
         while let Some(m) = next_msg::<ControllerMsg>(&mut control, SessionLane::Control).await? {
             express.heard();
             let m = match m {
@@ -817,11 +821,17 @@ async fn read_all(r: Readers) -> Result<()> {
                 ControllerMsg::Input { t, events } => {
                     let stale = clock.lock().unwrap().stale(t, Instant::now());
                     if !stale {
+                        input_events += events.len() as u32;
                         released = false;
                         ControllerMsg::Input { t, events }
                     } else {
+                        stale_batches += 1;
                         if !released {
                             warn!(session_id, "dropping input that arrived too late");
+                            crate::trace::line(
+                                "input",
+                                "输入晚到超过 2 秒，开始丢弃过期的拖动/按键事件",
+                            );
                         }
                         let late = late_input(events, released);
                         released = true;
@@ -831,6 +841,17 @@ async fn read_all(r: Readers) -> Result<()> {
                 }
                 m => m,
             };
+            if input_stat_at.elapsed() >= Duration::from_secs(1) {
+                if input_events > 0 || stale_batches > 0 {
+                    crate::trace::line(
+                        "input",
+                        format!("每秒到达输入事件 {input_events}，晚到丢弃批次 {stale_batches}"),
+                    );
+                }
+                input_stat_at = Instant::now();
+                input_events = 0;
+                stale_batches = 0;
+            }
             let r = aux(m);
             let Some(r) = r else { continue };
             if control_tx.send(r).await.is_err() {
