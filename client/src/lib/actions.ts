@@ -321,8 +321,18 @@ export function setTrayAvailable(available: boolean) {
   tray = available;
 }
 
+/**
+ * 按 × 关到托盘、从托盘再打开也要密码：设置里"最小化时自动锁定"管的是"窗口不见了"这件事，
+ * 不管是按 − 收进任务栏还是按 × 收到托盘
+ */
+function lockIfHidden() {
+  const lock = store.get().lock;
+  if (lock?.enabled && lock.hasPassword && lock.onMinimize) store.setLocked(true);
+}
+
 /** 把窗口藏起来（有托盘时才算数，见 [`hide_console`]） */
 function hideWindow() {
+  lockIfHidden();
   void api.frame?.hide();
 }
 

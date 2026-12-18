@@ -572,9 +572,10 @@ impl Source {
         max_short: u16,
         draw: bool,
         prefer_gdi: bool,
+        prefer_wgc: bool,
     ) -> Result<Box<dyn Capturer>> {
         match self {
-            Self::Display(i) => open(*i, fps, max_short, draw, prefer_gdi),
+            Self::Display(i) => open(*i, fps, max_short, draw, prefer_gdi, prefer_wgc),
             #[cfg(windows)]
             Self::Window(target) => window::open(target.clone()),
             #[cfg(target_os = "linux")]
@@ -643,6 +644,9 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
     let mut secure = crate::host::desktop::input_is_secure();
     #[cfg(windows)]
     let mut prefer_gdi = false;
+    /// 桌面复制停住时先试 Windows 图形采集（WGC）：它不依赖 DWM 合成队列，无头虚拟机上也能出画面
+    #[cfg(windows)]
+    let mut prefer_wgc = false;
     #[cfg(windows)]
     let mut silent = 0u32;
     /// 退回截屏的时刻：截屏只是保底，过一阵要再试一次桌面复制（画面静止几秒就退成截屏的话，
@@ -665,6 +669,9 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
     let mut last_starve: Option<Instant> = None;
     #[cfg(windows)]
     let mut last_frame = Instant::now();
+    /// 上一次看过的累计取帧超时数（见 [dxgi::timeouts]）
+    #[cfg(windows)]
+    let mut last_timeouts = dxgi::timeouts();
     while !shared.stop.load(Ordering::Acquire) {
         if stat_at.elapsed() >= Duration::from_secs(1) {
             // 桌面复制一整秒一个新画面都没给：合成停了。AcquireNextFrame 这时只会一直超时，
@@ -672,7 +679,12 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
             // 先让线程回到输入桌面（会话被切走时旧句柄绑在旧桌面上），再重建复制句柄。
             #[cfg(windows)]
             {
-                if stat_new == 0 && !prefer_gdi {
+                // 合成停摆的实况是"每秒好几次取帧超时 + 零星一两帧新画面"，只看"这一秒零新帧"
+                // 永远等不到，所以超时也一起算
+                let timeouts = dxgi::timeouts();
+                let stuck_timeouts = timeouts.saturating_sub(last_timeouts);
+                last_timeouts = timeouts;
+                if (stat_new == 0 || stuck_timeouts >= 3) && !prefer_gdi {
                     starved += 1;
                 } else {
                     starved = 0;
@@ -684,10 +696,18 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
                     // 不行再退 GDI。整个过程在卡住后 2 秒内自动发生，不用断开重连。
                     crate::host::power::wake_display();
                     airhand_link::trace::line("cap", "合成停滞：先叫醒显示器");
-                    if restarted {
+                    if restarted && !prefer_wgc {
+                        // 重开句柄也不管用：换成不依赖合成队列的图形采集，先保证画面流畅
                         airhand_link::trace::line(
                             "cap",
-                            "重开后合成还是停着：改用 GDI 截图，先保证有画面",
+                            "重开后合成还是停着：改用 Windows 图形采集（不依赖合成）",
+                        );
+                        prefer_wgc = true;
+                        restarted = false;
+                    } else if restarted {
+                        airhand_link::trace::line(
+                            "cap",
+                            "图形采集也不行：改用 GDI 截图，先保证有画面",
                         );
                         prefer_gdi = true;
                         gdi_since = Some(Instant::now());
@@ -704,7 +724,13 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
                 }
             }
             #[cfg(windows)]
-            let mode = if prefer_gdi { "GDI 截图" } else { "自动" };
+            let mode = if prefer_gdi {
+                "GDI 截图"
+            } else if prefer_wgc {
+                "图形采集"
+            } else {
+                "自动"
+            };
             #[cfg(not(windows))]
             let mode = "系统采集";
             airhand_link::trace::line(
@@ -752,6 +778,15 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
                 #[cfg(windows)]
                 {
                     prefer_gdi
+                }
+                #[cfg(not(windows))]
+                {
+                    false
+                }
+            }, {
+                #[cfg(windows)]
+                {
+                    prefer_wgc
                 }
                 #[cfg(not(windows))]
                 {
@@ -913,6 +948,7 @@ fn open(
     _max_short: u16,
     _cursor: bool,
     prefer_gdi: bool,
+    prefer_wgc: bool,
 ) -> anyhow::Result<Box<dyn Capturer>> {
     // 登录界面、锁屏、UAC 确认框在安全桌面 `Winlogon` 上：那边没有合成，桌面复制要么打不开、要么一帧都不给
     // （看着就是黑屏、1fps），所以直接截屏。登录进去之后桌面变了，采集循环会重新挑一次（见 capture_loop）
@@ -926,10 +962,10 @@ fn open(
     // 无头虚拟机常由 Microsoft Basic Render Driver 输出。实测传文件后它的 DXGI 桌面复制会
     // 持续 AcquireNextFrame 超时，即使启用虚拟显示器也一样；这类输出优先用 WGC。
     // WGC 必须在登录用户的进程里激活，SYSTEM 服务身份不能走这条路。
-    if !crate::winsvc::is_agent()
-        && let Ok((_, _, adapter)) = dxgi::monitor_info(index)
-        && adapter.contains("Basic Render")
-    {
+    let adapter = dxgi::monitor_info(index)
+        .map(|(_, _, a)| a)
+        .unwrap_or_default();
+    if prefer_wgc || adapter.contains("Basic Render") {
         match window::open_display(index) {
             Ok(c) => return Ok(c),
             Err(e) => {
@@ -970,6 +1006,7 @@ fn open(
     _max_short: u16,
     _cursor: bool,
     _prefer_gdi: bool,
+    _prefer_wgc: bool,
 ) -> anyhow::Result<Box<dyn Capturer>> {
     anyhow::ensure!(
         !super::wayland::active(),
@@ -985,6 +1022,7 @@ fn open(
     max_short: u16,
     cursor: bool,
     _prefer_gdi: bool,
+    _prefer_wgc: bool,
 ) -> anyhow::Result<Box<dyn Capturer>> {
     Ok(Box::new(sck::SckCapturer::open(
         index, fps, max_short, cursor,
@@ -998,6 +1036,7 @@ fn open(
     _max_short: u16,
     _cursor: bool,
     _prefer_gdi: bool,
+    _prefer_wgc: bool,
 ) -> anyhow::Result<Box<dyn Capturer>> {
     anyhow::bail!("screen capture isn't supported on this platform yet")
 }

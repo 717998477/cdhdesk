@@ -1044,8 +1044,10 @@ impl Platform for Desktop {
             shown: view.iter().map(|v| v.display).collect(),
             // 每个显示器一路：采集、编码各是各的（硬件编码器同时开不了那么多时自己退回软件编码）
             streams: MAX_STREAMS,
-            // 双栏下载：装上 Roots 了才能按对面给的路径建公告（见 host::DesktopRoots）
-            pane_ask: self.files.as_ref().is_some_and(|f| f.can_serve_paths()),
+            // 双栏下载：桌面被控端一定有 host::DesktopRoots（见 Desktop::new），只要有文件通道就能按
+            // 对面给的路径建公告。这里不能再问 can_serve_paths()：它在 Hello 时可能还没装上，
+            // 报 false 会让控制端以为"对面版本太老"，双栏下载和上传就都卡住了
+            pane_ask: self.files.is_some(),
         }))?;
         // 门户的屏幕列表要等本机用户选好才有，先发 Hello，不让授权对话框阻塞握手。
         #[cfg(target_os = "linux")]

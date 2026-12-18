@@ -367,8 +367,15 @@ pub fn upload(
             report(0, "failed", Some("这些文件读不了".into()));
             return;
         };
+        note(&format!(
+            "双栏：第 {id} 个复制 → 已公告 {} 项 / {} 字节，等对面来取",
+            names.len(),
+            total
+        ));
         report(0, "running", None);
         let mut held: Option<bool> = None;
+        // 上一次看到的已发字节：公告被顶掉时用它收尾（见下面 served() 为空的处理）
+        let mut last = 0u64;
         // 对面一张嘴都没动过就说明它没接（版本太老、路径不合规矩）：等这么久就报失败
         let mut idle = 0u32;
         loop {
@@ -392,9 +399,20 @@ pub fn upload(
                 );
             }
             let Some(done) = files.served(clip) else {
-                // 公告被换掉了（又发了一批）：这一条就到这儿
+                // 公告没了：又发了一批把它顶掉，或者对面已经取完、发的一边收尾了。
+                // 不能不出声地 return（界面会一直停在 0%），按已经发出去的字节收尾
+                if last > 0 || total == 0 {
+                    report(last, "done", None);
+                } else {
+                    report(
+                        0,
+                        "failed",
+                        Some("对面没有接收这个文件（对面可能不让写，或者版本太老）".into()),
+                    );
+                }
                 return;
             };
+            last = done;
             report(done, if want { "paused" } else { "running" }, None);
             if done == 0 && !want {
                 idle += 1;

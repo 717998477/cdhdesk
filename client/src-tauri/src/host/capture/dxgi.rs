@@ -504,6 +504,15 @@ pub struct DxgiCapturer {
     stat_ms: u64,
 }
 
+/// 累计的 `AcquireNextFrame` 超时次数。合成停摆时它每秒涨好几次，采集循环据此判断
+/// "桌面复制卡住了"——只看"这一秒有没有新画面"会被零星一两帧糊过去（见 `capture_loop`）
+static TIMEOUTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// 到此刻为止累计超时了几次（只在同一进程里有意义，看差值）
+pub fn timeouts() -> u64 {
+    TIMEOUTS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 impl DxgiCapturer {
     fn log_stats(&mut self) {
         if self.stat_at.elapsed() < Duration::from_secs(1) {
@@ -717,6 +726,7 @@ impl Capturer for DxgiCapturer {
             self.stat_ms += started.elapsed().as_millis() as u64;
             if e.code() == DXGI_ERROR_WAIT_TIMEOUT {
                 self.stat_timeout += 1;
+                TIMEOUTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 return Ok(CaptureUpdate::default());
             }
             airhand_link::trace::line("dxgi", format!("取帧出错：{e}"));
