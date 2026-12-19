@@ -46,12 +46,7 @@ const DEPTH: usize = 32;
 /// 攒到这个窗口再让 `write` 等，前后连续的块就能一起在路上跑。
 // 一次攒这么多块（8 块 1MiB = 8MiB 一个来回）：64MiB 那种大批在一条大块通道上排队，
 // 只要有一帧晚到就是十几秒没回答、整批超时、文件静默缺块
-// 0.6.28：32 → 48MiB——同一批还在路上时下一批就能凑够、先发出去（见 WRITE_PIPE）
-const WRITE_WINDOW: usize = 48 * 1024 * 1024;
-
-/// 同一条背写线程同时允许几批在路上（0.6.28）。以前一条线程发完一批要等整批回答才凑下一批：
-/// 一个文件只落一条线程，批与批之间链路是空的（实测 ~83–90 MB/s，比双栏互传的 900+ Mbps 慢一截）
-const WRITE_PIPE: usize = 2;
+const WRITE_WINDOW: usize = 32 * 1024 * 1024;
 
 /// 背写线程收到第一块之后先等这么久，把这一瞬间攒下来的块凑成一批一起发（一批就是一个来回）。
 /// Windows 一块只有 1 MiB，一个来回 27 ms 就只有 300 Mbps；凑满 32 块就是一个来回 32 MiB
@@ -68,9 +63,7 @@ const WRITE_THREADS: usize = 4;
 
 /// 一次读拆成多大的小块并发去要。一块 1MiB 单独发回来要 178ms（实测，折下来才 5.5MB/s），
 /// 拆成 4 块 256KiB 一起要，回来的是同样多字节但几个请求同时在跑
-// 0.6.28：256 → 512KiB（协议上限 READ_MAX = 1MiB）：同样一段 4MiB 只要 8 条请求，
-// 大块通道上的帧数少一半、一批能多搬一倍
-const READ_CHUNK: usize = 512 * 1024;
+const READ_CHUNK: usize = 256 * 1024;
 /// 一次多取最多几块（8MiB）：来回一次能搬多少由它和 RTT 决定。大文件顺序读时 span 会一路涨到这里，
 /// 路上同时在跑的请求就多了（被控端 `MAX_OPS` 是 32，DEPTH 也是 32，对得上）
 // 一次最多抓 8 块（2MiB）：32 块 8MiB 那种突发会把大块通道排满，画面的帧就排在后面了
@@ -225,7 +218,7 @@ pub struct Handle {
     closed: AtomicBool,
     /// 写背写（只有可写的文件才有）：顺序写进来的块先攒着，不一条一条等来回
     write: Option<Arc<HandleWrite>>,
-    /// 上一次多取的那一段（最多 4MiB）：调用方一次只要 256KiB，只发一条就永远是一个来回一条，
+    /// 上一次多取的那一段（最多 1MiB）：调用方一次只要 256KiB，只发一条就永远是一个来回一条，
     /// 实测 45ms 一条、5.5MB/s；多取 4 块一起发，后面的读直接用这里的
     readahead: Mutex<Option<Readahead>>,
     /// 下一段取几块：顺序读时一段一段翻倍（2 → 4 → 8），随机读（图标、小文件）就停在 2 块
@@ -307,33 +300,10 @@ impl WriteBack {
         for lane in 0..WRITE_THREADS {
             let (tx, rx) = mpsc::channel::<Job>();
             txs.push(Mutex::new(tx));
-            // 这条线程上同时有几批在路上（最多 WRITE_PIPE）：一批发出去之后不等它回答，接着攒下一批
-            let gate: Arc<(Mutex<usize>, std::sync::Condvar)> = Arc::new((
-                Mutex::new(0usize),
-                std::sync::Condvar::new(),
-            ));
             let _ = std::thread::Builder::new()
                 .name(format!("disk-writeback-{lane}"))
                 .spawn(move || {
-                loop {
-                    // 先等到有空位再攒批（等的时候后面的块先攒在通道里，一次凑满 24 块）
-                    {
-                        let (lock, cv) = &*gate;
-                        let mut slots = lock.lock().unwrap();
-                        while *slots >= WRITE_PIPE {
-                            slots = cv.wait(slots).unwrap();
-                        }
-                        *slots += 1;
-                    }
-                    let first = match rx.recv() {
-                        Ok(j) => j,
-                        Err(_) => {
-                            let (lock, cv) = &*gate;
-                            *lock.lock().unwrap() -= 1;
-                            cv.notify_all();
-                            break;
-                        }
-                    };
+                while let Ok(first) = rx.recv() {
                     let mut jobs = vec![first];
                     // 攒一小会儿：调用方一块一块地给，等不到就直接发（别把小块写拖成慢的）
                     let until = std::time::Instant::now() + WRITE_LINGER;
@@ -349,11 +319,6 @@ impl WriteBack {
                         }
                     }
                     let n = jobs.len();
-                    // 发这一批（等回答、重试、记账、收尾）放出去做：这边马上回去攒下一批
-                    let gate_done = gate.clone();
-                    let _ = std::thread::Builder::new()
-                        .name("disk-writebatch".into())
-                        .spawn(move || {
                     let bytes: usize = jobs.iter().map(|j| j.data.len()).sum();
                     let msgs = |jobs: &[Job]| -> Vec<DiskMsg> {
                         jobs.iter()
@@ -421,10 +386,6 @@ impl WriteBack {
                             jobs[0].offset
                         ));
                     }
-                    let (lock, cv) = &*gate_done;
-                    *lock.lock().unwrap() -= 1;
-                    cv.notify_all();
-                        });
                 }
                 });
         }
