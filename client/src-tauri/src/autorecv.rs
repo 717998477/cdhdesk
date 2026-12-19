@@ -62,6 +62,9 @@ pub fn attach_into(offer: RemoteOffer, dest: Vec<String>) {
         return;
     };
     log(&format!("双栏：存到 {}", base.display()));
+    // 告诉控制端"收下了"：它那边在等这个公告的 Ready 才不再扣住输入（见 airhand_link Controller::input）。
+    // 以前这里没回，控制端一直以为公告还没放好，之后所有输入每 1 秒才放出一批，画面/光标一秒动一下
+    offer.ready();
     tauri::async_runtime::spawn(async move {
         match save_to(&offer, &base).await {
             Ok(n) => log(&format!("双栏：存完了 {n} 个，在 {}", base.display())),

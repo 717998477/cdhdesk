@@ -252,6 +252,7 @@ async fn a_folder_travels_on_paste() {
     let provider = Arc::new(LocalFs::new(&[dir.clone(), t.0.join("note.txt")]));
     let clip = pair.giver.offer(provider).unwrap();
     assert!(pair.giver.awaiting_ready());
+    assert_eq!(pair.giver.pending_clip(), Some(clip));
     let offer = next_offer(&mut pair).await;
     assert_eq!(offer.clip(), clip);
     assert!(offer.is_current());
@@ -263,6 +264,7 @@ async fn a_folder_travels_on_paste() {
     offer.ready();
     assert!(pair.giver.await_ready(Duration::from_secs(5)).await);
     assert!(!pair.giver.awaiting_ready());
+    assert_eq!(pair.giver.pending_clip(), None);
 
     let tree = offer.list(&p(&["photos"]), true).await.unwrap();
     let paths: Vec<_> = tree.iter().map(|e| (e.path.join("/"), e.kind)).collect();

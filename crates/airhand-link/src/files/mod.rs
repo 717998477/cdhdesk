@@ -253,6 +253,11 @@ impl Files {
         self.0.pending.borrow().is_some()
     }
 
+    /// 本机还在等对方放好的那个公告的编号（[`Self::awaiting_ready`] 是哪一个）
+    pub fn pending_clip(&self) -> Option<u32> {
+        *self.0.pending.borrow()
+    }
+
     /// 对方的剪贴板换成了文字：它之前的公告不再是最新的（[`RemoteOffer::is_current`]；正在读的照样读完）
     pub fn remote_cleared(&self) {
         fetch::cleared(&self.0);

@@ -484,6 +484,8 @@ struct SessionHandle {
     disk: disk::DiskClient,
     /// 本机刚公告了文件、对方还没放好时扣住的输入（见 [`ControllerService::command`] 的输入）
     held: Arc<Mutex<Option<VecDeque<ControllerMsg>>>>,
+    /// 等满 [`HOLD_INPUT`] 也没等到“放好了”的那个公告编号（0 = 没有）：同一个公告不再扣输入
+    hold_given_up: Arc<AtomicU32>,
     /// 被控端剪贴板里最新的文件（网页版、Android 从这里取，见 [`ControllerService::remote_files`]）
     remote: Arc<Mutex<Option<RemoteOffer>>>,
 }
@@ -828,6 +830,7 @@ impl ControllerService {
                 files,
                 disk,
                 held: Arc::default(),
+                hold_given_up: Arc::default(),
                 remote,
             },
         );
@@ -1033,15 +1036,32 @@ impl ControllerService {
             q.push_back(msg);
             return Ok(());
         }
-        if !s.files.awaiting_ready() {
+        // 本机刚公告了文件、被控端还没回"放好了"：先扣住等它（最多 HOLD_INPUT）。
+        // 同一个公告等满一次没等到就记下来不再等：被控端要是始终不回 Ready（比如双栏直存那条路以前就没回），
+        // 输入会永远被攒成 1 秒一批再整批放出，光标一秒动一下，看上去像整台电脑卡死
+        let pending = s
+            .files
+            .pending_clip()
+            .filter(|&clip| s.hold_given_up.load(Ordering::Relaxed) != clip);
+        let Some(clip) = pending else {
             drop(held);
             return s.tx.send(msg);
-        }
+        };
         *held = Some(VecDeque::from([msg]));
         let (files, held, tx) = (s.files.clone(), s.held.clone(), s.tx.clone());
+        let give_up = s.hold_given_up.clone();
         self.inner.rt.spawn(async move {
             if !files.await_ready(HOLD_INPUT).await {
+                give_up.store(clip, Ordering::Relaxed);
+                crate::trace::line(
+                    "ctl",
+                    format!(
+                        "被控端 {} ms 内没回“文件放好了”（公告 {clip}）：这个公告不再扣输入，直接发出",
+                        HOLD_INPUT.as_millis()
+                    ),
+                );
                 debug!(
+                    clip,
                     "the host didn't confirm the clipboard files in time, sending the input anyway"
                 );
             }
