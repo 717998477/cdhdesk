@@ -1,7 +1,7 @@
 [package]
 name = "airhand"
 description = "Airhand remote desktop client (controller and host in one program)"
-version = "0.6.29"
+version = "0.6.30"
 edition = "2024"
 license = "MIT"
 default-run = "airhand"
@@ -140,6 +140,8 @@ dirs = "7"
 # USB 摄像头以及 Windows 的 USB 键鼠、麦克风共用这个 dock（见 src/host/dock.rs）。
 [target.'cfg(any(windows, target_os = "linux"))'.dependencies]
 airhand-dock = { git = "https://github.com/sqlpxc/airhand-dock", tag = "v0.5.0" }
+# 真彩模式：只有直接采集 BGRA 的被控端才提供 AV1 High（4:4:4）。
+libaom-sys = { version = "0.18.1", default-features = false, features = ["av1_encoder"] }
 
 # Linux 被控端：X11（MIT-SHM 采集 + DAMAGE 变化检测 + XFIXES 光标/剪贴板 + XTEST 注入），
 # 声音用 PulseAudio（PipeWire 的 pipewire-pulse 同样适用）监听默认输出设备。
@@ -178,12 +180,12 @@ block2 = "0.6"
 dispatch2 = "0.3"
 objc2-foundation = { version = "0.3", default-features = false, features = [
   "std", "NSArray", "NSDictionary", "NSError", "NSFileManager", "NSGeometry", "NSLocale", "NSObject",
-  "NSProcessInfo", "NSString", "NSURL", "NSValue",
+  "NSProcessInfo", "NSString", "NSURL", "NSValue", "NSNotification", "NSOperation", "block2",
 ] }
 # NSAlert 等：卸载时的确认对话框（src/uninstall.rs），NSApplication、NSButton 这些 Tauri 本来就打开了
 objc2-app-kit = { version = "0.3", default-features = false, features = [
   "std", "NSAlert", "NSApplication", "NSButton", "NSColor", "NSControl", "NSCursor", "NSGraphics", "NSGraphicsContext",
-  "NSImage", "NSImageRep", "NSOpenPanel", "NSPanel", "NSPasteboard", "NSResponder", "NSSavePanel", "NSScreen", "NSView", "NSWindow", "objc2-core-foundation",
+  "NSImage", "NSImageRep", "NSOpenPanel", "NSPanel", "NSPasteboard", "NSResponder", "NSSavePanel", "NSScreen", "NSView", "NSWindow", "NSWorkspace", "objc2-core-foundation",
   "objc2-core-graphics",
 ] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = [
