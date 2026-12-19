@@ -297,6 +297,11 @@ impl Sender {
         let ControllerMsg::Input { t, mut events } = msg else {
             return self.send_one(msg);
         };
+        let now_ms = crate::probe::now_ms();
+        let prev = crate::probe::CTL_LAST_SEND_MS.swap(now_ms, Ordering::Relaxed);
+        if prev != 0 && now_ms > prev {
+            crate::probe::CTL_SEND_GAP_MAX.fetch_max(now_ms - prev, Ordering::Relaxed);
+        }
         let raw = events.len() as u32;
         InputEvent::coalesce(&mut events);
         if events.is_empty() {
@@ -525,6 +530,10 @@ impl Receiver {
             .0
             .mail
             .recv(|m| {
+                if let Some(i) = m.items().next() {
+                    let age = i.meta.at.elapsed().as_millis() as u64;
+                    crate::probe::CTL_OLDEST_MAX.fetch_max(age, Ordering::Relaxed);
+                }
                 // 最早的输入已经过时：排着的输入全都丢掉（后面的也是在网络卡住时攒下的）
                 if m.items()
                     .find(|i| i.meta.kind.is_input())

@@ -21,6 +21,12 @@ pub static CTL_TAKEN: AtomicU64 = AtomicU64::new(0);
 pub static CTL_TAKEN_BYTES: AtomicU64 = AtomicU64::new(0);
 /// 控制端写任务等下一帧等了多久（毫秒）
 pub static CTL_WAIT_MS: AtomicU64 = AtomicU64::new(0);
+/// 控制端界面相邻两次「给输入」之间最长的间隔（毫秒）：区分"每分钟都有、零零散散"还是"一成串挤在一起"
+pub static CTL_SEND_GAP_MAX: AtomicU64 = AtomicU64::new(0);
+/// 控制端界面最近一次「给输入」的时刻（`now_ms`）
+pub static CTL_LAST_SEND_MS: AtomicU64 = AtomicU64::new(0);
+/// 写任务取走时，这一帧（连同和它合并的那批）已经在队列里排了多久（毫秒，取最大值）
+pub static CTL_OLDEST_MAX: AtomicU64 = AtomicU64::new(0);
 /// `write_lane` 往 QUIC 写帧：帧数、字节数、总毫秒、单帧最长毫秒
 pub static WR_FRAMES: AtomicU64 = AtomicU64::new(0);
 pub static WR_BYTES: AtomicU64 = AtomicU64::new(0);
@@ -36,6 +42,12 @@ fn take(a: &AtomicU64) -> u64 {
     a.swap(0, Relaxed)
 }
 
+/// 本进程启动以来的毫秒数（只用来量探针读数）
+pub fn now_ms() -> u64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
+}
+
 /// 取出并清零一串计数器（一个 `ctlw:` 行用）
 pub struct CtlTick {
     pub queued: u64,
@@ -45,6 +57,8 @@ pub struct CtlTick {
     pub taken: u64,
     pub taken_bytes: u64,
     pub wait_ms: u64,
+    pub send_gap_max: u64,
+    pub oldest_max: u64,
     pub wr_frames: u64,
     pub wr_bytes: u64,
     pub wr_ms: u64,
@@ -61,6 +75,8 @@ impl CtlTick {
             taken: take(&CTL_TAKEN),
             taken_bytes: take(&CTL_TAKEN_BYTES),
             wait_ms: take(&CTL_WAIT_MS),
+            send_gap_max: take(&CTL_SEND_GAP_MAX),
+            oldest_max: take(&CTL_OLDEST_MAX),
             wr_frames: take(&WR_FRAMES),
             wr_bytes: take(&WR_BYTES),
             wr_ms: take(&WR_MS),
