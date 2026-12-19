@@ -330,9 +330,13 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
     case "close":
       ws?.close(1013, m.reason);
       return;
-    case "send":
-      send(m.text);
+    case "send": {
+      let text = m.text;
+      // 探针：界面发来的输入命令带上 Worker 真正交给 WebSocket 的时刻（见 controller 的 Command::Input）
+      if (text.startsWith('{"cmd":"input"')) text = text.slice(0, -1) + ',"wat":' + Date.now() + "}";
+      send(text);
       return;
+    }
     case "binary":
       fileQueue.push(m.data);
       pumpFiles();

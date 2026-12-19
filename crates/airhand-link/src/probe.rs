@@ -27,6 +27,10 @@ pub static CTL_SEND_GAP_MAX: AtomicU64 = AtomicU64::new(0);
 pub static CTL_LAST_SEND_MS: AtomicU64 = AtomicU64::new(0);
 /// 写任务取走时，这一帧（连同和它合并的那批）已经在队列里排了多久（毫秒，取最大值）
 pub static CTL_OLDEST_MAX: AtomicU64 = AtomicU64::new(0);
+/// 输入命令自从控制台主线程发出（`at`），到进了控制端命令队列，最久隔了多久（毫秒）
+pub static CTL_MAIN_AGE_MAX: AtomicU64 = AtomicU64::new(0);
+/// 输入命令自从控制台 Worker 交给 WebSocket（`wat`），到进了控制端命令队列，最久隔了多久（毫秒）
+pub static CTL_WORKER_AGE_MAX: AtomicU64 = AtomicU64::new(0);
 /// `write_lane` 往 QUIC 写帧：帧数、字节数、总毫秒、单帧最长毫秒
 pub static WR_FRAMES: AtomicU64 = AtomicU64::new(0);
 pub static WR_BYTES: AtomicU64 = AtomicU64::new(0);
@@ -40,6 +44,26 @@ pub static RX_HELD: AtomicU64 = AtomicU64::new(0);
 
 fn take(a: &AtomicU64) -> u64 {
     a.swap(0, Relaxed)
+}
+
+/// 界面发来的时刻（Unix 毫秒）到现在的间隔：两条各记一个最大值（见 [`CtlTick`]）
+pub fn note_input_times(at: Option<u64>, wat: Option<u64>) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    if let Some(at) = at
+        && now >= at
+        && now - at < 60_000
+    {
+        CTL_MAIN_AGE_MAX.fetch_max(now - at, Relaxed);
+    }
+    if let Some(wat) = wat
+        && now >= wat
+        && now - wat < 60_000
+    {
+        CTL_WORKER_AGE_MAX.fetch_max(now - wat, Relaxed);
+    }
 }
 
 /// 本进程启动以来的毫秒数（只用来量探针读数）
@@ -59,6 +83,8 @@ pub struct CtlTick {
     pub wait_ms: u64,
     pub send_gap_max: u64,
     pub oldest_max: u64,
+    pub main_age_max: u64,
+    pub worker_age_max: u64,
     pub wr_frames: u64,
     pub wr_bytes: u64,
     pub wr_ms: u64,
@@ -77,6 +103,8 @@ impl CtlTick {
             wait_ms: take(&CTL_WAIT_MS),
             send_gap_max: take(&CTL_SEND_GAP_MAX),
             oldest_max: take(&CTL_OLDEST_MAX),
+            main_age_max: take(&CTL_MAIN_AGE_MAX),
+            worker_age_max: take(&CTL_WORKER_AGE_MAX),
             wr_frames: take(&WR_FRAMES),
             wr_bytes: take(&WR_BYTES),
             wr_ms: take(&WR_MS),

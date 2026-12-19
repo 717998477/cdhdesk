@@ -1339,7 +1339,7 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(r.id, None);
-        let Call::Session(Command::Input { sid: 1, events }) = r.call else {
+        let Call::Session(Command::Input { sid: 1, events, .. }) = r.call else {
             panic!("{:?}", r.call)
         };
         assert_eq!(

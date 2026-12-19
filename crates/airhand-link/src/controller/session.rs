@@ -731,7 +731,7 @@ pub(super) async fn run(
             crate::trace::line(
                 "ctlw",
                 format!(
-                    "队列排入 {} 条，写任务取走 {} 条（{} 字节）｜丢弃 {} 条（{} 个事件）｜等队列 {} ms｜界面给输入的相邻最长间隔 {} ms｜取走时队列里最久的排了 {} ms｜写 QUIC {} 帧 {} 字节 用时 {} ms（最长 {} ms）｜队列还剩 {} 条｜{}｜中转 RTT {} ms cwnd {} 丢 {} 拥塞 {}",
+                    "队列排入 {} 条，写任务取走 {} 条（{} 字节）｜丢弃 {} 条（{} 个事件）｜等队列 {} ms｜界面给输入的相邻最长间隔 {} ms｜取走时队列里最久的排了 {} ms｜主线程发出→入队 最长 {} ms｜Worker 发出→入队 最长 {} ms｜写 QUIC {} 帧 {} 字节 用时 {} ms（最长 {} ms）｜队列还剩 {} 条｜{}｜中转 RTT {} ms cwnd {} 丢 {} 拥塞 {}",
                     p.queued,
                     p.taken,
                     p.taken_bytes,
@@ -740,6 +740,8 @@ pub(super) async fn run(
                     p.wait_ms,
                     p.send_gap_max,
                     p.oldest_max,
+                    p.main_age_max,
+                    p.worker_age_max,
                     p.wr_frames,
                     p.wr_bytes,
                     p.wr_ms,

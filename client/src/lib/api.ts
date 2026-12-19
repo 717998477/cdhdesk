@@ -751,7 +751,7 @@ export type InputEvent =
 
 /** 对会话的操作，与 airhand_link::controller::Command 对应（JSON 以 cmd 区分） */
 export type Command =
-  | { cmd: "input"; sid: number; events: InputEvent[] }
+  | { cmd: "input"; sid: number; events: InputEvent[]; at?: number; wat?: number }
   | { cmd: "settings"; sid: number; settings: QualitySettings }
   /** 请被控端马上给第 stream 路画面编一个关键帧（不写是第 0 路） */
   | { cmd: "keyframe"; sid: number; stream?: number }

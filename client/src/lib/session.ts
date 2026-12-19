@@ -480,7 +480,7 @@ export class RemoteSession implements GamepadTarget {
           if (!events.some((e) => e.type === "releaseAll")) return;
           events = [{ type: "releaseAll" }];
         }
-        if (this.sid !== null) this.command({ cmd: "input", sid: this.sid, events });
+        if (this.sid !== null) this.command({ cmd: "input", sid: this.sid, events, at: Date.now() });
       },
       locate,
     );

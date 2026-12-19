@@ -96,6 +96,8 @@ fn commands() -> Vec<(Value, Command)> {
                     InputEvent::MouseDelta { dx: 1, dy: 2 },
                     InputEvent::ReleaseAll,
                 ],
+                at: None,
+                wat: None,
             },
         ),
         (

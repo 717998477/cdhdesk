@@ -212,6 +212,12 @@ pub enum Command {
     Input {
         sid: u32,
         events: Vec<InputEvent>,
+        /// 界面（主线程）发出这条命令的时刻（Unix 毫秒）：只给 `ctlw:` 探针量延迟用，老界面不带
+        #[serde(default)]
+        at: Option<u64>,
+        /// 控制台 Worker 真正交给 WebSocket 的时刻（Unix 毫秒）：同上
+        #[serde(default)]
+        wat: Option<u64>,
     },
     Settings {
         sid: u32,
@@ -837,7 +843,15 @@ impl ControllerService {
     /// 执行界面的命令
     pub fn command(&self, cmd: Command) -> Result<(), Problem> {
         let msg = match cmd {
-            Command::Input { sid, events } => return self.input(sid, queue::input(events)),
+            Command::Input {
+                sid,
+                events,
+                at,
+                wat,
+            } => {
+                crate::probe::note_input_times(at, wat);
+                return self.input(sid, queue::input(events));
+            }
             Command::Settings { sid, settings } => {
                 (sid, ControllerMsg::Settings(settings.sanitized()))
             }

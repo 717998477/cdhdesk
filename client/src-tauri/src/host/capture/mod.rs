@@ -705,6 +705,10 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
     /// 上一次看过的累计取帧超时数（见 [dxgi::timeouts]）
     #[cfg(windows)]
     let mut last_timeouts = dxgi::timeouts();
+    /// 上一次叫醒显示器的时刻（一整秒没有新画面时定时叫醒：熄屏/显示器关了电源时桌面复制只剩超时，
+    /// GDI 复核也是静止的黑屏，上面那段不会叫）
+    #[cfg(windows)]
+    let mut wake_at: Option<Instant> = None;
     /// 被控机整机 / 本程序 / dwm 的 CPU 占用（每 2 秒一行 `sys:`，见 [`crate::host::vitals`]）
     #[cfg(windows)]
     let mut vitals = crate::host::vitals::Vitals::new();
@@ -789,6 +793,22 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
                         cap = None;
                         pool = FramePool::default();
                     }
+                }
+                // 息屏（显示器关了电源、显示器被拔掉）时桌面复制只剩取帧超时，GDI 复核也只是静止的黑画面，
+                // 上面那段的"画面有更新才叫醒"永远不成立，于是一直黑屏，直到别的远控软件点亮显示器。
+                // 连着一整秒一个新画面都没有就定时叫醒显示器：第一次马上叫，之后 30 秒一次（不刷日志）。
+                if matches!(source, Source::Display(_)) && stat_new == 0 {
+                    let due = wake_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(30));
+                    if due {
+                        wake_at = Some(Instant::now());
+                        crate::host::power::wake_display();
+                        airhand_link::trace::line(
+                            "cap",
+                            format!("第 {index} 路 一整秒没有新画面：叫醒显示器（如已亮着则是桌面静止）"),
+                        );
+                    }
+                } else {
+                    wake_at = None;
                 }
             }
             #[cfg(windows)]
