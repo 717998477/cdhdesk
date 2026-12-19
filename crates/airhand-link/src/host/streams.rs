@@ -798,17 +798,22 @@ async fn read_all(r: Readers) -> Result<()> {
     };
     // 每秒一行 `input:`：不管有没有输入都输出（0 也要看到），才能和画面、文件传输在同一时间轴上对齐
     let input_stat = Arc::new((AtomicU32::new(0), AtomicU32::new(0)));
+    let pending = control_tx.clone();
     let tick = {
         let stat = input_stat.clone();
         async move {
             loop {
                 tokio::time::sleep(Duration::from_secs(1)).await;
+                let rx = crate::probe::RxTick::take();
                 crate::trace::line(
                     "input",
                     format!(
-                        "每秒到达输入事件 {}，晚到丢弃批次 {}",
+                        "每秒到达输入事件 {}，晚到丢弃批次 {}｜请求信箱还剩 {}/{} 槽{}",
                         stat.0.swap(0, Ordering::Relaxed),
-                        stat.1.swap(0, Ordering::Relaxed)
+                        stat.1.swap(0, Ordering::Relaxed),
+                        pending.capacity(),
+                        pending.max_capacity(),
+                        rx.suffix()
                     ),
                 );
             }

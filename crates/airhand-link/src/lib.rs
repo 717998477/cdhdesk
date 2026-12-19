@@ -56,6 +56,7 @@ pub mod pane;
 #[cfg(feature = "client")]
 pub mod paths;
 #[cfg(feature = "client")]
+mod probe;
 mod problem;
 #[cfg(feature = "client")]
 mod queue;

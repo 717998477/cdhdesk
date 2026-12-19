@@ -667,6 +667,7 @@ pub(super) async fn run(
     // 队列失败了（排满了不能丢的命令）写任务就结束
     let overflow = tx.clone();
     let bulk_paths = paths.clone();
+    let probe_paths = paths.clone();
     let writer = async move {
         write_lane(send, rx, sealer, Some(paths)).await?;
         anyhow::ensure!(!overflow.failed(), "controller command queue overflow");
@@ -704,6 +705,51 @@ pub(super) async fn run(
             tick.tick().await;
             // 队列失败了、会话结束了：写任务会结束会话
             let _ = pads_tx.refresh_pads();
+        }
+    };
+    // 每秒一行 `ctlw:`：命令队列和写任务到底走到哪一步了（见 crate::probe）
+    let probe = async move {
+        let mut tick = tokio::time::interval(Duration::from_secs(1));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tick.tick().await;
+            let p = crate::probe::CtlTick::take();
+            let relay = probe_paths.relay().stats();
+            let direct = match probe_paths.direct() {
+                Some(c) => {
+                    let s = c.stats();
+                    format!(
+                        "直连在：RTT {} ms cwnd {} 丢 {} 拥塞 {}",
+                        s.path.rtt.as_millis(),
+                        s.path.cwnd,
+                        s.path.lost_packets,
+                        s.path.congestion_events
+                    )
+                }
+                None => "直连无".to_string(),
+            };
+            crate::trace::line(
+                "ctlw",
+                format!(
+                    "队列排入 {} 条，写任务取走 {} 条（{} 字节）｜丢弃 {} 条（{} 个事件）｜等队列 {} ms｜写 QUIC {} 帧 {} 字节 用时 {} ms（最长 {} ms）｜队列还剩 {} 条｜{}｜中转 RTT {} ms cwnd {} 丢 {} 拥塞 {}",
+                    p.queued,
+                    p.taken,
+                    p.taken_bytes,
+                    p.dropped,
+                    p.dropped_events,
+                    p.wait_ms,
+                    p.wr_frames,
+                    p.wr_bytes,
+                    p.wr_ms,
+                    p.wr_max_ms,
+                    p.queue_len,
+                    direct,
+                    relay.path.rtt.as_millis(),
+                    relay.path.cwnd,
+                    relay.path.lost_packets,
+                    relay.path.congestion_events
+                ),
+            );
         }
     };
     // 反向共享磁盘：控制端自己的盘给被控端挂（请求由被控端发，这里答）
@@ -1294,6 +1340,7 @@ pub(super) async fn run(
         () = camera_writer => Ok(()),
         () = notices => Ok(()),
         () = pads => Ok(()),
+        () = probe => Ok(()),
         r = disk_pump => r,
         r = writer => r.and(Err(Problem::SessionEnded.into())),
         r = bulk_writer => r.and(Err(Problem::SessionEnded.into())),

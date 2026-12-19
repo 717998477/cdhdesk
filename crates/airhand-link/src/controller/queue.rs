@@ -65,6 +65,8 @@ struct Meta {
     t: u64,
     /// 这条输入拔掉了哪几个手柄（第 `i` 位是第 `i` 个）：丢掉它时要另外告诉被控端（见 [`drop_input`]）
     removed: u8,
+    /// 这条输入里带了多少个事件（只给 probe 计数用）
+    events: u32,
 }
 
 /// 按着的手柄隔这么久再告诉被控端一次（见 [`Pads`]）：网络卡过之后，最多这么久被控端就又知道它按着了
@@ -228,8 +230,15 @@ fn drop_input(m: &mut Mail<Meta>, pads: &Mutex<Pads>) -> usize {
         .items()
         .filter(|i| i.meta.kind.is_input())
         .fold(0, |r, i| r | i.meta.removed);
+    let events: u64 = m
+        .items()
+        .filter(|i| i.meta.kind.is_input())
+        .map(|i| i.meta.events as u64)
+        .sum();
     let dropped = m.retain(|i| !i.meta.kind.is_input());
     if dropped > 0 {
+        crate::probe::CTL_DROPPED.fetch_add(dropped as u64, Ordering::Relaxed);
+        crate::probe::CTL_DROPPED_EVENTS.fetch_add(events, Ordering::Relaxed);
         let mut events = vec![InputEvent::ReleaseAll];
         events.extend(
             (0..MAX_GAMEPADS)
@@ -249,6 +258,7 @@ fn drop_input(m: &mut Mail<Meta>, pads: &Mutex<Pads>) -> usize {
                 at: Instant::now(),
                 t,
                 removed,
+                events: 0,
             },
         );
     }
@@ -451,12 +461,17 @@ impl Sender {
             ControllerMsg::Input { events, .. } => removed_pads(events),
             _ => 0,
         };
+        let events = match msg {
+            ControllerMsg::Input { events, .. } => events.len() as u32,
+            _ => 0,
+        };
         let mut meta = Meta {
             kind,
             delta,
             at: Instant::now(),
             t,
             removed,
+            events,
         };
         // 移动只和紧挨着的移动合并（队尾只会是输入或命令，确认这类状态不在队列里）；手柄只和紧挨着的、
         // 同一个手柄按钮一样的状态合并
@@ -493,6 +508,8 @@ impl Sender {
             before: None,
             meta,
         });
+        crate::probe::CTL_QUEUED.fetch_add(1, Ordering::Relaxed);
+        crate::probe::CTL_QUEUE_LEN.store(m.items().count() as u64, Ordering::Relaxed);
         if let ControllerMsg::Input { events, .. } = msg {
             self.0.pads.lock().unwrap().saw(events);
         }
@@ -503,7 +520,9 @@ impl Sender {
 impl Receiver {
     /// 写任务要发的下一帧；队列失败了、会话结束了时为 `None`
     pub async fn recv(&mut self) -> Option<Bytes> {
-        self.0
+        let started = Instant::now();
+        let out = self
+            .0
             .mail
             .recv(|m| {
                 // 最早的输入已经过时：排着的输入全都丢掉（后面的也是在网络卡住时攒下的）
@@ -518,7 +537,13 @@ impl Receiver {
                     );
                 }
             })
-            .await
+            .await;
+        crate::probe::CTL_WAIT_MS.fetch_add(started.elapsed().as_millis() as u64, Ordering::Relaxed);
+        if let Some(b) = &out {
+            crate::probe::CTL_TAKEN.fetch_add(1, Ordering::Relaxed);
+            crate::probe::CTL_TAKEN_BYTES.fetch_add(b.len() as u64, Ordering::Relaxed);
+        }
+        out
     }
 }
 

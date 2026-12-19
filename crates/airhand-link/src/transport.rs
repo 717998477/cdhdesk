@@ -70,7 +70,14 @@ pub async fn write_lane(
         if let Some(p) = &mirror {
             p.mirror(&sealed);
         }
+        let len = sealed.len() as u64;
+        let started = std::time::Instant::now();
         write_sealed(&mut send, sealed).await?;
+        let ms = started.elapsed().as_millis() as u64;
+        crate::probe::WR_FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        crate::probe::WR_BYTES.fetch_add(len, std::sync::atomic::Ordering::Relaxed);
+        crate::probe::WR_MS.fetch_add(ms, std::sync::atomic::Ordering::Relaxed);
+        crate::probe::WR_MAX_MS.fetch_max(ms, std::sync::atomic::Ordering::Relaxed);
     }
     send.finish()?;
     Ok(())

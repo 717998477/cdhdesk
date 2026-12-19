@@ -1,0 +1,112 @@
+//! 输入链路逐跳计数（0.6.23 定位"发完文件之后输入事件半路消失"用）。
+//!
+//! 控制端（`ctlw:` 行）记：命令队列排进/取走/丢弃了多少、写任务等队列多久、往 QUIC 写一帧用多久。
+//! 被控端（`input:` 行尾部）记：合并层从 QUIC 读到多少帧、交给会话多少帧、还压着多少帧，
+//! 以及会话请求信箱还剩几个槽位（`0` 说明会话主循环堵住了没在取）。
+//!
+//! 全部是 `Relaxed` 的计数器：只用来在日志里读数，不参与任何逻辑。
+
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+/// 排进控制端命令队列的消息数
+pub static CTL_QUEUED: AtomicU64 = AtomicU64::new(0);
+/// 排进之后控制端命令队列里一共排着多少条（最后一次排入时的快照）
+pub static CTL_QUEUE_LEN: AtomicU64 = AtomicU64::new(0);
+/// 控制端命令队列里丢掉的输入消息数（过时、队列满）
+pub static CTL_DROPPED: AtomicU64 = AtomicU64::new(0);
+/// 丢掉的那些消息里一共有多少个输入事件
+pub static CTL_DROPPED_EVENTS: AtomicU64 = AtomicU64::new(0);
+/// 控制端写任务从队列取走的帧数、字节数
+pub static CTL_TAKEN: AtomicU64 = AtomicU64::new(0);
+pub static CTL_TAKEN_BYTES: AtomicU64 = AtomicU64::new(0);
+/// 控制端写任务等下一帧等了多久（毫秒）
+pub static CTL_WAIT_MS: AtomicU64 = AtomicU64::new(0);
+/// `write_lane` 往 QUIC 写帧：帧数、字节数、总毫秒、单帧最长毫秒
+pub static WR_FRAMES: AtomicU64 = AtomicU64::new(0);
+pub static WR_BYTES: AtomicU64 = AtomicU64::new(0);
+pub static WR_MS: AtomicU64 = AtomicU64::new(0);
+pub static WR_MAX_MS: AtomicU64 = AtomicU64::new(0);
+/// 被控端合并层：从 QUIC 读到的帧数（其中直连来的）、交给会话的帧数、还压着等着前面的帧的
+pub static RX_READ: AtomicU64 = AtomicU64::new(0);
+pub static RX_READ_DIRECT: AtomicU64 = AtomicU64::new(0);
+pub static RX_DELIVERED: AtomicU64 = AtomicU64::new(0);
+pub static RX_HELD: AtomicU64 = AtomicU64::new(0);
+
+fn take(a: &AtomicU64) -> u64 {
+    a.swap(0, Relaxed)
+}
+
+/// 取出并清零一串计数器（一个 `ctlw:` 行用）
+pub struct CtlTick {
+    pub queued: u64,
+    pub queue_len: u64,
+    pub dropped: u64,
+    pub dropped_events: u64,
+    pub taken: u64,
+    pub taken_bytes: u64,
+    pub wait_ms: u64,
+    pub wr_frames: u64,
+    pub wr_bytes: u64,
+    pub wr_ms: u64,
+    pub wr_max_ms: u64,
+}
+
+impl CtlTick {
+    pub fn take() -> Self {
+        Self {
+            queued: take(&CTL_QUEUED),
+            queue_len: CTL_QUEUE_LEN.load(Relaxed),
+            dropped: take(&CTL_DROPPED),
+            dropped_events: take(&CTL_DROPPED_EVENTS),
+            taken: take(&CTL_TAKEN),
+            taken_bytes: take(&CTL_TAKEN_BYTES),
+            wait_ms: take(&CTL_WAIT_MS),
+            wr_frames: take(&WR_FRAMES),
+            wr_bytes: take(&WR_BYTES),
+            wr_ms: take(&WR_MS),
+            wr_max_ms: WR_MAX_MS.swap(0, Relaxed),
+        }
+    }
+}
+
+/// 取出并清零被控端合并层的计数器
+pub struct RxTick {
+    pub read: u64,
+    pub read_direct: u64,
+    pub delivered: u64,
+    pub held: u64,
+    pub wr_frames: u64,
+    pub wr_bytes: u64,
+    pub wr_ms: u64,
+    pub wr_max_ms: u64,
+}
+
+impl RxTick {
+    pub fn take() -> Self {
+        Self {
+            read: take(&RX_READ),
+            read_direct: take(&RX_READ_DIRECT),
+            delivered: take(&RX_DELIVERED),
+            held: RX_HELD.load(Relaxed),
+            wr_frames: take(&WR_FRAMES),
+            wr_bytes: take(&WR_BYTES),
+            wr_ms: take(&WR_MS),
+            wr_max_ms: WR_MAX_MS.swap(0, Relaxed),
+        }
+    }
+
+    /// 附在被控端 `input:` 行后面的一段
+    pub fn suffix(&self) -> String {
+        format!(
+            "｜合并层读到 {} 帧（直连 {}）交到会话 {} 帧，还压着 {}｜本端控制写出 {} 帧（{} 字节，写用时 {} ms，最长 {} ms）",
+            self.read,
+            self.read_direct,
+            self.delivered,
+            self.held,
+            self.wr_frames,
+            self.wr_bytes,
+            self.wr_ms,
+            self.wr_max_ms
+        )
+    }
+}

@@ -665,7 +665,14 @@ impl Merge {
         }
         match packet {
             Ok(Some((data, arrived))) => match &mut self.core {
-                Cores::Complete(c) => c.push(source.direct(), data, arrived)?,
+                Cores::Complete(c) => {
+                    crate::probe::RX_READ.fetch_add(1, Ordering::Relaxed);
+                    if source.direct() {
+                        crate::probe::RX_READ_DIRECT.fetch_add(1, Ordering::Relaxed);
+                    }
+                    c.push(source.direct(), data, arrived)?;
+                    crate::probe::RX_HELD.store(c.held.len() as u64, Ordering::Relaxed);
+                }
                 Cores::Video(v) => v.receive(source.direct(), data, arrived, gap)?,
             },
             end if source == Source::Relay => {
@@ -685,7 +692,10 @@ impl Merge {
     pub async fn next(&mut self) -> Result<Option<Frame>> {
         loop {
             match self.next_video().await? {
-                Some(Video::Frame(f)) => return Ok(Some(f)),
+                Some(Video::Frame(f)) => {
+                    crate::probe::RX_DELIVERED.fetch_add(1, Ordering::Relaxed);
+                    return Ok(Some(f));
+                }
                 Some(_) => {}
                 None => return Ok(None),
             }
