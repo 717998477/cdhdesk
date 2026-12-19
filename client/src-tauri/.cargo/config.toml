@@ -5,7 +5,7 @@ rustflags = ["-C", "target-feature=+crt-static"]
 [target.aarch64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static"]
 
-# 用 CMake 构建的 C 依赖（libopus）同样使用静态运行时（/MT），见 cmake/msvc-static-crt.cmake
+# 用 CMake 构建的 C 依赖（libopus、libaom）同样使用静态运行时（/MT），见 cmake/msvc-static-crt.cmake
 [env]
 CMAKE_TOOLCHAIN_FILE_x86_64_pc_windows_msvc = { value = "cmake/msvc-static-crt.cmake", relative = true }
 CMAKE_TOOLCHAIN_FILE_aarch64_pc_windows_msvc = { value = "cmake/msvc-static-crt.cmake", relative = true }

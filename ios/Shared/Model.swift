@@ -151,11 +151,16 @@ enum ExtensionOrientation: String, CaseIterable {
     case follow, landscape, portrait
 }
 
+enum ExtensionPosition: String, CaseIterable {
+    case left, right, above, below
+}
+
 struct ExtensionResolution: Hashable {
     let width: Int
     let height: Int
     // 仅本机使用，握手只发确定的像素数。
     var follow = false
+    var position = ExtensionPosition.right
     var landscape: Bool { width > height }
     var orientation: ExtensionOrientation { follow ? .follow : landscape ? .landscape : .portrait }
     var valid: Bool {
@@ -163,7 +168,7 @@ struct ExtensionResolution: Hashable {
     }
 
     func oriented(_ wide: Bool) -> Self {
-        wide == landscape ? self : Self(width: height, height: width, follow: follow)
+        wide == landscape ? self : Self(width: height, height: width, follow: follow, position: position)
     }
 
     func selecting(_ mode: ExtensionOrientation, screen: Self) -> Self {

@@ -16,6 +16,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use sha2::{Digest, Sha256};
 use tracing::{debug, warn};
 
 use super::{Asset, Channel, GhRelease, UpdateProblem, sum_of};
@@ -42,6 +43,9 @@ pub enum Target {
     /// Linux：用 deb 装的，这是装好的程序（`/usr/bin/airhand`）
     #[cfg(target_os = "linux")]
     Deb(PathBuf),
+    /// 测试重试流程，不实际运行安装包
+    #[cfg(test)]
+    Decline,
 }
 
 impl Target {
@@ -189,13 +193,52 @@ fn new_download_dir() -> std::io::Result<PathBuf> {
     Ok(dir)
 }
 
+/// 已经校验过的安装包。即使校验值来自 SHA256SUMS.txt，重试时也不用再联网取一次。
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Download {
+    pub(super) path: PathBuf,
+    asset: Asset,
+    expected: [u8; 32],
+}
+
+impl Download {
+    /// 用户上次没有授权：只复用同一个发布文件，而且要重新校验磁盘上的内容。
+    pub(super) fn reuse(self, asset: &Asset) -> Option<Self> {
+        let dir = self.path.parent()?;
+        if !dir.symlink_metadata().ok()?.is_dir() {
+            return None;
+        }
+        if self.asset == *asset && self.verify().unwrap_or(false) {
+            debug!("reusing {}", self.path.display());
+            return Some(self);
+        }
+        let _ = std::fs::remove_file(&self.path);
+        let _ = std::fs::remove_dir(dir);
+        None
+    }
+
+    fn verify(&self) -> std::io::Result<bool> {
+        let meta = self.path.symlink_metadata()?;
+        if !meta.is_file()
+            || meta.len() > MAX_SIZE
+            || (self.asset.size != 0 && meta.len() != self.asset.size)
+        {
+            return Ok(false);
+        }
+        let file = std::fs::File::open(&self.path)?;
+        let mut hasher = Sha256::new();
+        let read = std::io::copy(&mut file.take(meta.len() + 1), &mut hasher)?;
+        let got: [u8; 32] = hasher.finalize().into();
+        Ok(read == meta.len() && got == self.expected)
+    }
+}
+
 /// 下载 `asset`，边下边算 SHA-256，和发布时记下的对不上就不要。`progress(已收到, 总共)`
 pub(super) fn download(
     agent: &ureq::Agent,
     asset: &Asset,
     mut progress: impl FnMut(u64, u64),
-) -> Result<PathBuf, UpdateProblem> {
-    use sha2::{Digest, Sha256};
+) -> Result<Download, UpdateProblem> {
     let net = |e: ureq::Error| UpdateProblem::Network {
         detail: describe(e),
     };
@@ -265,7 +308,11 @@ pub(super) fn download(
         return Err(UpdateProblem::Corrupted);
     }
     debug!("downloaded {}", path.display());
-    Ok(path)
+    Ok(Download {
+        path,
+        asset: asset.clone(),
+        expected,
+    })
 }
 
 /// 删掉之前下载的文件（装完了就没用了），macOS 上还有换 App 时没删掉的旧 App
@@ -314,6 +361,8 @@ pub(super) fn install(target: &Target, file: &Path) -> Result<Done, UpdateProble
         Target::Manual => Err(UpdateProblem::Install {
             detail: "this copy of Airhand can't update itself".into(),
         }),
+        #[cfg(test)]
+        Target::Decline => Err(UpdateProblem::Declined),
         #[cfg(windows)]
         Target::WindowsAllUsers => windows::run_installer(file, true),
         #[cfg(windows)]
@@ -325,7 +374,7 @@ pub(super) fn install(target: &Target, file: &Path) -> Result<Done, UpdateProble
     }
 }
 
-/// 在浏览器里打开发布页面。只打开 GitHub 的地址
+/// 在浏览器里打开项目或发布页面。只打开 GitHub 的地址
 pub fn open_url(url: &str) {
     if !url.starts_with("https://github.com/") {
         return;

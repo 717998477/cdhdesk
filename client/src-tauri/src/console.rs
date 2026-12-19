@@ -1,6 +1,7 @@
 //! 控制台窗口（WebView）和控制端服务之间的 WebSocket。
 //!
-//! 协议和网页版一样（见 `airhand_link::console`）：画面、声音从 WebSocket 直接进到 WebView 的 Worker 里解码、绘制，
+//! 协议和网页版一样（见 `airhand_link::console`）：默认由 Worker 接收、解码和绘制。macOS 主窗口
+//! 可把压缩视频包直接交给本机播放器（见 `metal`），不经过 WebView。
 //! 命令按顺序到达，都不经过 Tauri 的 IPC（它的命令和 Channel 都要在主线程上来回，画面多了会挡住输入和确认）。
 //!
 //! * 只监听 127.0.0.1，控制台第一次要地址（`console_url` 命令）时才开始监听；
@@ -218,6 +219,10 @@ async fn connection(tcp: TcpStream, gate: Arc<Gate>, app: AppHandle) {
         session: session_guard(),
         // Windows：把对方的盘挂成本机的盘符（WinFsp）
         mount: crate::mount::mounter(),
+        #[cfg(target_os = "macos")]
+        video: crate::metal::output(&app),
+        #[cfg(not(target_os = "macos"))]
+        video: None,
     };
     let socket = ws
         .with(|m| future::ready(Ok::<_, tungstenite::Error>(to_tungstenite(m))))

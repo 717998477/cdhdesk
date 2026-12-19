@@ -143,6 +143,14 @@ struct SettingsView: View {
 
                 Section {
                     LabeledContent(L.t("version"), value: L.t("version_value", AppModel.version, Native.protocolVersion))
+                    if let project = URL(string: "https://github.com/sqlpxc/airhand") {
+                        Link(destination: project) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("GitHub").foregroundStyle(Theme.text)
+                                Text(project.absoluteString).font(.caption)
+                            }
+                        }
+                    }
                     if app.updater.enabled {
                         // 找到了新版本：打开发布页面（iOS 上只能从那里下载、重新签名后安装）；否则马上检查
                         Button {

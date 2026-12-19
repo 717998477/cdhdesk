@@ -35,8 +35,17 @@ import type { FromWorker, ToWorker } from "./console-worker";
 import type { Area, EnhanceLevel } from "./enhance";
 import ConsoleWorker from "./console-worker?worker";
 
+/** 仅桌面版主窗口，坐标相对 WebView 的宽高。 */
+export interface VideoRect { x: number; y: number; w: number; h: number }
+export type NativeVideoStatus =
+  | { state: "prepared" }
+  | { state: "ready"; width: number; height: number }
+  | { state: "stats"; decodeMs: number; presentedFps: number }
+  | { state: "failed" };
+
 /** 会话的画面在 Worker 里，它告诉主线程的 */
 export interface ViewOutput {
+  nativeVideo(generation: number, status: NativeVideoStatus): void;
   screenOutput(generation: number, state: import("./api").CameraState): void;
   /** 第 stream 路画面的大小（像素）变了 */
   size(stream: number, w: number, h: number, firstSeq?: number): void;
@@ -69,6 +78,7 @@ export interface MediaView {
   addCanvas(stream: number, canvas: HTMLCanvasElement, firstSeq?: number): void;
   /** 第 stream 路画面怎么显示：显示区域（设备像素；null = 1:1 显示）、画面增强的强度（见 enhance.ts） */
   setLayout(stream: number, area: Area | null, enhance: EnhanceLevel): void;
+  setNativeVideo(generation: number, rect: VideoRect | null, webDecoders?: Codec[]): void;
   /** 会话关掉了 */
   dispose(): void;
 }
@@ -77,6 +87,7 @@ type Incoming =
   | { type: "reply"; id: number; ok?: unknown; err?: Problem }
   | { type: "server"; state: ServerState }
   | { type: "event"; ch: number; event: SessionEvent }
+  | { type: "nativeVideo"; ch: number; generation: number; status: NativeVideoStatus }
   | { type: "hostOnline"; code: number }
   /** 被控端要这里复制的文件（见 files.ts）：列出目录 */
   | { type: "fileList"; req: number; path: string[] }
@@ -103,6 +114,7 @@ interface Pending {
 interface Chan {
   /** connect 返回之后才知道 */
   sid: number | null;
+  view: MediaView | null;
   onEvent: (ev: SessionEvent) => void;
 }
 
@@ -326,6 +338,16 @@ export class ConsoleLink {
       case "event":
         this.onEvent(msg.ch, msg.event);
         return;
+      case "nativeVideo": {
+        const view = this.chans.get(msg.ch)?.view;
+        if (!view) return;
+        // 如果要启用只有原生能解的格式，先按新格式发 settings，再让 Worker 请求关键帧。
+        this.views.get(view.id)?.nativeVideo(msg.generation, msg.status);
+        if (msg.status.state === "prepared") {
+          this.post({ t: "nativePrepared", id: view.id, ch: msg.ch, generation: msg.generation });
+        }
+        return;
+      }
       case "hostOnline":
         for (const l of this.onlineListeners) l(msg.code);
         return;
@@ -440,6 +462,7 @@ export class ConsoleLink {
         this.post({ t: "canvas", id, stream, canvas: offscreen, firstSeq }, [offscreen]);
       },
       setLayout: (stream, area, enhance) => this.post({ t: "layout", id, stream, area, enhance }),
+      setNativeVideo: (generation, rect, webDecoders) => this.post({ t: "nativeVideo", id, generation, rect, webDecoders }),
       dispose: () => {
         this.views.delete(id);
         this.post({ t: "drop", id });
@@ -455,7 +478,7 @@ export class ConsoleLink {
     clipboard: boolean,
   ): Promise<SessionInfo> {
     const ch = this.nextCh++;
-    const chan: Chan = { sid: null, onEvent };
+    const chan: Chan = { sid: null, view, onEvent };
     this.chans.set(ch, chan);
     // 先告诉 Worker 这个 ch 的画面画在哪里：会话的第一批数据可能比 connect 的回复先到（终端会话没有画面）
     if (view) this.post({ t: "bind", ch, id: view.id });

@@ -48,13 +48,27 @@ fn main() {
                 .file(curtain)
                 .file(annotation)
                 .compile("airhand_curtain");
+            let video = "src/metal/player.m";
+            println!("cargo:rerun-if-changed={video}");
+            cc::Build::new()
+                .std("gnu11")
+                .flag("-fobjc-arc")
+                .flag("-fblocks")
+                .file(video)
+                .compile("airhand_metal");
             awdl_helper();
             for framework in [
                 "AppKit",
                 "AVFAudio",
                 "CoreAudio",
                 "CoreGraphics",
+                "CoreMedia",
+                "CoreVideo",
                 "Foundation",
+                "Metal",
+                "MetalPerformanceShaders",
+                "QuartzCore",
+                "VideoToolbox",
             ] {
                 println!("cargo:rustc-link-lib=framework={framework}");
             }

@@ -86,8 +86,10 @@ import app.airhand.android.ui.EditTextDialog
 import app.airhand.android.ui.Logo
 import app.airhand.android.ui.Messages
 import app.airhand.android.ui.OsAvatar
+import app.airhand.android.ui.PROJECT_URL
 import app.airhand.android.ui.ServerPill
 import app.airhand.android.ui.languageName
+import app.airhand.android.ui.openProjectPage
 import app.airhand.android.ui.phone.validServer
 import app.airhand.android.ui.rememberAppLanguage
 import app.airhand.android.ui.session.SessionActivity
@@ -594,6 +596,8 @@ private fun TvSettings(onBack: () -> Unit) {
             stringResource(R.string.version_value, app.packageManager.getPackageInfo(app.packageName, 0).versionName ?: "", Native.protocolVersion()),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        Spacer(Modifier.height(12.dp))
+        TvKey(PROJECT_URL, wide = true) { openProjectPage(ctx) }
     }
 }
 

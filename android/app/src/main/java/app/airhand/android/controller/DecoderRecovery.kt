@@ -41,7 +41,6 @@ internal class DecodeWatchdog {
     private var observed = false
     private var probed = false
     private var inputs = 0
-    private var overflowed: Codec? = null
 
     /** 返回 true 表示要启动定时器；后来的包不能把截止时间往后推。 */
     fun input(now: Long): Boolean {
@@ -53,36 +52,29 @@ internal class DecodeWatchdog {
 
     fun progress() {
         observed = true
-        overflowed = null
         since = null
         inputs = 0
         probed = false
     }
 
-    fun check(now: Long): Action {
+    fun check(now: Long, queued: Boolean = false): Action {
+        // 旧帧的输出可能晚于新帧入队。若输入槽一直没归还，在途窗口满了就不会再来包，
+        // 不能因为那次 progress 而停止检查。短暂积压则不是解码失败的依据。
+        if (since == null && queued) input(now)
         val elapsed = now - (since ?: return Action.STOP)
         if (!probed && elapsed >= PROBE_MS) {
             probed = true
             return Action.PROBE
         }
         if (elapsed < TIMEOUT_MS) return Action.WAIT
-        if (!observed || inputs > 1) return Action.FAIL
+        if (!observed || inputs > 1 || queued) return Action.FAIL
         progress()
         return Action.STOP
     }
 
-    /** 排队溢出可能比超时快得多。第一次重建，连续两次没有进展就回退。 */
-    fun overflow(codec: Codec): Boolean {
-        val repeated = overflowed == codec
-        overflowed = codec
-        return repeated
-    }
-
-    fun reset(keepOverflow: Boolean = false) {
-        val last = overflowed
+    fun reset() {
         progress()
         observed = false
-        if (keepOverflow) overflowed = last
     }
 
     companion object {

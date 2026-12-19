@@ -102,12 +102,10 @@
 /* 同一条标题栏：切到设置或打开会话不再改变高度、缩进、品牌和按钮位置。 */
 .titlebar {
   background: color-mix(in oklab, var(--chrome) 72%, transparent);
-  box-shadow: 0 1px 18px rgb(2 15 31 / .06);
 }
 .titlebar .dot, .status-pill .dot, .device-sub .dot { box-shadow: 0 0 9px color-mix(in oklab, currentColor 20%, transparent); }
-.pill-btn.server.connected, .status-pill.good { color: var(--text-2); }
+.status-pill.good { color: var(--text-2); }
 .pill-btn.server:hover { box-shadow: inset 0 0 0 1px var(--border-2); }
-.win-btn svg { width: 13px; height: 13px; }
 .tab.active, .title-btn.on, .segmented button.active, .nav-item.active { color: var(--text); }
 .tab.active, .nav-item.active { isolation: isolate; font-weight: 640; }
 .tab.active::before, .nav-item.active::before {
@@ -121,7 +119,7 @@
 }
 .tab.active::before, .title-btn.on {
   background: var(--cap), var(--tint);
-  box-shadow: var(--edge), var(--outline), var(--shadow-sm);
+  box-shadow: var(--edge), var(--outline);
 }
 .nav-item.active::before, .segmented button.active {
   background: var(--lens);
@@ -203,7 +201,7 @@
   align-items: center;
   min-width: 0;
   border-radius: var(--r-md);
-  font-size: 14px;
+  font-size: var(--type-body);
   color: var(--text-2);
 }
 .glass-select > svg { position: absolute; pointer-events: none; }
@@ -398,16 +396,14 @@
 }
 @media (width < 620px) {
   .brand { margin-right: 2px; }
-  .titlebar { padding-left: 6px; }
   .titlebar .relay-name { display: none; }
   .title-actions { gap: 4px; }
-  .title-actions .pill-btn { padding: 0 9px; gap: 6px; }
   .swatches { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (pointer: coarse) {
   .settings :is(.nav-item, .settings-back, .ghost-btn, .text-btn, .primary-btn, .danger-ghost, .segmented button),
   .titlebar :is(.tab, .title-btn, .pill-btn, .tab-add, .tab-close), .dd-item, .dialog-actions button { min-height: 44px; }
-  .titlebar { --titlebar-h: 54px; }
+  .titlebar { --titlebar-h: 48px; }
   .glass-select select { min-height: 48px; font-size: 16px; }
   .glass-select option, .refresh-gpu { min-height: 44px; }
   .refresh-gpu { min-width: 44px; }

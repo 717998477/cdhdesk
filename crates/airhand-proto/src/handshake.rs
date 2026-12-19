@@ -232,6 +232,9 @@ pub struct ControllerIntro {
     /// 只在建立会话时商定。省略仍按时延自动选路。
     #[n(8)]
     pub route: Option<RoutePolicy>,
+    /// 独立扩展屏相对本机桌面的位置。单独追加，旧被控端仍能读原来的 [4, 宽, 高]。
+    #[n(9)]
+    pub extension_position: Option<ExtensionPosition>,
 }
 
 #[derive(
@@ -247,6 +250,23 @@ pub enum RoutePolicy {
     PreferDirect,
     #[n(2)]
     RelayOnly,
+}
+
+#[derive(
+    Debug, Default, Clone, Copy, PartialEq, Eq, Encode, Decode, serde::Serialize, serde::Deserialize,
+)]
+#[cbor(index_only)]
+#[serde(rename_all = "camelCase")]
+pub enum ExtensionPosition {
+    #[default]
+    #[n(0)]
+    Right,
+    #[n(1)]
+    Left,
+    #[n(2)]
+    Above,
+    #[n(3)]
+    Below,
 }
 
 /// 扩展屏的实际像素数，与视频编码的短边上限无关。允许竖屏，最多一块 8K 屏。

@@ -1,13 +1,45 @@
 package app.airhand.android.ui.session
 
+import android.view.MotionEvent
 import app.airhand.android.data.WheelMode
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** 外接鼠标的滚轮换算成发给对方的量（120 = 一格） */
 class MouseWheelTest {
+    /** 实体触控板的双指滚动：连按下、抬起和取消都不能传给鼠标，只有移动时读滚动距离。 */
+    @Test
+    fun touchpadScrollConsumesTheWholeGesture() {
+        var moves = 0
+        fun send(action: Int) = handleTouchpadScroll(action, MotionEvent.CLASSIFICATION_TWO_FINGER_SWIPE) { moves++ }
+        assertTrue(send(MotionEvent.ACTION_DOWN))
+        assertEquals(0, moves)
+        assertTrue(send(MotionEvent.ACTION_MOVE))
+        assertTrue(send(MotionEvent.ACTION_UP))
+        assertEquals(1, moves)
+        assertTrue(send(MotionEvent.ACTION_DOWN))
+        assertTrue(send(MotionEvent.ACTION_CANCEL))
+        assertEquals(1, moves)
+        assertTrue(send(MotionEvent.ACTION_HOVER_MOVE))
+        assertEquals(2, moves)
+    }
+
+    /** 单指悬停、拖动、捏合照旧；有滚轮事件就只走原来的滚轮路径。 */
+    @Test
+    fun touchpadScrollLeavesOtherInputAlone() {
+        fun passes(action: Int, classification: Int) {
+            assertFalse(handleTouchpadScroll(action, classification) { error("unexpected scroll") })
+        }
+        passes(MotionEvent.ACTION_HOVER_MOVE, MotionEvent.CLASSIFICATION_NONE)
+        passes(MotionEvent.ACTION_MOVE, MotionEvent.CLASSIFICATION_NONE)
+        passes(MotionEvent.ACTION_MOVE, MotionEvent.CLASSIFICATION_PINCH)
+        passes(MotionEvent.ACTION_SCROLL, MotionEvent.CLASSIFICATION_NONE)
+        passes(MotionEvent.ACTION_SCROLL, MotionEvent.CLASSIFICATION_TWO_FINGER_SWIPE)
+    }
+
     @Test
     fun oneNotchIs120() {
         val w = MouseWheel()

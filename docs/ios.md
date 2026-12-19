@@ -14,14 +14,15 @@ The UI follows the system language (Chinese / English), dark theme.
 
 ## Remote
 
-- Enter the other device's **6-digit control code** on the home page — it connects as soon as all 6 digits are in (or tap “Paste” to pick the code out of text like “control code: 123 456”, without the system paste prompt). Connecting stays on the home page; you enter the remote screen once connected. Wrong code, offline and similar problems show right below the boxes
+- Choose a connection type, then enter or paste a **6-digit control code**. The sixth digit starts the connection. Tap **Cancel** to stop it. If the field already contains a complete code, changing the mode won't retry it; tap **Connect** to try again. The remote screen opens once connected. Errors appear below the field.
 - **Pairing code**: the first connection to a device asks for the 6-digit pairing code it shows; afterwards it remembers this iPhone / iPad. If its identity changed (reinstalled, or impersonated) you pair again
-- **My devices**: devices you connected to are saved — one tap to connect. Offline devices show “Offline · connects when it's back” and open automatically when they come online. Long-press to rename, copy the code, or delete (with undo)
+- **My devices**: devices you connect to are saved automatically. Tap a name to open **Control** (view only for iPhones and iPads). The mode above applies to codes you type or paste. Tap the terminal icon next to a computer for a shell. Tap **… More** or long-press the name for View only, Open terminal or Extend display, depending on the host OS. You can also rename a device, copy its code or remove it (with undo). If a device is offline, you can wait or cancel.
 - **Start privacy mode when connecting**: long-press a Windows PC or Mac to turn this on. New control sessions request [privacy mode](usage.md#privacy-mode); view-only, terminal and extended display sessions don't. The host chooses the method and can refuse the request. Check that privacy mode is on before working.
+- **Mute host speakers when connecting**: long-press a computer to turn this on. New control sessions request [host mute](usage.md#mute-host-speakers) once the host reports support. Playback on your iPhone or iPad is unaffected.
 - **Links**: `airhand://connect/123456?pairing=654321` connects with one tap (`pairing` is optional)
 - **View only**: choose this before connecting, or toggle it in the session menu. Watch and listen, adjust quality or switch displays without sending input or syncing the clipboard. You can't resume control if the host allows viewing only or is an iPhone or iPad.
 - **Terminal**: select this before entering a code, or tap the terminal icon next to a saved device to open a command line without streaming the screen. The filled button shows what a completed code opens. See [Remote terminal](usage.md#remote-terminal) for the key bar, gestures and copying
-- **[Extend display](usage.md#wireless-second-display)**: use native pixels, scaled landscape or portrait presets, or a custom width and height. Under **Second display orientation** in the session menu, switch between landscape and portrait or select **Auto-rotate**.
+- **[Extend display](usage.md#wireless-second-display)**: use native pixels, scaled landscape or portrait presets, or a custom width and height. Choose **Left**, **Right**, **Above** or **Below** under **Second display position** on the connection page or in the session menu. Under **Second display orientation** in the session menu, switch between landscape and portrait or select **Auto-rotate**.
 
 ### Remote screen
 

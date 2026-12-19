@@ -172,17 +172,7 @@ fn needs_attention(st: &AppStatus) -> bool {
     if st.service.is_some_and(|s| !s.connected && !s.running) {
         return true;
     }
-    if host_known(st) && st.host.pairing_locked {
-        return true;
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let p = crate::host::macos::permissions();
-        if !p.screen || !p.input {
-            return true;
-        }
-    }
-    false
+    (host_known(st) && st.host.pairing_locked) || st.missing_permissions.is_some()
 }
 
 fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {
@@ -440,6 +430,24 @@ pub fn refresh(app: &AppHandle, st: &AppStatus) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn permissions_only_come_from_the_watcher() {
+        use crate::host::macos::Permissions as Granted;
+        use crate::status::Permissions;
+
+        // 初次建菜单时还没发起录屏请求，不该自行探测辅助功能。
+        let mut st = AppStatus::default();
+        assert!(!needs_attention(&st));
+        for (screen, input) in [(false, false), (false, true), (true, false), (true, true)] {
+            st.missing_permissions = Permissions::missing(Granted { screen, input });
+            assert_eq!(needs_attention(&st), !screen || !input);
+            if let Some(missing) = st.missing_permissions {
+                assert_eq!((missing.screen, missing.input), (!screen, !input));
+            }
+        }
+    }
 
     #[test]
     fn lock_toggle_tracks_the_host_not_the_relay() {

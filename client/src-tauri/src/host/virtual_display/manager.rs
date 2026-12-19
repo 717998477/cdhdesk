@@ -14,7 +14,10 @@ use tracing::{info, warn};
 
 use super::block::Blocker;
 use super::plan::{Capture, Plan, Step, Wants};
-use super::{HUB, Mode, device, displays_changed as bump, fail, gpu, saver, topology};
+use super::{
+    ExtensionLayout, ExtensionResolution, HUB, Mode, device, displays_changed as bump, fail, gpu,
+    saver, topology,
+};
 use crate::host::{capture, desktop, dpi_aware};
 
 /// 有事的时候多久看一次（启用之后等它出来、改完设置之后看结果）
@@ -58,7 +61,7 @@ fn run() {
     let mut configured: Option<Mode> = None;
     loop {
         let now = Instant::now();
-        let (wants, stopping, size, screen, usable, live, settings, applied) = {
+        let (wants, stopping, layout, placement_pending, screen, usable, live, settings, applied) = {
             let w = HUB.wants.lock().unwrap();
             let wants = Wants {
                 privacy: w.privacy(now) && !w.active_saver,
@@ -76,7 +79,8 @@ fn run() {
             (
                 wants,
                 w.stopping,
-                w.extension_size,
+                w.extension_layout,
+                w.placement_pending,
                 w.wants_saver(now),
                 w.usable,
                 !w.sessions.is_empty(),
@@ -182,6 +186,7 @@ fn run() {
             primary_scale = scale;
         }
         // 只有独立扩展屏通过握手指定宽高。普通桌面的选择不会开启防窥或改变本机分辨率。
+        let size = layout.map(|l| l.size);
         let target = if wants.extend && physical {
             size.map_or_else(Mode::default, |s| Mode {
                 width: s.width,
@@ -269,6 +274,17 @@ fn run() {
                 }
             }
         }
+        if step == Step::Idle
+            && wants.extend
+            && physical
+            && placement_pending
+            && let Some(layout) = layout
+        {
+            match topology::position_extension(layout) {
+                Ok(()) => HUB.wants.lock().unwrap().placed(layout),
+                Err(e) => warn!("can't position the extended display: {e:#}"),
+            }
+        }
         let mut busy = true;
         match step {
             Step::Idle => {
@@ -343,7 +359,13 @@ fn run() {
             Step::Backoff => {}
             Step::Extend => {
                 // Windows 可能记着“复制”或“断开此显示器”，不能只看驱动是否已启用
-                match topology::extend(target) {
+                match topology::extend(layout.unwrap_or(ExtensionLayout {
+                    size: ExtensionResolution {
+                        width: target.width,
+                        height: target.height,
+                    },
+                    position: Default::default(),
+                })) {
                     Ok(()) => {
                         mode_set = false;
                         bump();

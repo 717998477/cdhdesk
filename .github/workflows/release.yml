@@ -150,7 +150,7 @@ jobs:
           if choco install nasm -y --no-progress; then
             echo 'C:\Program Files\NASM' >> "$GITHUB_PATH"
           else
-            echo "::warning::NASM is unavailable: OpenH264 is built without assembly"
+            echo "::warning::NASM is unavailable: OpenH264 and libaom are built without assembly"
           fi
 
       - name: Set version

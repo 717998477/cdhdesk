@@ -15,7 +15,7 @@
 ; （普通账户卸载为所有用户安装的那份时它会猜成仅为我安装）；为所有用户安装的那份需要管理员权限，没有就以管理员身份重新运行。
 ;
 ; airhand.exe 的命令行（src/winsvc/mod.rs）：
-; * 安装：复制完文件后运行 `--install`（注册并启动系统服务，按 config.toml 设置开机自动启动）或 `--install-user`
+; * 安装：复制完文件后运行 `--install`（注册系统服务，config.toml 里开启开机自动启动时才启动服务）或 `--install-user`
 ;   （记下安装位置，按 config.toml 设置登录时自动启动）；config.toml 不存在时新建；
 ; * 升级：复制文件之前运行旧版本的 `--stop`：停下这一份 Airhand（它的服务、托盘），否则 airhand.exe 正在使用，无法覆盖。
 ;   升级前本会话里开着托盘的话（它等着的命名事件 Local\Airhand.Quit 在），装好后以登录的用户的身份重新打开：

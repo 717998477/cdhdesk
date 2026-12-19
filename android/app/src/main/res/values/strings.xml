@@ -78,6 +78,7 @@
     <string name="device_waiting_tv">Offline · connects automatically when it\'s back (press again to cancel)</string>
     <string name="device_rename">Rename</string>
     <string name="device_auto_privacy">Start privacy mode when connecting</string>
+    <string name="device_auto_host_mute">Mute host speakers when connecting</string>
     <string name="copy_code">Copy control code</string>
     <string name="device_delete_title">Remove device?</string>
     <string name="device_delete_text">Remove “%1$s” from My devices. You\'ll need its control code to connect again.</string>
@@ -266,6 +267,7 @@
     <string name="settings_about">About</string>
     <string name="version">Version</string>
     <string name="version_value">%1$s · protocol %2$d</string>
+    <string name="open_link_failed">Couldn\'t open the link. Check that a browser is installed.</string>
     <string name="crash_log">Crash log</string>
     <string name="crash_log_none">No crashes; file-transfer logs are here too</string>
     <plurals name="crash_log_count">
@@ -333,7 +335,6 @@
     <!-- Remote terminal (no screen, see TerminalSession / TerminalActivity) -->
     <string name="terminal">Terminal</string>
     <string name="terminal_open">Open terminal</string>
-    <string name="terminal_computer_only">Terminal requires a computer</string>
     <string name="terminal_connect_hint">Run commands on a computer without streaming its screen.</string>
     <string name="terminal_active">Terminal × %1$d · tap to return</string>
     <string name="terminal_opening">Opening the terminal…</string>
@@ -456,6 +457,7 @@
     <string name="virtual_scale_failed">Windows couldn’t apply this scale. Try the recommended value or check custom scaling in Windows.</string>
     <string name="virtual_shared">Changes are unavailable while multiple controllers share the display.</string>
     <string name="extension_mode">Extend display</string>
+    <string name="extension_short">Extend</string>
     <string name="extension_resolution">Second display resolution</string>
     <string name="extension_local">Match this screen</string>
     <string name="extension_custom">Custom</string>
@@ -465,8 +467,13 @@
     <string name="extension_landscape">Landscape</string>
     <string name="extension_portrait">Portrait</string>
     <string name="extension_auto">Rotate the second display with this device</string>
-    <string name="extension_shared">Orientation is locked while sharing this display.</string>
-    <string name="extension_update">Update the host to rotate the second display during a session.</string>
+    <string name="extension_position">Second display position</string>
+    <string name="extension_left">Left</string>
+    <string name="extension_right">Right</string>
+    <string name="extension_above">Above</string>
+    <string name="extension_below">Below</string>
+    <string name="extension_shared">Position and orientation are locked while sharing this display.</string>
+    <string name="extension_update">Update the host to move and rotate the second display.</string>
     <string name="extension_width">Width (px)</string>
     <string name="extension_height">Height (px)</string>
     <string name="extension_invalid">Use whole numbers from 320 to 8192 and no more than 8192 × 4320 pixels in total.</string>

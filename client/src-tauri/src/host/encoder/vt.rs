@@ -53,7 +53,7 @@ fn codec_type(c: Codec) -> CMVideoCodecType {
         // 不认识的格式不会走到这里：Encoder::new 只用认识的格式
         Codec::H264 | Codec::Unknown(_) => kCMVideoCodecType_H264,
         Codec::H265 => kCMVideoCodecType_HEVC,
-        Codec::AV1 => kCMVideoCodecType_AV1,
+        Codec::AV1 | Codec::AV1High => kCMVideoCodecType_AV1,
     }
 }
 
@@ -79,7 +79,7 @@ fn opaque(d: CFRetained<CFDictionary<CFString, CFType>>) -> CFRetained<CFDiction
 /// 本机是否有这种格式的硬件编码器（Apple 芯片：H.264 / HEVC）。
 pub fn has_hardware(codec: Codec) -> bool {
     // AV1 的输出是 OBU 而不是 NAL，这里只实现了 H.264 / HEVC 的打包（目前的 Apple 芯片也只能硬件解码 AV1）
-    if codec == Codec::AV1 {
+    if matches!(codec, Codec::AV1 | Codec::AV1High) {
         return false;
     }
     let spec = hardware_spec(false);
@@ -150,7 +150,7 @@ impl VtEncoder {
         kbps: u32,
         gpu: Option<&GpuFrame>,
     ) -> Result<Self> {
-        if codec == Codec::AV1 {
+        if matches!(codec, Codec::AV1 | Codec::AV1High) {
             bail!("VideoToolbox can't encode AV1");
         }
         let out = Box::new((Mutex::new(None), codec));
@@ -215,7 +215,7 @@ impl VtEncoder {
                     match codec {
                         Codec::H264 | Codec::Unknown(_) => "H.264",
                         Codec::H265 => "HEVC",
-                        Codec::AV1 => "AV1",
+                        Codec::AV1 | Codec::AV1High => "AV1",
                     }
                 ),
                 hardware: true,

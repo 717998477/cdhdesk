@@ -26,6 +26,7 @@ import androidx.compose.material.icons.outlined.Gesture
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Mouse
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Navigation
@@ -103,9 +104,11 @@ import app.airhand.android.ui.ChoiceDialog
 import app.airhand.android.ui.ConfirmDialog
 import app.airhand.android.ui.EditTextDialog
 import app.airhand.android.ui.Messages
+import app.airhand.android.ui.PROJECT_URL
 import app.airhand.android.ui.QualityControls
 import app.airhand.android.ui.SectionTitle
 import app.airhand.android.ui.languageName
+import app.airhand.android.ui.openProjectPage
 import app.airhand.android.ui.rememberAppLanguage
 import app.airhand.android.ui.session.Gestures
 import app.airhand.android.ui.snapPercent
@@ -287,6 +290,7 @@ internal fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState, catego
 
                     SectionTitle(stringResource(R.string.settings_about))
                     Item(Icons.Outlined.Info, stringResource(R.string.version), stringResource(R.string.version_value, BuildConfig.VERSION_NAME, Native.protocolVersion()))
+                    Item(Icons.Outlined.Link, "GitHub", PROJECT_URL) { openProjectPage(ctx) }
                     if (app.updater.enabled) {
                         UpdateItems(update, s.updateChannel, s.checkUpdates, onChannel = { dialog = "updateChannel" }) { v ->
                             app.updateSettings { it.copy(checkUpdates = v) }

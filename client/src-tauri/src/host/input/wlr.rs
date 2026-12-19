@@ -195,7 +195,7 @@ impl Input {
     fn apply(&mut self, event: &InputEvent, display: &DisplayInfo) -> Result<()> {
         match event {
             InputEvent::ReleaseAll => self.release_all(),
-            InputEvent::Key { code, down } => {
+            InputEvent::Key { code, down, .. } => {
                 if let Some(k) = &mut self.keyboard
                     && let Some(code) = evdev::lookup(code)
                 {

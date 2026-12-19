@@ -13,7 +13,7 @@ import { WallpaperProvider } from "./components/Wallpaper";
 import { WebUnsupported, webUnsupported } from "./components/WebUnsupported";
 import { allowClose, applyFullscreen, closeTab, loadDevices, reopenLast, setTrayAvailable } from "./lib/actions";
 import { api } from "./lib/api";
-import { supportedDecoders } from "./lib/codec";
+import { supportedWebDecoders } from "./lib/codec";
 import { setLang, useLang } from "./lib/i18n";
 import { markPlatform } from "./lib/platform";
 import { isDesktop, observeServer, store, useStore } from "./lib/store";
@@ -79,7 +79,7 @@ function Main() {
     const unVisibility = watchVisibility(document, store.setConsoleHidden, api.frame?.visibilityWindow());
     const unLang = api.onLangChanged(setLang);
     let live = true;
-    // 设备偏好也就绪后才开放连接：直接输入控制码和点击设备要用同一份防窥设置。
+    // 设备偏好也就绪后才开放连接：直接输入控制码和点击设备要用同一份防窥和静音设置。
     void Promise.all([api.appInfo(), api.serverSettings?.get().catch((e) => {
       console.warn("can't load relay servers", e);
       return undefined;
@@ -95,7 +95,7 @@ function Main() {
     // 自动更新（桌面版）：设置里显示，找到新版本时齿轮上有个小点
     const unUpdate = api.updates?.onChanged(store.setUpdate);
     void api.updates?.status().then(store.setUpdate);
-    void supportedDecoders().then(store.setDecoders);
+    void supportedWebDecoders().then(store.setWebDecoders);
     // 关闭窗口（标题栏的关闭按钮、任务栏、Alt+F4、macOS 的红灯）：有会话时先确认
     const unClose = api.frame?.onCloseRequested(allowClose);
     // 有托盘时"关闭"只是把窗口藏起来（下次从托盘打开不再白屏），先问一下这台电脑有没有托盘

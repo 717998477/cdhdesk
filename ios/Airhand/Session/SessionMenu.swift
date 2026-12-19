@@ -260,14 +260,21 @@ private struct QuickPage: View {
                         .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
                     }
                     tiles
-                    if let size = session.extensionSize, size.width != size.height, session.extensionState == .on {
+                    if let size = session.extensionSize, session.extensionState == .on {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("\(L.t("extension_orientation")) · \(size.width) × \(size.height) px").font(.subheadline)
+                            if session.extensionPositionSupported {
+                                ExtensionPositionPicker(selection: Binding(
+                                    get: { size.position }, set: session.setExtensionPosition
+                                ))
+                                .disabled(session.extensionShared || session.phase != .live)
+                            }
                             if session.extensionRotatable {
+                                Text("\(L.t("extension_orientation")) · \(size.width) × \(size.height) px").font(.subheadline)
                                 ExtensionOrientationPicker(selection: Binding(
                                     get: { size.orientation }, set: session.setExtensionOrientation
                                 ))
-                            } else {
+                            }
+                            if session.extensionShared || !session.extensionPositionSupported {
                                 Text(L.t(session.extensionShared ? "extension_shared" : "extension_update"))
                                     .font(.footnote).foregroundStyle(Theme.sub)
                             }

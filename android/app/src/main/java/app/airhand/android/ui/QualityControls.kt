@@ -130,7 +130,7 @@ internal fun QualityControls(
         ) { onQuality(q.copy(adaptive = it)) }
         Text(stringResource(R.string.codec), style = MaterialTheme.typography.titleSmall)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            (listOf<Codec?>(null) + Codec.entries).forEach { c ->
+            (listOf<Codec?>(null) + Codec.ANDROID).forEach { c ->
                 FilterChip(
                     selected = preferred == c,
                     enabled = c == null || c in available,

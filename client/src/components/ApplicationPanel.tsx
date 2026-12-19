@@ -32,7 +32,7 @@ export function ApplicationPicker({ s }: { s: RemoteSession }) {
           <input id={search} type="search" autoFocus autoComplete="off" spellCheck={false}
             placeholder={t("apps.search")} value={query} onChange={(e) => setQuery(e.currentTarget.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.nativeEvent.isComposing && windows.length === 1) {
+              if (e.key === "Enter" && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229 && windows.length === 1) {
                 e.preventDefault();
                 s.selectApplication(windows[0].id, separate);
               }

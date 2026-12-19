@@ -1,5 +1,7 @@
-import { useEffect, useRef, useState } from "react";
-import { forgetDevice, openSession, openTerminal, renameDevice, resetDraft, restoreDevice, setAutoPrivacy } from "../lib/actions";
+import { useEffect, useRef, useState, type MouseEvent } from "react";
+import {
+  forgetDevice, openSession, openTerminal, renameDevice, resetDraft, restoreDevice, setAutoHostMute, setAutoPrivacy,
+} from "../lib/actions";
 import { api, type SavedDevice } from "../lib/api";
 import { bestCodec } from "../lib/codec";
 import { devicePlatform, deviceTitle, fmtCode, matchDevice, relativeTime } from "../lib/devices";
@@ -11,8 +13,8 @@ import { isDesktop, selectedRelay, store, useSession, useStore, type Draft } fro
 import { ToggleRow } from "./SettingsView";
 import devicesIllustration from "./devices.svg";
 import {
-  IconAndroid, IconApple, IconAppWindow, IconFolder, IconHistory, IconLayers, IconLinux, IconMonitor,
-  IconMore, IconPencil, IconPlus, IconSearch, IconShield, IconTerminal, IconTrash, IconWindows,
+  IconAndroid, IconApple, IconAppWindow, IconExtension, IconEye, IconFolder, IconHistory, IconLayers, IconLinux, IconMonitor,
+  IconMore, IconPencil, IconPlus, IconSearch, IconShield, IconTerminal, IconTrash, IconVolumeOff, IconWindows,
 } from "./Icons";
 import { openTransfer } from "./TransferView";
 
@@ -31,13 +33,14 @@ export function DeviceList() {
   const busy = useStore((s) => s.draft.busy || s.savingServers);
   const disabled = busy || relay.status.state !== "connected";
   const preset = useStore((s) => s.draft.preset);
-  const mode = useStore((s) => s.draft.mode);
   const codec = bestCodec(useStore((s) => s.decoders));
   const [query, setQuery] = useState("");
   const [removed, setRemoved] = useState<SavedDevice | null>(null);
   const search = useRef<HTMLInputElement>(null);
   const web = api.kind === "web";
-  const open = new Map(sessions.filter(isDesktop).filter((s) => s.server === relay.server && s.mode === mode).map((s) => [s.code, s]));
+  // 设备行始终对应远程桌面，不跟随控制码表单的连接方式。
+  const desktops = new Map(sessions.filter(isDesktop)
+    .filter((s) => s.server === relay.server && s.mode === "desktop").map((s) => [s.code, s]));
   const shown = devices.filter((d) => matchDevice(d, query));
 
   useEffect(() => {
@@ -82,11 +85,9 @@ export function DeviceList() {
       {shown.length > 0 ? (
         <ul className="device-grid" role="list">
           {shown.map((d) => (
-            <DeviceItem key={`${d.server}/${d.code}`} device={d} session={mode === "application" ? undefined : open.get(d.code)} disabled={disabled}
-              mode={mode}
-              onOpen={() => mode === "terminal" ? void openTerminal(d.code)
+            <DeviceItem key={`${d.server}/${d.code}`} device={d} session={desktops.get(d.code)} disabled={disabled}
+              onOpen={(mode) => mode === "terminal" ? void openTerminal(d.code)
                 : void openSession(d.code, d.quality ?? presetSettings(preset, codec), { mode })}
-              onApp={() => void openSession(d.code, d.quality ?? presetSettings(preset, codec), { mode: "application" })}
               onForget={() => {
                 forgetDevice(d);
                 setRemoved(d);
@@ -116,13 +117,11 @@ export function DeviceList() {
   );
 }
 
-function DeviceItem({ device, session, disabled, mode, onOpen, onApp, onForget }: {
+function DeviceItem({ device, session, disabled, onOpen, onForget }: {
   device: SavedDevice;
   session?: RemoteSession;
   disabled: boolean;
-  mode: Draft["mode"];
-  onOpen: () => void;
-  onApp: () => void;
+  onOpen: (mode: Draft["mode"]) => void;
   onForget: () => void;
 }) {
   const t = useT();
@@ -135,27 +134,42 @@ function DeviceItem({ device, session, disabled, mode, onOpen, onApp, onForget }
     if (expanded) actions.current?.scrollIntoView({ block: "nearest" });
   }, [expanded]);
   const title = deviceTitle(device);
-  const action = mode === "application" ? t("apps.choose") : mode === "desktop" ? "" : t(`connect.${mode}`);
+  const code = fmtCode(device.code);
+  const moreLabel = t("devices.actions", { name: title });
+  const open = (mode: Draft["mode"]) => (e: MouseEvent<HTMLButtonElement>) => {
+    e.currentTarget.focus({ preventScroll: true });
+    setExpanded(false);
+    onOpen(mode);
+  };
   const platform = session?.hostPlatform ?? devicePlatform(device.os);
-  const canUsePrivacy = platform === "windows" || platform === "mac";
+  const windowsOrMac = platform === "windows" || platform === "mac";
+  // 有些 Linux 发行版的名称识别不出来。实际请求要等对方报告支持静音。
+  const isComputer = platform !== "android" && platform !== "ios";
   const Icon = DEVICE_ICONS[platform];
   const preset = device.quality && matchPreset(device.quality);
   const status = session
     ? session.state === "live" ? t("devices.open") : sessionStateText(session)
     : relativeTime(device.lastUsed, Date.now(), getLang() === "zh" ? "zh-CN" : "en");
   const quality = !session && device.quality && (preset ? presetName(preset) : t("connect.customQuality"));
-  const detail = [device.name !== title && device.name, device.os, fmtCode(device.code), status, quality].filter(Boolean).join(" · ");
+  const subtitle = [status, quality].filter(Boolean).join(" · ");
+  const detail = [
+    t("connect.desktop"), title, device.name !== title && device.name, device.os, code !== title && code, subtitle,
+  ].filter(Boolean).join(" · ");
   const meta = (
     <span className="device-sub">
       {session && <span className={`dot ${session.state}`} />}
-      {mode === "desktop" && !session && canUsePrivacy && device.autoPrivacy && (
-        <span className="device-auto-privacy" title={t("devices.autoPrivacy")}>
+      {!session && windowsOrMac && device.autoPrivacy && (
+        <span className="device-pref-icon" title={t("devices.autoPrivacy")}>
           <IconShield size={14} /><span className="visually-hidden">{t("devices.autoPrivacy")}</span>
         </span>
       )}
-      <span>{fmtCode(device.code)}</span>
-      {status && <span className="ellipsis">· {status}</span>}
-      {quality && <span className="ellipsis">· {quality}</span>}
+      {!session && isComputer && device.autoHostMute && (
+        <span className="device-pref-icon" title={t("devices.autoHostMute")}>
+          <IconVolumeOff size={14} /><span className="visually-hidden">{t("devices.autoHostMute")}</span>
+        </span>
+      )}
+      <span>{code}</span>
+      {subtitle && <span className="ellipsis">· {subtitle}</span>}
     </span>
   );
   const summary = (
@@ -180,7 +194,7 @@ function DeviceItem({ device, session, disabled, mode, onOpen, onApp, onForget }
             }} />
         ) : (
           <>
-            {action && <span className="visually-hidden">{action} </span>}
+            <span className="visually-hidden">{t("connect.desktop")} </span>
             <span className="device-name ellipsis">{title}</span>
             {device.os && <span className="visually-hidden">{device.os}</span>}
           </>
@@ -194,7 +208,7 @@ function DeviceItem({ device, session, disabled, mode, onOpen, onApp, onForget }
       // 按下时先别让上一行失焦收起：列表会移动，松手时可能点不到原来的按钮。
       // 点击标签时也要等浏览器把焦点交给开关。
       onMouseDown={(e) => {
-        if (e.target instanceof Element && e.target.closest(".device-open, .more, label")) e.preventDefault();
+        if (e.target instanceof Element && e.target.closest("button, label")) e.preventDefault();
       }}
       onBlur={(e) => {
         if (!e.currentTarget.contains(e.relatedTarget)) setExpanded(false);
@@ -208,46 +222,69 @@ function DeviceItem({ device, session, disabled, mode, onOpen, onApp, onForget }
       {editing ? (
         <div className="device-main">{summary}</div>
       ) : (
-        <button className="device-main device-open" title={action ? `${action} · ${detail}` : detail}
-          disabled={disabled && !session} onClick={(e) => {
-            e.currentTarget.focus({ preventScroll: true });
-            onOpen();
-          }}>
+        <button type="button" className="device-main device-open" title={detail}
+          disabled={disabled && (!session || session.state === "closed")} onClick={open("desktop")}>
           {summary}
         </button>
       )}
-      <button ref={more} className="icon-btn more" aria-label={t("devices.actions", { name: title })}
+      {isComputer && (
+        <button type="button" className="icon-btn" disabled={disabled} title={t("devices.terminal")}
+          aria-label={`${t("connect.openTerminal")} · ${title}`} onClick={open("terminal")}>
+          <IconTerminal size={17} />
+        </button>
+      )}
+      <button type="button" ref={more} className="icon-btn more" aria-label={moreLabel} title={moreLabel}
         aria-expanded={expanded} onClick={(e) => {
           e.currentTarget.focus({ preventScroll: true });
           setExpanded(!expanded);
         }}><IconMore size={21} /></button>
       {expanded && (
-        <div className="device-actions" ref={actions} onClick={() => setExpanded(false)}>
-          {canUsePrivacy && (
-            <div className="device-privacy" onClick={(e) => e.stopPropagation()}>
+        <div className="device-actions" ref={actions}>
+          <div className="device-modes" role="group" aria-label={t("connect.mode")}>
+            <button type="button" disabled={disabled} onClick={open("viewOnly")} title={t("connect.viewOnlyTip")}>
+              <IconEye size={17} />{t("connect.viewOnly")}
+            </button>
+            {isComputer && (
+              <button type="button" disabled={disabled} onClick={open("terminal")} title={t("devices.terminal")}>
+                <IconTerminal size={17} />{t("connect.openTerminal")}
+              </button>
+            )}
+            {windowsOrMac && (
+              <button type="button" disabled={disabled} onClick={open("extension")}>
+                <IconExtension size={17} />{t("connect.extension")}
+              </button>
+            )}
+            {platform === "windows" && (
+              <button type="button" disabled={disabled} onClick={open("application")} title={t("apps.choose")}>
+                <IconAppWindow size={17} />{t("connect.application")}
+              </button>
+            )}
+          </div>
+          {isComputer && (
+            <div className="device-preferences">
+              {windowsOrMac && (
+                <ToggleRow
+                  title={t("devices.autoPrivacy")}
+                  desc={t("devices.autoPrivacyHint")}
+                  checked={device.autoPrivacy === true}
+                  onChange={(on) => setAutoPrivacy(device, on)}
+                />
+              )}
               <ToggleRow
-                title={t("devices.autoPrivacy")}
-                desc={t("devices.autoPrivacyHint")}
-                checked={device.autoPrivacy === true}
-                onChange={(on) => setAutoPrivacy(device, on)}
+                title={t("devices.autoHostMute")}
+                desc={t("devices.autoHostMuteHint")}
+                checked={device.autoHostMute === true}
+                onChange={(on) => setAutoHostMute(device, on)}
               />
             </div>
           )}
-          {mode === "desktop" && platform === "windows" && (
-            <button disabled={disabled} onClick={onApp}><IconAppWindow size={17} />{t("apps.choose")}</button>
-          )}
-          {mode !== "viewOnly" && mode !== "terminal" && (
-            <button disabled={disabled} title={t("devices.terminal")} onClick={() => void openTerminal(device.code)}>
-              <IconTerminal size={17} />{t("connect.openTerminal")}
-            </button>
-          )}
-          {api.pane && mode !== "viewOnly" && (
-            <button disabled={disabled} title={t("files.title")} onClick={() => openTransfer(device.code)}>
+          {api.pane && (
+            <button type="button" disabled={disabled} title={t("files.title")} onClick={() => { setExpanded(false); openTransfer(device.code); }}>
               <IconFolder size={17} />{t("files.title")}
             </button>
           )}
-          <button onClick={() => setEditing(true)}><IconPencil size={16} />{t("devices.rename")}</button>
-          <button onClick={onForget}><IconTrash size={16} />{t("devices.forget")}</button>
+          <button type="button" onClick={() => { setExpanded(false); setEditing(true); }}><IconPencil size={16} />{t("devices.rename")}</button>
+          <button type="button" onClick={onForget}><IconTrash size={16} />{t("devices.forget")}</button>
         </div>
       )}
     </li>

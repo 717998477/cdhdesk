@@ -9,7 +9,7 @@
 //! | （无） | 托盘和控制台 | 登录的用户，用户自己的会话 |
 //! | `--service` | 系统服务：在控制台会话里启动被控端并看护它（[`service`]） | SYSTEM，会话 0 |
 //! | `--agent` | 被控端：连接服务器、采集画面和声音、注入键鼠、同步剪贴板（[`agent`]） | SYSTEM，控制台会话 |
-//! | `--install` | 为所有用户安装：复制完文件后注册并启动服务 | 管理员 |
+//! | `--install` | 为所有用户安装：复制完文件后注册服务，开机自动启动打开时启动服务 | 管理员 |
 //! | `--install-user` | 仅为当前用户安装：复制完文件后记下安装位置（见 [`user`]） | 用户自己 |
 //! | `--stop` | 升级：覆盖文件之前停下这一份 Airhand（服务、托盘），运行的是旧版本 | 安装时的身份 |
 //! | `--uninstall` | 卸载：删除这一份注册的东西，停下它；文件由卸载程序删除 | 安装时的身份 |
@@ -30,7 +30,7 @@
 //! * 托盘和服务同进同退：打开 Airhand 时启动服务，托盘"退出"时停止服务；服务停止（或者被卸载）时托盘也退出；
 //! * 开机自动启动（`config.toml` 的 `autostart`，托盘里可以切换）= 服务的启动类型为"自动" + 登录时启动托盘
 //!   （`HKLM\...\Run` 里的 `Airhand`）。在任务管理器的"启动应用"里禁用过它的话，托盘里打开时一并恢复
-//!   （见 [`STARTUP_APPROVED_KEY`]）；
+//!   （见 [`STARTUP_APPROVED_KEY`]）。关闭后只在当前控制台会话的托盘连着时运行被控端（见 [`ipc::Listener`]）；
 //! * 卸载（`--uninstall`）删除服务和这个启动项，安装目录里的文件（包括 config.toml）由卸载程序删除；
 //! * 服务以 SYSTEM 身份运行安装目录里的程序，所以为所有用户安装时安装包只允许装在 Program Files 里（普通用户改不了）。
 //!
@@ -52,14 +52,17 @@ pub fn is_agent() -> bool {
 }
 
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use tracing::{info, warn};
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_INSUFFICIENT_BUFFER, ERROR_SERVICE_ALREADY_RUNNING,
-    ERROR_SERVICE_DOES_NOT_EXIST, ERROR_SERVICE_MARKED_FOR_DELETE, ERROR_SERVICE_NOT_ACTIVE,
-    HANDLE, HLOCAL, LocalFree, WAIT_OBJECT_0,
+    ERROR_SERVICE_CANNOT_ACCEPT_CTRL, ERROR_SERVICE_DOES_NOT_EXIST,
+    ERROR_SERVICE_MARKED_FOR_DELETE, ERROR_SERVICE_NOT_ACTIVE, HANDLE, HLOCAL, LocalFree,
+    WAIT_OBJECT_0,
 };
 use windows::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -272,6 +275,8 @@ fn open_service(access: u32) -> Result<Option<Sc>> {
 pub enum State {
     /// 没有安装（或者已经被卸载）
     Missing,
+    /// 查询失败不能当作服务已停止，让托盘自行退出
+    Unknown,
     Stopped,
     Starting,
     Running,
@@ -279,12 +284,14 @@ pub enum State {
 }
 
 pub fn state() -> State {
-    let Ok(Some(svc)) = open_service(SERVICE_QUERY_STATUS) else {
-        return State::Missing;
+    let svc = match open_service(SERVICE_QUERY_STATUS) {
+        Ok(Some(svc)) => svc,
+        Ok(None) => return State::Missing,
+        Err(_) => return State::Unknown,
     };
     let mut st = SERVICE_STATUS::default();
     if unsafe { QueryServiceStatus(svc.0, &mut st) }.is_err() {
-        return State::Missing;
+        return State::Unknown;
     }
     match st.dwCurrentState {
         SERVICE_RUNNING => State::Running,
@@ -371,8 +378,17 @@ fn service_is_mine() -> Result<bool> {
     Ok(!exe.exists() || same_file(&exe, &std::env::current_exe()?))
 }
 
+// 托盘在后台线程上启停服务。刚打开就退出时，要等正在进行的启动完成，再停；
+// 还没轮到的启动请求也不能在退出之后把服务重新打开。
+static SERVICE_OP: Mutex<()> = Mutex::new(());
+static QUITTING: AtomicBool = AtomicBool::new(false);
+
 /// 启动服务（已经在运行时什么也不做）
 pub fn start() -> Result<()> {
+    let _op = SERVICE_OP.lock().unwrap();
+    if QUITTING.load(Ordering::Acquire) {
+        return Ok(());
+    }
     let svc = open_service(SERVICE_START)?.context("the Airhand service isn't installed")?;
     match unsafe { StartServiceW(svc.0, None) } {
         Err(e) if e.code() == ERROR_SERVICE_ALREADY_RUNNING.to_hresult() => Ok(()),
@@ -380,30 +396,64 @@ pub fn start() -> Result<()> {
     }
 }
 
-/// 请求停止服务（不等它停下来）
-pub fn stop() -> Result<()> {
-    let Some(svc) = open_service(SERVICE_STOP)? else {
-        return Ok(());
-    };
-    let mut st = SERVICE_STATUS::default();
-    match unsafe { ControlService(svc.0, SERVICE_CONTROL_STOP, &mut st) } {
-        Err(e) if e.code() == ERROR_SERVICE_NOT_ACTIVE.to_hresult() => Ok(()),
-        r => r.context("ControlService(STOP)"),
+/// 托盘退出：不能把“已经请求停止”当成“已经停止”。失败时保留托盘和管道，用户还能断开连接、重试。
+pub fn quit(on_stopped: impl FnOnce() + Send + 'static) {
+    if QUITTING.swap(true, Ordering::AcqRel) {
+        return;
     }
+    std::thread::spawn(move || {
+        let stop = || -> Result<()> {
+            let _op = SERVICE_OP.lock().unwrap();
+            if let Some(svc) = open_service(SERVICE_STOP | SERVICE_QUERY_STATUS)? {
+                stop_and_wait(&svc, Duration::from_secs(15))?;
+            }
+            Ok(())
+        };
+        if let Err(e) = stop() {
+            use windows::Win32::UI::WindowsAndMessaging::{
+                MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MessageBoxW,
+            };
+            warn!("can't stop the Airhand service: {e:#}");
+            let text = HSTRING::from(tr!(
+                "无法确认 Airhand 服务已停止，本机仍可能被远程控制。请重试退出，或在 Windows 的“服务”中停止 Airhand。\n\n{e:#}",
+                "Couldn't confirm that the Airhand service stopped. This computer may still be controlled remotely. Try quitting again or stop Airhand in Windows Services.\n\n{e:#}"
+            ));
+            unsafe {
+                MessageBoxW(
+                    None,
+                    &text,
+                    w!("Airhand"),
+                    MB_OK | MB_ICONERROR | MB_SETFOREGROUND,
+                );
+            }
+            QUITTING.store(false, Ordering::Release);
+        } else {
+            on_stopped();
+        }
+    });
 }
 
-/// 停止服务并等它停下来
+/// 停止服务并等它停下来。启动中还不能接受 STOP；已经在停止时只等，不重复发。
 fn stop_and_wait(svc: &Sc, timeout: Duration) -> Result<()> {
     let mut st = SERVICE_STATUS::default();
-    match unsafe { ControlService(svc.0, SERVICE_CONTROL_STOP, &mut st) } {
-        Err(e) if e.code() == ERROR_SERVICE_NOT_ACTIVE.to_hresult() => return Ok(()),
-        r => r.context("ControlService(STOP)")?,
-    }
+    let mut requested = false;
     let deadline = Instant::now() + timeout;
     loop {
         unsafe { QueryServiceStatus(svc.0, &mut st) }.context("QueryServiceStatus")?;
-        if st.dwCurrentState == SERVICE_STOPPED {
-            return Ok(());
+        match st.dwCurrentState {
+            SERVICE_STOPPED => return Ok(()),
+            SERVICE_START_PENDING | SERVICE_STOP_PENDING => {}
+            _ if !requested => {
+                match unsafe { ControlService(svc.0, SERVICE_CONTROL_STOP, &mut st) } {
+                    Ok(()) => requested = true,
+                    // 查询与发命令之间状态可能又变了，再查一次确认。
+                    Err(e)
+                        if e.code() == ERROR_SERVICE_NOT_ACTIVE.to_hresult()
+                            || e.code() == ERROR_SERVICE_CANNOT_ACCEPT_CTRL.to_hresult() => {}
+                    Err(e) => return Err(e).context("ControlService(STOP)"),
+                }
+            }
+            _ => {}
         }
         anyhow::ensure!(Instant::now() < deadline, "the service didn't stop in time");
         std::thread::sleep(Duration::from_millis(200));
@@ -499,7 +549,7 @@ fn set_run_key(on: bool) -> Result<()> {
 
 // ───────────────────────────── 安装 / 卸载 ─────────────────────────────
 
-/// `--install`：注册（或更新）服务，按 config.toml 设置开机自动启动，然后启动服务。安装包在复制完文件后调用
+/// `--install`：注册（或更新）服务。不开机自动启动时，升级前开着的话由安装包重新打开托盘，再由托盘启动服务。
 fn install() -> Result<()> {
     let exe = std::env::current_exe()?;
     let bin = HSTRING::from(format!("\"{}\" --service", exe.display()));
@@ -599,12 +649,14 @@ fn install() -> Result<()> {
     }
 
     set_run_key(autostart)?;
-    match unsafe { StartServiceW(svc.0, None) } {
-        Err(e) if e.code() == ERROR_SERVICE_ALREADY_RUNNING.to_hresult() => {}
-        r => r.context("StartService")?,
+    if autostart {
+        match unsafe { StartServiceW(svc.0, None) } {
+            Err(e) if e.code() == ERROR_SERVICE_ALREADY_RUNNING.to_hresult() => {}
+            r => r.context("StartService")?,
+        }
     }
     info!(
-        "the Airhand service is installed and running ({}, autostart {})",
+        "the Airhand service is installed ({}, autostart {})",
         exe.display(),
         if autostart { "on" } else { "off" }
     );

@@ -95,7 +95,8 @@ use crate::wire::{read_msg, write_msg};
 use airhand_proto::files::FileMsg;
 use airhand_proto::framing;
 use airhand_proto::handshake::{
-    ControllerIntro, DeviceAction, PublicKey, RoutePolicy, SEAL_OVERHEAD, SessionMode,
+    ControllerIntro, DeviceAction, ExtensionPosition, PublicKey, RoutePolicy, SEAL_OVERHEAD,
+    SessionMode,
 };
 use airhand_proto::media;
 use airhand_proto::session::{
@@ -292,6 +293,10 @@ pub enum Command {
         sid: u32,
         landscape: bool,
     },
+    PositionExtension {
+        sid: u32,
+        position: ExtensionPosition,
+    },
     VirtualDisplay {
         sid: u32,
         settings: VirtualDisplaySettings,
@@ -388,6 +393,7 @@ impl Command {
             | Command::Privacy { sid, .. }
             | Command::Extend { sid, .. }
             | Command::OrientExtension { sid, .. }
+            | Command::PositionExtension { sid, .. }
             | Command::VirtualDisplay { sid, .. }
             | Command::Clipboard { sid, .. }
             | Command::ClipboardSync { sid, .. }
@@ -449,6 +455,8 @@ pub struct ConnectOptions {
     /// 独立扩展屏会话；首次连接和重连都在握手中传入像素尺寸。
     #[serde(default)]
     pub extension: Option<airhand_proto::handshake::ExtensionResolution>,
+    #[serde(default)]
+    pub extension_position: Option<ExtensionPosition>,
 }
 
 #[derive(Clone)]
@@ -602,6 +610,7 @@ impl ControllerService {
                 if !size.valid() {
                     return Err(Problem::failed("invalid extension resolution"));
                 }
+                intro.extension_position = opts.extension_position;
                 SessionMode::Extension(size)
             }
             _ => return Err(Problem::failed("conflicting session modes")),
@@ -914,6 +923,9 @@ impl ControllerService {
             Command::Extend { sid, on } => (sid, ControllerMsg::Extend { on }),
             Command::OrientExtension { sid, landscape } => {
                 (sid, ControllerMsg::OrientExtension { landscape })
+            }
+            Command::PositionExtension { sid, position } => {
+                (sid, ControllerMsg::PositionExtension(position))
             }
             Command::VirtualDisplay { sid, settings } => {
                 (sid, ControllerMsg::VirtualDisplay(settings))

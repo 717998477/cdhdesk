@@ -75,7 +75,7 @@ impl WaylandInjector {
                     }
                 }
             }
-            InputEvent::Key { code, down } if keyboard => {
+            InputEvent::Key { code, down, .. } if keyboard => {
                 if let Some(k) = evdev::lookup(code) {
                     change(s, "NotifyKeyboardKeycode", &mut self.keys, k as i32, *down)?;
                 }

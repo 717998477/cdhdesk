@@ -185,6 +185,7 @@ pub enum Request {
     Extend(bool),
     /// 切换独立扩展屏方向（true 横屏，false 竖屏）
     OrientExtension(bool),
+    PositionExtension(airhand_proto::handshake::ExtensionPosition),
     VirtualDisplay(airhand_proto::session::VirtualDisplaySettings),
     /// 远程终端的请求：会话自己处理（[`super::terminal`]），不会到平台
     Terminal(TermRequest),
@@ -724,6 +725,7 @@ mod tests {
             view: Vec::new(),
             privacy: false,
             mode: Default::default(),
+            extension_position: None,
         }
     }
 
@@ -962,6 +964,7 @@ mod tests {
             ControllerMsg::HostMute { on: true },
             ControllerMsg::Extend { on: true },
             ControllerMsg::OrientExtension { landscape: false },
+            ControllerMsg::PositionExtension(airhand_proto::handshake::ExtensionPosition::Left),
             ControllerMsg::VirtualDisplay(Default::default()),
             ControllerMsg::Mic { enabled: true },
             ControllerMsg::Camera { generation: 1 },

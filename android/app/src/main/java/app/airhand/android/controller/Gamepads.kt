@@ -72,7 +72,7 @@ object XInput {
     const val Y = 0x8000
 
     /** Android 的手柄按键 → XInput 的按钮（L2 / R2 是扳机，另外处理） */
-    val KEYS: Map<Int, Int> = mapOf(
+    private val BUTTON_KEYS = mapOf(
         KeyEvent.KEYCODE_BUTTON_A to A,
         KeyEvent.KEYCODE_BUTTON_B to B,
         KeyEvent.KEYCODE_BUTTON_X to X,
@@ -84,11 +84,21 @@ object XInput {
         KeyEvent.KEYCODE_BUTTON_START to START,
         KeyEvent.KEYCODE_BUTTON_SELECT to BACK,
         KeyEvent.KEYCODE_BUTTON_MODE to GUIDE,
+    )
+
+    private val DPAD_KEYS = mapOf(
         KeyEvent.KEYCODE_DPAD_UP to DPAD_UP,
         KeyEvent.KEYCODE_DPAD_DOWN to DPAD_DOWN,
         KeyEvent.KEYCODE_DPAD_LEFT to DPAD_LEFT,
         KeyEvent.KEYCODE_DPAD_RIGHT to DPAD_RIGHT,
     )
+
+    /**
+     * 有些蓝牙键盘也声明了手柄，按键来源也可能同时包含键盘和手柄。
+     * 字母键盘的方向键留给 [KeyMap]，只有手柄专用的按钮才拦。
+     */
+    internal fun keyButton(code: Int, keyboardType: Int): Int? =
+        BUTTON_KEYS[code] ?: if (keyboardType == InputDevice.KEYBOARD_TYPE_ALPHABETIC) null else DPAD_KEYS[code]
 
     /** 游戏按键里手柄按钮的名字（`GameBind.PAD_BUTTONS`）→ XInput 的按钮（扳机 lt / rt 不是按钮，另外处理） */
     val NAMES: Map<String, Int> = mapOf(
@@ -270,7 +280,7 @@ class Gamepads(context: Context, private val send: (events: List<Any>, now: Bool
         if (!isPad(device)) return false
         val code = e.keyCode
         val trigger = code == KeyEvent.KEYCODE_BUTTON_L2 || code == KeyEvent.KEYCODE_BUTTON_R2
-        val bit = XInput.KEYS[code]
+        val bit = XInput.keyButton(code, device.keyboardType)
         if (bit == null && !trigger) return false
         val pad = assign(device.id) ?: return true
         val down = e.action == KeyEvent.ACTION_DOWN
@@ -511,7 +521,7 @@ class Gamepads(context: Context, private val send: (events: List<Any>, now: Bool
         const val RUMBLE_MS = 5000L
         const val RUMBLE_REFRESH_MS = 4000L
 
-        /** 是手柄（不是遥控器、键盘）：有手柄的按键或者摇杆，不是系统虚拟出来的 */
+        /** 非虚拟设备，声明了手柄按键或摇杆。也可能是键盘，方向键由 [XInput.keyButton] 区分 */
         fun isPad(d: InputDevice?): Boolean {
             if (d == null || d.isVirtual) return false
             val s = d.sources

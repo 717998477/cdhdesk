@@ -1,5 +1,6 @@
 // 控制台的 Worker：和控制端服务之间的 WebSocket，画面的解码（WebCodecs）和绘制（OffscreenCanvas），声音的解码。
 // 主线程（console.ts）只处理 JSON 和界面，它忙的时候画面、确认和声音照样走。
+// macOS 单屏低延迟模式可由 Rust 直接接管视频和确认，Worker 继续负责声音、输入和渲染路径切换。
 //
 // 协议见 crates/airhand-link/src/console.rs。文本消息原样交给主线程；二进制是 `ch u32 LE | 媒体包`（media.ts），
 // 按 ch 交给会话的画面（View）：画面一到就确认（ack.ts）再解码，声音解码后直接交给音频线程，光标交给主线程（它要改 CSS）。
@@ -12,6 +13,7 @@ import { ScreenOutput, WebcamEncoder } from "./usb-video";
 import { AudioStream } from "./audio-decoder";
 import { AvSync, type AvSyncStats } from "./avsync";
 import type { Area, EnhanceLevel } from "./enhance";
+import type { VideoRect } from "./console";
 import * as media from "./media";
 import { MicEncoder } from "./mic-encoder";
 import { VideoPlayer } from "./video";
@@ -35,6 +37,8 @@ export type ToWorker =
   | { t: "drop"; id: number }
   /** 第 stream 路画面怎么显示：显示区域（设备像素；null = 1:1 显示）、画面增强的强度（见 enhance.ts） */
   | { t: "layout"; id: number; stream: number; area: Area | null; enhance: EnhanceLevel }
+  | { t: "nativeVideo"; id: number; generation: number; rect: VideoRect | null; webDecoders?: Codec[] }
+  | { t: "nativePrepared"; id: number; ch: number; generation: number }
   /** 通道 ch（connect 时选的）的媒体包交给画面 id：这个画面之前的通道作废，解码器、缓冲从头开始 */
   | { t: "bind"; ch: number; id: number }
   /** ch 的会话 ID（connect 的回复）：现在可以确认画面了 */
@@ -86,6 +90,10 @@ const STATS_MS = 1000;
 /** 会话的一次连接 */
 interface Chan {
   ch: number;
+  native: boolean;
+  surface?: number;
+  /** 刚从原生切回时，等 Canvas 能解的关键帧。只约束第 0 路。 */
+  returning?: Codec[];
   view: View;
   /** connect 回复之后才知道 */
   sid: number | null;
@@ -273,6 +281,15 @@ function onBinary(buf: ArrayBuffer) {
       const h = media.videoHeader(dv);
       const screen = view.screens.get(stream);
       if (h && screen) {
+        // 切换前已经在 WebSocket 上的包仍要确认，但不能再送进旧解码器。
+        if (stream === 0 && chan.native) break;
+        if (stream === 0 && chan.returning) {
+          if (!h.key || !chan.returning.includes(h.codec)) {
+            view.requestKeyframe(0);
+            break;
+          }
+          chan.returning = undefined;
+        }
         // 换应用时仍确认上一窗口的在途帧，但绝不交给新窗口的解码器。
         if (screen.firstSeq !== undefined && ((h.seq - screen.firstSeq) | 0) < 0) break;
         screen.seen = true;
@@ -301,7 +318,7 @@ function bind(ch: number, id: number) {
   if (!view) return;
   if (view.chan) unbind(view.chan.ch);
   view.reset();
-  const chan: Chan = { ch, view, sid: null, unacked: new Map(), acks: new Map() };
+  const chan: Chan = { ch, view, sid: null, native: false, unacked: new Map(), acks: new Map() };
   chans.set(ch, chan);
   view.chan = chan;
 }
@@ -309,6 +326,7 @@ function bind(ch: number, id: number) {
 function unbind(ch: number) {
   const chan = chans.get(ch);
   if (!chan) return;
+  if (chan.surface !== undefined) send(JSON.stringify({ cmd: "videoLayout", ch, generation: chan.surface, rect: null }));
   chans.delete(ch);
   for (const a of chan.acks.values()) a.dispose();
   if (chan.view.chan === chan) {
@@ -365,6 +383,31 @@ self.onmessage = (e: MessageEvent<ToWorker>) => {
     return;
   }
   switch (m.t) {
+    case "nativePrepared":
+    case "nativeVideo": {
+      const chan = view.chan;
+      if (!chan || chan.sid === null) return;
+      const screen = view.screens.get(0)!;
+      if (m.t === "nativeVideo") {
+        if (!m.rect && chan.surface !== m.generation) return;
+        send(JSON.stringify({ cmd: "videoLayout", ch: chan.ch, generation: m.generation, rect: m.rect }));
+        chan.surface = m.rect ? m.generation : undefined;
+        if (m.rect) return; // 准备好前照常解码；位置变化也不用重建解码器
+        // 即使 prepared 通知和取消交错，Rust 也可能已经接走几帧，必须从新关键帧恢复。
+        if (chan.native) screen.video.dispose();
+        chan.native = false;
+        chan.returning = m.webDecoders;
+      } else {
+        if (chan.ch !== m.ch || chan.surface !== m.generation || chan.native) return;
+        screen.video.dispose();
+        chan.native = true;
+        chan.returning = undefined;
+      }
+      // 必须排在切换命令之后；上一个解码器刚要过的关键帧可能在切换前就已经交给了它。
+      screen.keyAt = -Infinity;
+      view.requestKeyframe(0);
+      return;
+    }
     case "canvas":
       view.addCanvas(m.stream, m.canvas, m.firstSeq);
       if (m.firstSeq !== undefined) view.requestKeyframe(m.stream);

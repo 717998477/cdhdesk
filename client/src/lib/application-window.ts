@@ -31,12 +31,19 @@ export class ApplicationWindow {
     if (remote.frame?.maximized || (area && !sameShape(area, remote))) this.fitRemote();
   }
 
-  /** RemoteInput 只拦截真正的拖动。自绘标题栏不提供命中信息时仍可 Alt 拖动。 */
+  /** RemoteInput 只拦截真正的拖动，单击和双击仍交给远端。 */
   hit(x: number, y: number, alt: boolean) {
     if (alt) return true;
     const { width, height, frame } = this.remote;
-    if (!frame) return y * height < 30 && x * width < width - 140;
-    return y * height < frame.captionHeight && frame.drag.some(([l, r]) => l <= x * width && x * width < r);
+    const px = x * width, py = y * height;
+    if (frame?.drag.length) {
+      return py < frame.captionHeight && frame.drag.some(([l, r]) => l <= px && px < r);
+    }
+    // WebView 自绘标题栏可能全报 HTCLIENT。和旧端一样在顶部兜底，按远端 DPI
+    // 留出两侧的菜单和窗口按钮；即使是小窗口也保留中间一段。
+    const caption = frame?.captionHeight || 30;
+    const inset = Math.min(width / 3, caption * 4.5);
+    return py < Math.min(caption, height / 4) && inset <= px && px < width - inset;
   }
 
   start() { this.local({ type: "drag" }); }

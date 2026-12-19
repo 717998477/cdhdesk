@@ -1,12 +1,14 @@
 //! 托盘 ⇄ 系统服务里的被控端：命名管道，每行一条 JSON 消息。
 //!
 //! * 管道名带会话编号（`\\.\pipe\airhand-host-<会话>`），每个会话的托盘只连自己会话里的被控端；
-//!   被控端还会核对连上来的进程是不是在同一个会话里；
+//!   被控端还会核对连上来的进程是不是同一会话里的这份 Airhand；
+//! * 关掉开机自动启动时，托盘的这条连接也是运行被控端的条件（见 [`Listener`]）；
 //! * 只有交互登录的用户（和 SYSTEM、管理员）能连接，而且不能另开同名管道冒充被控端（见 [`PIPE_SDDL`]）；
 //!   托盘还会核对管道的所有者是 SYSTEM（或管理员），普通用户的程序抢先开了同名管道也骗不了托盘；
 //! * 被控端 → 托盘：[`AgentStatus`]，连上时发一次，之后有变化就发；终端输出只回答请求它的托盘；
 //! * 托盘 → 被控端：[`ToAgent`]。
 
+use std::os::windows::io::AsRawHandle;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,6 +18,7 @@ use tauri::async_runtime::JoinHandle;
 use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::windows::named_pipe::{NamedPipeClient, NamedPipeServer, ServerOptions};
 use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::JoinSet;
 use tracing::{debug, info, warn};
 use windows::Win32::Foundation::{CloseHandle, ERROR_PIPE_BUSY, HANDLE};
 use windows::Win32::Foundation::{HLOCAL, LocalFree};
@@ -31,7 +34,7 @@ use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_OVERLAPPED, FILE_GENERIC_READ, FILE_SHARE_NONE, FILE_WRITE_DATA,
     OPEN_EXISTING,
 };
-use windows::Win32::System::Pipes::GetNamedPipeClientSessionId;
+use windows::Win32::System::Pipes::{GetNamedPipeClientProcessId, GetNamedPipeClientSessionId};
 use windows::Win32::System::RemoteDesktop::{ProcessIdToSessionId, WTSGetActiveConsoleSessionId};
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::core::HSTRING;
@@ -243,54 +246,106 @@ pub struct Agent {
     pub want: WantCode,
 }
 
-/// 在本会话的管道上接受托盘的连接
-pub async fn serve(hub: StatusHub, agent: Agent) {
-    serve_on(pipe_name(my_session()), hub, agent).await
+/// Windows 快速启动会注销用户，但可能保留系统服务。不开机自动启动时必须先等到本会话的
+/// 托盘，才能启动 HostService；不能先上线再等托盘，否则在登录界面也有一段时间能连上。
+pub(super) struct Listener {
+    name: String,
+    server: NamedPipeServer,
+    first: Option<NamedPipeServer>,
 }
 
-async fn serve_on(name: String, hub: StatusHub, agent: Agent) {
-    let session = my_session();
-    let mut server = match create(&name, true) {
-        Ok(s) => s,
-        Err(e) => {
-            warn!("the tray can't reach the host: {e:#}");
-            return;
-        }
-    };
-    info!("listening on {name}");
-    loop {
-        if let Err(e) = server.connect().await {
-            warn!("pipe connect failed: {e}");
-            tokio::time::sleep(Duration::from_millis(200)).await;
-            continue;
-        }
-        // 先开好下一个实例给后面的托盘，再处理这一个
-        let next = loop {
-            match create(&name, false) {
-                Ok(s) => break s,
-                Err(e) => {
-                    warn!("{e:#}");
-                    tokio::time::sleep(Duration::from_secs(1)).await;
-                }
-            }
+impl Listener {
+    pub(super) async fn listen(autostart: bool) -> Result<Self> {
+        Self::listen_on(pipe_name(my_session()), autostart).await
+    }
+
+    async fn listen_on(name: String, autostart: bool) -> Result<Self> {
+        let server = create(&name, true)?;
+        info!("listening on {name}");
+        let mut listener = Self {
+            name,
+            server,
+            first: None,
         };
-        let client = std::mem::replace(&mut server, next);
-        let mut client_session = u32::MAX;
-        unsafe {
-            use std::os::windows::io::AsRawHandle;
-            let _ =
-                GetNamedPipeClientSessionId(HANDLE(client.as_raw_handle()), &mut client_session);
+        if !autostart {
+            // 托盘每 500 ms 重试一次。服务被单独启动、或者注销时被控端被系统结束又被服务拉起，
+            // 都不能无限等下去。等待期间只监听本地管道。
+            listener.first = Some(
+                tokio::time::timeout(Duration::from_secs(5), listener.accept())
+                    .await
+                    .context("no Airhand tray in this session")?,
+            );
         }
-        if client_session != session {
-            warn!(client_session, "rejected a tray from another session");
-            continue;
-        }
-        let (hub, agent) = (hub.clone(), agent.clone());
-        tokio::spawn(async move {
-            if let Err(e) = serve_tray(client, hub, agent).await {
-                debug!("tray disconnected: {e:#}");
+        Ok(listener)
+    }
+
+    async fn accept(&mut self) -> NamedPipeServer {
+        loop {
+            if let Err(e) = self.server.connect().await {
+                warn!("pipe connect failed: {e}");
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                continue;
             }
-        });
+            // 先开好下一个实例给后面的托盘，再处理这一个
+            let next = loop {
+                match create(&self.name, false) {
+                    Ok(s) => break s,
+                    Err(e) => {
+                        warn!("{e:#}");
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                    }
+                }
+            };
+            let client = std::mem::replace(&mut self.server, next);
+            if is_tray(&client) {
+                return client;
+            }
+            warn!("rejected a pipe client that isn't this session's Airhand tray");
+        }
+    }
+
+    /// 最后一个托盘断开时看最新的开关，而不是进程启动时的 config::settings()。
+    /// 锁屏、睡眠和关掉主窗口不会断开管道；注销、快速关机和托盘进程崩溃会。
+    pub(super) async fn serve(mut self, hub: StatusHub, agent: Agent) {
+        let mut trays = JoinSet::new();
+        let mut next = self.first.take();
+        loop {
+            if let Some(client) = next.take() {
+                trays.spawn(serve_tray(client, hub.clone(), agent.clone()));
+            }
+            if trays.is_empty() && !*agent.autostart.borrow() {
+                return;
+            }
+            tokio::select! {
+                result = trays.join_next(), if !trays.is_empty() => {
+                    if let Some(Ok(Err(e))) = result {
+                        debug!("tray disconnected: {e:#}");
+                    }
+                }
+                client = self.accept() => next = Some(client),
+            }
+        }
+    }
+}
+
+/// 不能让任意打开管道的本地程序代替托盘维持远程访问。会话和进程号都向系统查询。
+fn is_tray(client: &NamedPipeServer) -> bool {
+    let pipe = HANDLE(client.as_raw_handle());
+    let mut session = u32::MAX;
+    let mut pid = 0;
+    if unsafe { GetNamedPipeClientSessionId(pipe, &mut session) }.is_err()
+        || session != my_session()
+        || unsafe { GetNamedPipeClientProcessId(pipe, &mut pid) }.is_err()
+    {
+        return false;
+    }
+    // 两边都用系统报告的进程映像路径，不以 SYSTEM 身份打开客户端路径指向的文件。
+    match (
+        super::process_path(pid),
+        super::process_path(std::process::id()),
+    ) {
+        (Some(client), Some(me)) => client.as_os_str().eq_ignore_ascii_case(me.as_os_str()),
+        _ => false,
     }
 }
 
@@ -647,7 +702,10 @@ async fn run(
         })
         .await
         .unwrap_or((super::State::Running, my_session()));
-        if seen_running && matches!(state, super::State::Missing | super::State::Stopped) {
+        if seen_running
+            && matches!(state, super::State::Missing | super::State::Stopped)
+            && !super::QUITTING.load(std::sync::atomic::Ordering::Acquire)
+        {
             info!(?state, "the Airhand service stopped");
             on_stopped();
             return;
@@ -658,7 +716,9 @@ async fn run(
                 return false;
             };
             let before = *svc;
-            svc.running = running;
+            if state != super::State::Unknown {
+                svc.running = running;
+            }
             // 被控端跑在本会话里（无头虚拟机、只用远程桌面进来的机器）就不算"在另一个用户那里"
             svc.elsewhere = console != my_session() && !svc.connected;
             *svc != before
@@ -784,10 +844,119 @@ mod tests {
     use super::*;
     use crate::status;
 
+    fn pipe() -> String {
+        format!(r"\\.\pipe\airhand-test-{:016x}", rand::random::<u64>())
+    }
+
+    fn test_agent(hub: &StatusHub, autostart: bool) -> Agent {
+        Agent {
+            cmds: mpsc::unbounded_channel().0,
+            autostart: Arc::new(watch::Sender::new(autostart)),
+            gate: DesktopGate::load(hub.clone()),
+            want: Default::default(),
+        }
+    }
+
+    type TestTray = tokio::io::Lines<BufReader<NamedPipeClient>>;
+
+    fn tray(name: &str) -> TestTray {
+        BufReader::new(open_pipe(name, false).unwrap()).lines()
+    }
+
+    async fn wait_autostart(tray: &mut TestTray, on: bool) {
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let line = tray.next_line().await.unwrap().unwrap();
+                if serde_json::from_str::<AgentStatus>(&line)
+                    .unwrap()
+                    .autostart
+                    == on
+                {
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    /// 快速启动恢复了服务，用户没有再打开 Airhand：等不到托盘就退出，不能留下空转的进程。
+    #[tokio::test]
+    async fn manual_host_without_a_tray_times_out() {
+        let result =
+            tokio::time::timeout(Duration::from_secs(8), Listener::listen_on(pipe(), false))
+                .await
+                .unwrap();
+        assert!(result.is_err());
+    }
+
+    /// #105：即使服务已经在运行，没托盘时也不能走到 HostService::start。
+    /// 真正的托盘接入后沿用第一条管道，断开后被控端应结束。
+    #[tokio::test]
+    async fn manual_host_requires_a_tray_before_and_during_hosting() {
+        let name = pipe();
+        let listen = Listener::listen_on(name.clone(), false);
+        tokio::pin!(listen);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), &mut listen)
+                .await
+                .is_err()
+        );
+        let mut tray = tray(&name);
+        let listener = listen.await.unwrap();
+        let hub = status::new_hub();
+        let agent = test_agent(&hub, false);
+        let serving = tokio::spawn(listener.serve(hub, agent));
+        wait_autostart(&mut tray, false).await;
+        assert!(!serving.is_finished());
+        drop(tray);
+        tokio::time::timeout(Duration::from_secs(3), serving)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    /// 开机自动启动时没有托盘也能运行；运行中修改开关，最后一个托盘断开时按最新的选择。
+    #[tokio::test]
+    async fn last_tray_uses_the_current_autostart_setting() {
+        let name = pipe();
+        let listener = Listener::listen_on(name.clone(), true).await.unwrap();
+        let hub = status::new_hub();
+        let agent = test_agent(&hub, true);
+        let autostart = agent.autostart.clone();
+        let serving = tokio::spawn(listener.serve(hub, agent));
+        let mut first = tray(&name);
+        wait_autostart(&mut first, true).await;
+        autostart.send_replace(false);
+        wait_autostart(&mut first, false).await;
+        autostart.send_replace(true);
+        wait_autostart(&mut first, true).await;
+        drop(first);
+        tokio::time::timeout(Duration::from_secs(3), autostart.closed())
+            .await
+            .unwrap();
+        assert!(!serving.is_finished());
+
+        let mut second = tray(&name);
+        wait_autostart(&mut second, true).await;
+        let mut third = tray(&name);
+        wait_autostart(&mut third, true).await;
+        autostart.send_replace(false);
+        wait_autostart(&mut second, false).await;
+        drop(second);
+        wait_autostart(&mut third, false).await;
+        assert!(!serving.is_finished());
+        drop(third);
+        tokio::time::timeout(Duration::from_secs(3), serving)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
     /// 被控端一侧和托盘一侧的消息往返。管道的所有者是运行测试的用户：托盘本来会拒绝它（不是 SYSTEM），这里不检查
     #[tokio::test]
     async fn status_and_commands() {
-        let name = format!(r"\\.\pipe\airhand-test-{:016x}", rand::random::<u64>());
+        let name = pipe();
         let hub = status::new_hub();
         let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
         let autostart = Arc::new(watch::Sender::new(true));
@@ -795,8 +964,10 @@ mod tests {
             cmds: cmd_tx,
             autostart,
             gate: DesktopGate::load(hub.clone()),
+            want: Default::default(),
         };
-        tokio::spawn(serve_on(name.clone(), hub.clone(), agent));
+        let listener = Listener::listen_on(name.clone(), true).await.unwrap();
+        tokio::spawn(listener.serve(hub.clone(), agent));
 
         // 只用托盘的权限（读 + 写数据）就能收发消息
         let pipe = loop {

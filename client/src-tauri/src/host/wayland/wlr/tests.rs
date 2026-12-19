@@ -128,6 +128,7 @@ async fn wlr_headless() {
             let key = |code: &str, down| InputEvent::Key {
                 code: code.to_string(),
                 down,
+                caps_lock: None,
             };
             input.handle(
                 vec![

@@ -10,6 +10,7 @@
 //! quality = { fps = 30, bitrate_kbps = 4000, max_short = 1080, adaptive = true, codec = "h264" }
 //! mouse = "game"
 //! auto_privacy = true
+//! auto_host_mute = true
 //! view_style = { mode = "native", percent = 150 }
 //! virtual_display = { width = 2560, height = 1440, follow = false, scale = 125 }
 //! resume = "q83vEjRWeJCrze8SNFZ4kA=="
@@ -83,6 +84,9 @@ pub struct Device {
     /// 新建远程桌面时请求防窥，不保存会话中临时切换的状态。
     #[serde(default)]
     pub auto_privacy: bool,
+    /// 新建远程桌面时请求静音对方的默认输出，与本机播放无关。
+    #[serde(default)]
+    pub auto_host_mute: bool,
     #[serde(default)]
     pub view_style: Option<ViewStyle>,
     /// 普通桌面的虚拟屏请求。Windows 读回的实际值、扩展屏的握手尺寸都不保存在这里。
@@ -227,6 +231,7 @@ fn from_table(t: &Table) -> Option<Device> {
             .map(Into::into),
         swap_ctrl_command: t.get("swap_ctrl_command").and_then(Item::as_bool) == Some(true),
         auto_privacy: t.get("auto_privacy").and_then(Item::as_bool) == Some(true),
+        auto_host_mute: t.get("auto_host_mute").and_then(Item::as_bool) == Some(true),
         view_style: t.get("view_style").and_then(view_style_from),
         virtual_display: t.get("virtual_display").and_then(virtual_display_from),
         host_key: t.get("host_key").and_then(Item::as_str).and_then(host_key),
@@ -260,7 +265,8 @@ fn quality_from(item: &Item) -> Option<QualitySettings> {
     let t = item.as_table_like()?;
     let int = |k: &str| t.get(k).and_then(Item::as_integer);
     // 和界面的 JSON 一样的名字（"h264"）；之前的版本写的是 "H264"，也认
-    let codec = Codec::from_name(&t.get("codec").and_then(Item::as_str)?.to_ascii_lowercase())?;
+    let name = t.get("codec")?.as_str()?;
+    let codec = Codec::from_name(name).or_else(|| Codec::from_name(&name.to_ascii_lowercase()))?;
     Some(QualitySettings {
         fps: u8::try_from(int("fps")?)
             .ok()
@@ -357,6 +363,9 @@ pub fn to_table(d: &Device) -> Option<Table> {
     }
     if d.auto_privacy {
         t["auto_privacy"] = toml_edit::value(true);
+    }
+    if d.auto_host_mute {
+        t["auto_host_mute"] = toml_edit::value(true);
     }
     if let Some(style) = d.view_style.filter(ViewStyle::valid) {
         let mut it = InlineTable::new();
@@ -477,6 +486,7 @@ mod tests {
             mouse: Some("game".into()),
             swap_ctrl_command: true,
             auto_privacy: true,
+            auto_host_mute: true,
             view_style: Some(ViewStyle::Native { percent: 150 }),
             virtual_display: Some(VirtualDisplaySettings {
                 width: 2560,
@@ -519,6 +529,7 @@ mod tests {
     fn table_roundtrip() {
         let mut d = device("482913", 1_762_597_230_000);
         d.alias = Some("设计部".into());
+        d.quality.as_mut().unwrap().codec = Codec::AV1High;
         let t = to_table(&d).unwrap();
         assert_eq!(from_table(&t), Some(d.clone()));
         // 没有可选项的也行
@@ -530,6 +541,7 @@ mod tests {
             mouse: None,
             swap_ctrl_command: false,
             auto_privacy: false,
+            auto_host_mute: false,
             view_style: None,
             virtual_display: None,
             last_used: 0,
@@ -539,8 +551,10 @@ mod tests {
         let bare_table = to_table(&bare).unwrap();
         assert!(!bare_table.contains_key("swap_ctrl_command"));
         assert!(!bare_table.contains_key("auto_privacy"));
+        assert!(!bare_table.contains_key("auto_host_mute"));
         assert_eq!(from_table(&bare_table), Some(bare));
         assert_eq!(serde_json::to_value(&d).unwrap()["autoPrivacy"], true);
+        assert_eq!(serde_json::to_value(&d).unwrap()["autoHostMute"], true);
         assert!(t.to_string().contains("mouse = \"game\""));
         // 自动（默认）和不认识的鼠标模式不写进文件，读回来是自动
         for m in ["auto", "warp"] {
@@ -604,6 +618,7 @@ code = "123456"
 code = "654321"
 name = "Mac"
 auto_privacy = "true"
+auto_host_mute = "true"
 last_used = 2026-01-02T03:04:05Z
 quality = { fps = 999, bitrate_kbps = 1, max_short = 0, adaptive = true, codec = "H264" }
 view_style = { mode = "native", percent = 125 }
@@ -625,6 +640,7 @@ name = "no code"
         assert_eq!(list[0].code, "123456");
         assert_eq!(list[1].name, "Mac");
         assert!(list.iter().all(|d| !d.auto_privacy));
+        assert!(list.iter().all(|d| !d.auto_host_mute));
         assert!(list[1].last_used > 0);
         // 帧率超出范围：画质整个不要，用控制台的默认
         assert_eq!(list[1].quality, None);

@@ -91,6 +91,22 @@ test("自动防窥按中转和设备保存，桌面和终端连接不覆盖，�
   assert.equal(remember(patchDevice(list, a, { autoPrivacy: false }), a, 7)[0].autoPrivacy, false);
 });
 
+test("自动静音被控端按中转和设备保存，独立于防窥，重新连接不覆盖", () => {
+  const a = seen("482913");
+  const b = { ...a, server: "b:4433" };
+  const c = seen("731205");
+  let list = remember(remember(remember([], a, 1), b, 2), c, 3);
+  assert.ok(list.every((d) => !d.autoHostMute));
+  list = patchDevice(list, a, { autoHostMute: true });
+  list = patchDevice(list, b, { autoPrivacy: true });
+  list = remember(remember(list, a, 4), { ...a, quality: null }, 5);
+  assert.deepEqual(list.map((d) => [d.autoHostMute, d.autoPrivacy]), [
+    [true, false], [false, false], [false, true],
+  ]);
+  assert.equal(remember(forgetDevice(list, a), a, 6)[0].autoHostMute, false);
+  assert.equal(remember(patchDevice(list, a, { autoHostMute: false }), a, 7)[0].autoHostMute, false);
+});
+
 test("本地显示方式和虚拟屏分别按服务器与控制码保存，终端连接不覆盖，恢复默认或移除后清空", () => {
   const a = seen("482913");
   const b = { ...a, server: "b:4433" };

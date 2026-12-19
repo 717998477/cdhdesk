@@ -1013,6 +1013,7 @@ pub fn controller_intro(
         privacy,
         mode: SessionMode::Desktop,
         route: None,
+        extension_position: None,
     }
 }
 

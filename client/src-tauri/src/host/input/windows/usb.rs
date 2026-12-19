@@ -1,15 +1,15 @@
 //! 整个控制台会话共用一套 USB 键鼠。插拔可能阻塞好几秒，另起线程做；插好之前走兼容路径，
 //! 不把这几秒的输入积起来重放。最后一个注入器走了，发送端随之关闭，线程拔掉设备、退出。
 
-use std::sync::LazyLock;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{LazyLock, Mutex, Weak};
 use std::time::Duration;
 
 use tracing::{info, warn};
 use windows::Win32::System::RemoteDesktop::{ProcessIdToSessionId, WTSGetActiveConsoleSessionId};
 use windows::Win32::System::Threading::GetCurrentProcessId;
 
-use super::KeyboardMouse;
+use super::{KeyboardMouse, Shared};
 use crate::host::{dock, virtual_display};
 
 /// USB 硬件总是送到物理控制台，不能把 RDP、已切走的用户或打不开的桌面的输入送过去。
@@ -27,18 +27,18 @@ pub(super) fn active_console() -> bool {
     SESSION.is_some_and(|id| id != u32::MAX && id == unsafe { WTSGetActiveConsoleSessionId() })
 }
 
-pub(super) fn start(device: KeyboardMouse) -> Sender<()> {
+pub(super) fn start(device: KeyboardMouse, owner: Weak<Mutex<Shared>>) -> Sender<()> {
     let (tx, rx) = mpsc::channel();
     if let Err(e) = std::thread::Builder::new()
         .name("airhand-usb-input".into())
-        .spawn(move || run(device, rx))
+        .spawn(move || run(device, rx, owner))
     {
         warn!("can't start the USB input thread, using SendInput: {e}");
     }
     tx
 }
 
-fn run(device: KeyboardMouse, stop: Receiver<()>) {
+fn run(device: KeyboardMouse, stop: Receiver<()>, owner: Weak<Mutex<Shared>>) {
     let mut warned = false;
     loop {
         match dock::get().and_then(|dock| dock.plug(&device)) {
@@ -47,13 +47,14 @@ fn run(device: KeyboardMouse, stop: Receiver<()>) {
                 warned = false;
                 while plugged.is_connected() {
                     if !matches!(
-                        stop.recv_timeout(Duration::from_secs(1)),
+                        stop.recv_timeout(Duration::from_millis(100)),
                         Err(RecvTimeoutError::Timeout)
                     ) {
                         device.release_all();
                         device.wait_idle(Duration::from_millis(50));
                         return;
                     }
+                    check_backlog(&device, &owner);
                 }
                 warn!("the USB keyboard and mouse disconnected, using SendInput");
             }
@@ -70,5 +71,51 @@ fn run(device: KeyboardMouse, stop: Receiver<()>) {
         ) {
             return;
         }
+    }
+}
+
+/// 两次中断读之间有间隙，没有挂起的 IN 请求不一定是故障。平时只在插拔线程上
+/// 等队列排空；持续积压才暂停入队再确认，以免把连续移动鼠标误判成停读。
+fn check_backlog(device: &KeyboardMouse, owner: &Weak<Mutex<Shared>>) {
+    if !device.wait_idle(Duration::from_millis(250))
+        && let Some(shared) = owner.upgrade()
+    {
+        // 确认停读时移除共享设备，同时关闭 stop 通道，和最后一个会话退出一样拔掉。
+        shared.lock().unwrap_or_else(|e| e.into_inner()).drain_usb();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use airhand_dock::UsbDevice;
+
+    use super::*;
+
+    #[test]
+    fn watchdog_retires_a_stalled_mouse_even_without_more_input() {
+        let (tx, stop) = mpsc::channel();
+        let shared = Arc::new(Mutex::new(Shared::new(true, |_| tx)));
+        let owner = Arc::downgrade(&shared);
+        let device = shared.lock().unwrap().device().unwrap().clone();
+        let poll = || device.device().device().poll_in(0x81, &mut [0; 32]);
+
+        // 启动中、空闲和正常读取均不应触发回退。
+        check_backlog(&device, &owner);
+        assert_eq!(poll(), None);
+        check_backlog(&device, &owner);
+        assert!(device.move_relative(1, 2));
+        assert!(poll().is_some());
+        check_backlog(&device, &owner);
+        assert!(shared.lock().unwrap().usb_ready());
+
+        // 最后一份报告无人读取，不会再有按键松开或其他事件触发检查。
+        assert!(device.move_absolute(100, 200));
+        assert!(device.is_ready());
+        check_backlog(&device, &owner);
+        assert_eq!(stop.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+        assert_eq!(poll(), None);
+        assert!(!shared.lock().unwrap().usb_ready());
     }
 }

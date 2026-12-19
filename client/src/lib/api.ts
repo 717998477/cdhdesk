@@ -20,7 +20,7 @@ import type { ThemePref } from "./theme";
 import type { VisibilityWindow } from "./visibility";
 import type { Wallpaper } from "./wallpaper";
 
-export type Codec = "h264" | "h265" | "av1";
+export type Codec = "h264" | "h265" | "av1" | "av1High";
 
 /** 与 airhand_proto::session::QualitySettings 对应 */
 export interface QualitySettings {
@@ -454,6 +454,8 @@ export interface SavedDevice {
   swapCtrlCommand?: boolean;
   /** 新建远程桌面时请求防窥。实际状态、是否允许和防窥方式仍由对方决定。 */
   autoPrivacy?: boolean;
+  /** 新建远程桌面时请求静音对方的默认输出，不影响本机播放。 */
+  autoHostMute?: boolean;
   /** 远程桌面的本地显示方式。默认适应窗口不记，原始大小是 100%。 */
   viewStyle?: { mode: "localFit" } | { mode: "native"; percent: number } | null;
   /** 用户在普通桌面应用的虚拟屏设置，不是 Windows 读回的实际值。 */
@@ -481,6 +483,8 @@ export interface SessionInfo {
 }
 
 export interface ExtensionResolution { width: number; height: number }
+export const EXTENSION_POSITIONS = ["left", "right", "above", "below"] as const;
+export type ExtensionPosition = typeof EXTENSION_POSITIONS[number];
 
 export interface VirtualDisplaySettings extends ExtensionResolution {
   /** 0 = match host, 1 = Windows recommended, otherwise a percentage. */
@@ -538,6 +542,7 @@ export interface ConnectOptions {
   files?: boolean;
   /** 独立扩展屏：目标屏幕像素数，不是视频画质上限。 */
   extension?: ExtensionResolution;
+  extensionPosition?: ExtensionPosition;
 }
 
 export interface AvailableTerminal {
@@ -689,7 +694,7 @@ export type SessionEvent =
   | { type: "virtualDisplay"; status: VirtualDisplayStatus | null }
   /** 被控端的防窥模式：会话开始时一次，之后有变化再来；对方不支持（Linux、手机、版本旧）时没有。detail：没能打开的原因 */
   | { type: "privacy"; state: PrivacyState; detail: string | null }
-  | { type: "extension"; state: ExtensionState; landscape?: boolean; shared?: boolean }
+  | { type: "extension"; state: ExtensionState; landscape?: boolean; shared?: boolean; position?: ExtensionPosition }
   /** 被控端能不能接本机的手柄：会话开始时一次，之后有变化再来；对方不能接（手机、版本旧）时没有。detail：出错时的技术信息 */
   | { type: "gamepad"; state: GamepadSupport; detail: string | null }
   /** 游戏让第 pad 个手柄震动：大马达、小马达 0-255，照着震到下一次；都是 0 是停下 */
@@ -728,7 +733,8 @@ export type InputEvent =
   | { type: "mouseDelta"; dx: number; dy: number }
   | { type: "mouseButton"; button: MouseButton; down: boolean }
   | { type: "wheel"; dx: number; dy: number }
-  | { type: "key"; code: string; down: boolean }
+  /** capsLock：控制端在按键时读到的锁定状态，省略时只转发物理键 */
+  | { type: "key"; code: string; down: boolean; capsLock?: boolean }
   | { type: "text"; text: string }
   /** 触摸点（只发给能接收触摸的被控端；控制台用鼠标，不发） */
   | { type: "touch"; id: number; phase: TouchPhase; x: number; y: number }
@@ -769,6 +775,7 @@ export type Command =
   | { cmd: "annotate"; sid: number; generation: number; action: Annotation }
   | { cmd: "viewOnly"; sid: number; on: boolean }
   | { cmd: "orientExtension"; sid: number; landscape: boolean }
+  | { cmd: "positionExtension"; sid: number; position: ExtensionPosition }
   | { cmd: "virtualDisplay"; sid: number; settings: VirtualDisplaySettings }
   /** 打开 / 关闭本机的麦克风（打开之后 Worker 把编好的声音包发给控制端服务，见 media.ts 的 micMessage） */
   | { cmd: "mic"; sid: number; enabled: boolean }

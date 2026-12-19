@@ -1,6 +1,10 @@
 package app.airhand.android.ui
 
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.view.Surface as DisplaySurface
+import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -79,6 +83,17 @@ import app.airhand.android.data.AppLanguage
 import app.airhand.android.ui.theme.Brand
 import app.airhand.android.ui.theme.Mono
 import kotlin.math.roundToInt
+
+internal const val PROJECT_URL = "https://github.com/sqlpxc/airhand"
+
+internal fun openProjectPage(context: Context) {
+    runCatching {
+        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(PROJECT_URL)))
+    }.onFailure {
+        // 有些电视没有安装浏览器。
+        Toast.makeText(context, R.string.open_link_failed, Toast.LENGTH_SHORT).show()
+    }
+}
 
 /** 连接与会话都看屏幕而不是分屏窗口。Display.Mode 按自然方向报告物理像素。 */
 @Composable

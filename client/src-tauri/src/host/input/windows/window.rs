@@ -118,7 +118,7 @@ impl WindowInput {
                     }
                 }
             }
-            InputEvent::Key { code, down } if state == State::Active => {
+            InputEvent::Key { code, down, .. } if state == State::Active => {
                 if (!*down || !self.shortcut(code))
                     && let Some(key) = keymap::lookup(code)
                 {

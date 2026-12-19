@@ -13,7 +13,8 @@ function playback(t: TestContext, initiallySilent = false) {
     callbacks: any;
     silent = initiallySilent;
     constructor(callbacks: any) { this.callbacks = callbacks; decoders.push(this); }
-    configure() {}
+    configure(config: VideoDecoderConfig) { this.config = config; }
+    config?: VideoDecoderConfig;
     close() { this.state = "closed"; }
     decode({ timestamp }: EncodedVideoChunk) {
       if (!this.silent) this.callbacks.output({ timestamp, displayWidth: 64, displayHeight: 64, close() {} });
@@ -40,6 +41,31 @@ function playback(t: TestContext, initiallySilent = false) {
   });
   return { players, push, decoders, keys, unsupported, drawn };
 }
+
+test("切换真彩重建解码器，拒绝降采样输出并能切回普通 AV1", (t) => {
+  const { players, push, decoders, keys, unsupported, drawn } = playback(t, true);
+  push(0, 1, true);
+  const high = (seq: number) => players[0].push({
+    stream: 0, seq, key: true, codec: "av1High", width: 64, height: 64, captureUs: 0,
+  }, new Uint8Array(1));
+  high(2);
+  assert.equal(decoders[0].state, "closed");
+  assert.equal(decoders[1].config.codec, "av01.1.13M.08.0.000.01.01.01.0");
+  assert.equal(decoders[1].config.hardwareAcceleration, "prefer-software");
+  let closed = 0;
+  const output = (format: string) => decoders[1].callbacks.output({
+    timestamp: 2000, displayWidth: 64, displayHeight: 64, format, close() { closed++; },
+  });
+  output("I444");
+  assert.equal(drawn[0], 1);
+  output("NV12");
+  assert.equal(closed, 1);
+  assert.equal(drawn[0], 1);
+  assert.deepEqual(unsupported, [0]);
+  assert.deepEqual(keys, [0]);
+  push(0, 3, true);
+  assert.equal(decoders[2].config.codec, "av01.0.13M.08");
+});
 
 test("多屏：静止不催帧；恢复送帧后解码器没有输出，只重置卡住的那一路", (t) => {
   const { players, push, decoders, keys, unsupported, drawn } = playback(t);
@@ -206,14 +232,26 @@ test("画面增强：canvas 变成显示的大小、用最后一帧马上重画�
     assert.deepEqual([canvas.width, canvas.height], [2560, 1440]);
     assert.deepEqual(draws.at(-1)!.slice(1), [0, 0, 2560, 1440, "high"]);
 
-    // 要缩小：交给浏览器
+    // 缩小也在显卡上完成，开关锐化时直接重画同一帧。
     enhanceWorks = true;
-    const calls = enhanced.length;
     player.setLayout({ w: 1000, h: 600 }, "high");
-    assert.equal(enhanced.length, calls);
-    assert.deepEqual([canvas.width, canvas.height], [1280, 720]);
+    assert.deepEqual(enhanced.at(-1), [3, 1000, 562, "high"]);
+    assert.deepEqual([canvas.width, canvas.height], [1000, 562]);
+    assert.deepEqual(draws.at(-1)!.slice(0, 3), [enhancedCanvas, 0, 0]);
+    player.setLayout({ w: 1000, h: 600 }, "off");
+    assert.deepEqual(enhanced.at(-1), [3, 1000, 562, "off"]);
+    player.setLayout({ w: 1000, h: 600, fixed: true }, "off");
+    assert.deepEqual(enhanced.at(-1), [3, 1000, 600, "off"]);
+    assert.deepEqual(sizes, [[1280, 720]], "重采样不改变解码尺寸");
 
-    // 关掉：回到画面的大小
+    // 缺少 WebGL2 时仍要画到目标大小，不能再用 CSS 缩小。
+    enhanceWorks = false;
+    player.setLayout({ w: 640, h: 360 }, "low");
+    assert.deepEqual(draws.at(-1)!.slice(1), [0, 0, 640, 360, "high"]);
+    assert.equal(ctx.imageSmoothingEnabled, true);
+    enhanceWorks = true;
+
+    // 回到原尺寸
     player.setLayout(null, "off");
     assert.deepEqual([canvas.width, canvas.height], [1280, 720]);
     assert.deepEqual(draws.at(-1)!.length, 4);

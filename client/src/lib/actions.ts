@@ -51,10 +51,11 @@ export async function openSession(code: string, settings: QualitySettings, opts:
     if (store.get().draft !== st.draft || store.get().view !== st.view) return;
     const size = extensionResolution(draft, screen);
     if (!size) {
-      store.patchDraft({ mode, resolutionError: true });
+      // 从设备列表进入时，修正分辨率后要连刚选的设备，不能沿用表单里另一台的控制码或配对码。
+      store.patchDraft({ code, pairing: opts.pairing ?? "", mode, error: null, resolutionError: true });
       return;
     }
-    extension = { ...size, follow };
+    extension = { ...size, follow, position: draft.position ?? "right" };
   }
   // 仅观看绝不能复用能操作的标签。同一台电脑的不同应用仍可同时打开。
   const id = { server: target.server, code };
@@ -64,7 +65,7 @@ export async function openSession(code: string, settings: QualitySettings, opts:
     return;
   }
   if (st.draft.busy) return;
-  // 从主页发起新连接，不沿用旧标签里临时打开的声音或关闭的防窥。标签内重连仍保留本次选择。
+  // 从主页发起新连接，不沿用旧标签里临时切换的播放、被控端静音或防窥。标签内重连仍保留本次选择。
   if (dup) store.remove(dup.id);
   if (st.view !== "home") store.setView("home");
   store.patchDraft({ code, pairing: opts.pairing ?? "", busy: true, error: null, mode });
@@ -254,6 +255,8 @@ export const renameDevice = (id: devices.DeviceId, name: string) =>
   setDevices(devices.renameDevice(store.get().devices, id, name));
 export const setAutoPrivacy = (id: devices.DeviceId, autoPrivacy: boolean) =>
   setDevices(devices.patchDevice(store.get().devices, id, { autoPrivacy }));
+export const setAutoHostMute = (id: devices.DeviceId, autoHostMute: boolean) =>
+  setDevices(devices.patchDevice(store.get().devices, id, { autoHostMute }));
 export const forgetDevice = (id: devices.DeviceId) => setDevices(devices.forgetDevice(store.get().devices, id));
 export const restoreDevice = (d: SavedDevice) => setDevices(devices.restoreDevice(store.get().devices, d));
 

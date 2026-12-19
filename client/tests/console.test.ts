@@ -301,6 +301,77 @@ test("Worker：换应用后不显示旧窗口的在途帧，跨序号回绕也�
   assert.ok(ws.sent.includes('{"cmd":"keyframe","sid":5}'));
 });
 
+test("原生画面：按连接转交就绪和统计，断开后旧连接的回调失效", async () => {
+  const h = linkHarness();
+  await tick();
+  h.fromWorker({ t: "open" });
+  const events: unknown[] = [];
+  const v = h.link.view({ transferControlToOffscreen: () => ({}) }, {
+    nativeVideo: (generation: number, status: unknown) => events.push([generation, status]),
+  });
+  const connected = h.link.connect("123456", opts, v, () => {}, false);
+  const { ch, id } = h.sent()[0];
+  h.text({ type: "reply", id, ok: { sid: 12 } });
+  await connected;
+  const msg = { type: "nativeVideo", ch, generation: 42 };
+  h.text({ ...msg, status: { state: "prepared" } });
+  assert.deepEqual(plain(h.posted.at(-1)), { t: "nativePrepared", id: v.id, ch, generation: 42 });
+  const ready = { state: "ready", width: 3840, height: 2160 };
+  h.text({ ...msg, status: ready });
+  await h.link.command({ cmd: "disconnect", sid: 12 });
+  h.text({ ...msg, status: { state: "failed" } });
+  assert.deepEqual(events, [[42, { state: "prepared" }], [42, ready]]);
+  h.link.dispose();
+});
+
+test("Worker：原生管线准备期间保留 Canvas；切换和回退要关键帧，改大小不重置", () => {
+  const w = workerHarness();
+  w.toWorker({ t: "open", url: "ws://x" });
+  const ws = w.sockets[0];
+  ws.readyState = 1;
+  const messages = () => ws.sent.filter((s: unknown) => typeof s === "string").map((s: string) => JSON.parse(s));
+  const canvas = { getContext: () => ({}) };
+  w.toWorker({ t: "view", id: 1, canvas });
+  w.toWorker({ t: "canvas", id: 1, stream: 1, canvas });
+  w.toWorker({ t: "bind", ch: 8, id: 1 });
+  w.toWorker({ t: "sid", ch: 8, sid: 2 });
+  const layout = { t: "nativeVideo", id: 1, generation: 7, rect: { x: 0, y: 0, w: 1, h: 1 } };
+  const prepared = { t: "nativePrepared", id: 1, generation: 7, ch: 8 };
+  const frame = (seq: number, stream = 0, codec = 0, key = true) => {
+    const b = packet(8, media.VIDEO, seq);
+    const bytes = new Uint8Array(b);
+    bytes[4 + 12] = stream;
+    bytes[5] = Number(key);
+    bytes[6] = codec;
+    ws.onmessage({ data: b });
+  };
+  w.toWorker(layout);
+  w.toWorker({ ...prepared, generation: 6 });
+  w.toWorker({ ...prepared, ch: 5 });
+  frame(10);
+  assert.deepEqual(w.players[0].pushed, [10]);
+  assert.equal(messages().length, 1);
+  w.toWorker(prepared);
+  w.toWorker(prepared);
+  w.toWorker({ ...layout, rect: { x: 0, y: 0.1, w: 1, h: 0.9 } });
+  frame(11);
+  frame(12, 1);
+  assert.deepEqual(w.players[0].pushed, [10], "不双重解码");
+  assert.deepEqual(w.players[1].pushed, [12], "其他路不受影响");
+  assert.equal(w.players[0].disposed, 1);
+  w.toWorker({ ...layout, rect: null, webDecoders: ["h264"] });
+  w.toWorker(prepared);
+  frame(13, 0, 2); // 原生专属的 AV1 关键帧还在路上
+  frame(14, 0, 0, false);
+  frame(15);
+  assert.deepEqual(w.players[0].pushed, [10, 15]);
+  assert.deepEqual(messages().map((m: any) => m.cmd), ["videoLayout", "keyframe", "videoLayout", "videoLayout", "keyframe"]);
+  assert.deepEqual(messages()[3], { cmd: "videoLayout", ch: 8, generation: 7, rect: null });
+  w.toWorker({ ...layout, generation: 9 });
+  w.toWorker({ t: "unbind", ch: 8 });
+  assert.deepEqual(messages().at(-1), { cmd: "videoLayout", ch: 8, generation: 9, rect: null });
+});
+
 test("Worker：关键帧不管是解码出错要的还是主线程要的，都在这里一起限流；还不知道 sid 时不要", async () => {
   const w = workerHarness();
   w.toWorker({ t: "open", url: "ws://x" });

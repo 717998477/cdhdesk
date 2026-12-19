@@ -15,6 +15,7 @@ import { CODEC_LABEL, PRESETS, presetDesc, presetName, presetSettings } from "..
 import { selectedRelay, store, useStore } from "../lib/store";
 import { IconAppWindow, IconArrowRight, IconChevron, IconClipboard, IconClose, IconExtension, IconEye, IconInfo, IconMonitor, IconServer, IconTerminal, IconWarn } from "./Icons";
 import { GlassSelect, LiquidChoices } from "./LiquidGlass";
+import { ExtensionPositionPicker } from "./ExtensionPositionPicker";
 import crystal from "./crystal.svg";
 
 const MODES = [
@@ -126,7 +127,7 @@ function ResolutionFields() {
 
 export function ConnectCard() {
   const t = useT();
-  const { code, preset, mode, pairing, busy, error } = useStore((s) => s.draft);
+  const { code, preset, mode, pairing, busy, error, resolution } = useStore((s) => s.draft);
   const terminal = mode === "terminal";
   const application = mode === "application";
   const homeFocus = useStore((s) => s.homeFocus);
@@ -317,7 +318,11 @@ export function ConnectCard() {
           </div>
         )}
 
-        {mode === "extension" && <ResolutionFields />}
+        {mode === "extension" && <>
+          <ResolutionFields />
+          <ExtensionPositionPicker value={resolution.position} disabled={busy}
+            onChange={(position) => store.patchDraft({ resolution: { ...resolution, position } })} />
+        </>}
         {terminal ? (
           <div className="terminal-explainer"><IconInfo size={20} /><p>{t("connect.terminalTip")}</p></div>
         ) : (

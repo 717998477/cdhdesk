@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use airhand_link::Problem;
 use anyhow::{Result, ensure};
+use tauri::Manager;
 use tauri::ipc::{InvokeBody, Request, Response};
 
 const MAX_BYTES: usize = 32 * 1024 * 1024;
@@ -16,19 +17,7 @@ fn path(window: &tauri::WebviewWindow) -> Result<PathBuf, Problem> {
     if window.label() != crate::CONSOLE {
         return Err(Problem::NoSession);
     }
-    #[cfg(windows)]
-    {
-        use tauri::Manager;
-        let dir = window
-            .path()
-            .app_local_data_dir()
-            .map_err(Problem::failed)?;
-        Ok(dir.join("wallpaper"))
-    }
-    #[cfg(not(windows))]
-    crate::config::path()
-        .map(|p| p.with_file_name("wallpaper"))
-        .ok_or_else(|| Problem::failed("no configuration directory"))
+    crate::user_file(window.app_handle(), "wallpaper")
 }
 
 // 一个文件只存当前预设名或 WebView 缩放、重新编码的位图。只检查大小和签名，

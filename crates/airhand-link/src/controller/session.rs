@@ -227,6 +227,12 @@ impl AckState {
 ///
 /// 返回 `Err` 表示界面已经不在了（窗口关了、浏览器断开了），会话随之结束。
 pub trait SessionUi: Send + Sync + 'static {
+    /// 本进程的播放器可以直接接收已校验、排好序的视频包（不得在这里等解码）。
+    /// 接收后由会话立即确认；未接管时原封不动地退回，仍走 `packet` 和界面的确认。
+    fn native_video(&self, _header: &VideoHeader, packet: Vec<u8>) -> Result<(), Vec<u8>> {
+        Err(packet)
+    }
+
     /// 画面 / 光标 / 声音包（[`airhand_proto::media`] 的格式：头 + 数据）。
     /// 界面收到画面包后确认（[`super::Command::Ack`]），被控端的在途帧控制因此把界面这一段也算进去
     fn packet(&self, packet: Vec<u8>) -> Result<(), UiClosed>;
@@ -339,6 +345,8 @@ pub enum SessionEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         landscape: Option<bool>,
         shared: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        position: Option<airhand_proto::handshake::ExtensionPosition>,
     },
     Applications {
         state: ApplicationState,
@@ -549,6 +557,12 @@ impl Arrivals {
             self.pending.pop_front();
         }
         self.pending.push_back((seq, at));
+        self.last = seq;
+    }
+
+    /// 原生接收时直接累积确认，覆盖接管前还在等界面确认的帧。请求关键帧仍然需要 last。
+    fn native_ack(&mut self, seq: u32) {
+        self.pending.clear();
         self.last = seq;
     }
 
@@ -857,8 +871,16 @@ pub(super) async fn run(
                     if !path_announced {
                         media_paths.set_media(if direct { Via::Direct } else { Via::Relay });
                     }
-                    arrivals.lock().unwrap()[stream as usize].record(h.seq, arrived);
-                    out.packet(p).map_err(|_| ui_closed())?;
+                    match out.native_video(&h, p) {
+                        Ok(()) => {
+                            arrivals.lock().unwrap()[stream as usize].native_ack(h.seq);
+                            acker.ack(stream, h.seq, arrived);
+                        }
+                        Err(p) => {
+                            arrivals.lock().unwrap()[stream as usize].record(h.seq, arrived);
+                            out.packet(p).map_err(|_| ui_closed())?;
+                        }
+                    }
                     continue;
                 }
                 FromHost::VideoEvent(stream, v) => {
@@ -1117,6 +1139,7 @@ pub(super) async fn run(
                     state,
                     landscape,
                     shared,
+                    position,
                 } => {
                     let state = if state.is_known() {
                         state
@@ -1127,6 +1150,7 @@ pub(super) async fn run(
                         state,
                         landscape,
                         shared,
+                        position,
                     });
                 }
                 HostMsg::Gamepad { state, detail } => {
@@ -1425,6 +1449,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn native_ack_supersedes_only_its_stream_and_keeps_the_keyframe_boundary() {
+        let mut streams = arrivals();
+        streams[0].record(u32::MAX, 42);
+        streams[1].record(1, 43);
+        streams[0].native_ack(0);
+        assert_eq!(streams[0].take(u32::MAX), None);
+        assert_eq!(streams[0].last(), 0);
+        assert_eq!(streams[1].take(1), Some(43));
+        streams[0].record(1, 44);
+        assert_eq!(streams[0].take(1), Some(44));
+    }
+
+    #[test]
     fn path_updates_do_not_consume_the_rate_interval() {
         let mut stats = Stats::default();
         stats.frames[0] = 30;
@@ -1654,9 +1691,10 @@ mod tests {
                 state: ExtensionState::Starting,
                 landscape: Some(false),
                 shared: false,
+                position: Some(airhand_proto::handshake::ExtensionPosition::Left),
             })
             .unwrap(),
-            json!({"type": "extension", "state": "starting", "landscape": false, "shared": false})
+            json!({"type": "extension", "state": "starting", "landscape": false, "shared": false, "position": "left"})
         );
         assert_eq!(
             serde_json::to_value(SessionEvent::HostMute {

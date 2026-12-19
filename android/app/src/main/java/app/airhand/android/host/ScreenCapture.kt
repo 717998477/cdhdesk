@@ -313,6 +313,9 @@ class ScreenCapture(
                         .put("width", w).put("height", h),
                 ),
             )
+            // 上报编码器会清空 Rust 缓存的旧参数集。之后才能交出新编码器的 SPS/PPS，
+            // 否则切到 H.264 时可能连后续补发的关键帧也都缺少参数集。
+            e.startDraining()
             call(JSONObject().put("op", "capture").put("failure", JSONObject.NULL))
             e
         } catch (ex: Exception) {
@@ -370,9 +373,11 @@ class ScreenCapture(
             inputSurface = mc.createInputSurface()
             mc.start()
             eglSurface = egl.windowSurface(inputSurface)
-            drain = Thread({ drainLoop() }, "airhand-encode-out").apply { start() }
+            drain = Thread({ drainLoop() }, "airhand-encode-out")
             Log.i(TAG, "encoder ${info.name} started ($used): ${codec.label} ${width}x$height ${fps}fps ${kbps}kbps")
         }
+
+        fun startDraining() = drain.start()
 
         fun setBitrate(kbps: Int) = runCatching {
             mc.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, kbps * 1000) })
@@ -453,13 +458,14 @@ class ScreenCapture(
 
         /** 选编码器：硬件优先 */
         fun pickEncoder(codec: Codec): MediaCodecInfo? {
+            if (codec !in Codec.ANDROID) return null
             val all = encoders.filter { i -> i.supportedTypes.any { it.equals(codec.mime, ignoreCase = true) } }
             return all.firstOrNull { isHardware(it) } ?: all.firstOrNull().takeIf { codec == Codec.H264 }
         }
 
         /** 手机能编码的格式（HEVC / AV1 只算硬件编码器） */
         val encodable: List<Codec> by lazy {
-            Codec.entries.filter { pickEncoder(it) != null }.ifEmpty { listOf(Codec.H264) }
+            Codec.ANDROID.filter { pickEncoder(it) != null }.ifEmpty { listOf(Codec.H264) }
         }
 
         /**

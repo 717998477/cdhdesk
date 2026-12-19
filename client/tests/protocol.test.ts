@@ -43,8 +43,10 @@ test("媒体包：头和数据按 media.ts 解析，负载从头里写的长度�
     const built = media.audioPacket({ seq: m.seq, start: m.start, captureUs: m.captureUs }, bytes(m.payload));
     assert.equal(hex(built), m.hex, m.name);
   }
-  // 不认识的编码格式：不猜成 H.264（序号照样读得出来，收到就确认）
   const first = bytes(fixture.media[0].hex);
+  first[2] = 3;
+  assert.equal(media.videoHeader(new DataView(first.buffer))?.codec, "av1High");
+  // 不认识的编码格式：不猜成 H.264（序号照样读得出来，收到就确认）
   first[2] = 9;
   assert.equal(media.videoHeader(new DataView(first.buffer)), null);
   assert.equal(media.videoSeq(new DataView(first.buffer)), fixture.media[0].seq);
@@ -94,6 +96,7 @@ test("输入事件、命令和连接选项的 JSON 形状与 Rust 一致", () =>
     "keyframe",
     "mic",
     "orientExtension",
+    "positionExtension",
     "privacy",
     "settings",
     "terminalAck",

@@ -1,7 +1,48 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
-import { watchVisibility, type VisibilityWindow } from "../src/lib/visibility.ts";
+import { reportFirstPaint, watchVisibility, type VisibilityWindow } from "../src/lib/visibility.ts";
+
+test("隐藏建窗等到有内容的首帧才显示，查询期间已经绘制的帧也要接收", async () => {
+  const original = globalThis.PerformanceObserver;
+  const events: string[] = [];
+  const win = {
+    async isVisible() { return false; },
+    async emit(name: string) { events.push(name); },
+  };
+  let paint!: (name: string) => void;
+  let disconnected = false;
+  Object.assign(globalThis, { PerformanceObserver: class {
+    static supportedEntryTypes = ["paint"];
+    constructor(cb: (list: PerformanceObserverEntryList) => void) {
+      paint = (name) => cb({ getEntriesByName: (key: string) => key === name ? [{}] : [] } as PerformanceObserverEntryList);
+    }
+    observe(options: PerformanceObserverInit) { assert.deepEqual(options, { type: "paint", buffered: true }); }
+    disconnect() { disconnected = true; }
+  } });
+  try {
+    const ready = reportFirstPaint(win);
+    await setImmediate();
+    paint("first-paint");
+    await setImmediate();
+    assert.deepEqual(events, []);
+    paint("first-contentful-paint");
+    await ready;
+    assert.ok(disconnected);
+    assert.deepEqual(events, ["console-painted"]);
+  } finally {
+    globalThis.PerformanceObserver = original;
+  }
+});
+
+test("已显示的窗口不重复通知，缺少绘制计时时隐藏窗口也能打开", async () => {
+  const events: string[] = [];
+  const emit = async (name: string) => { events.push(name); };
+  await reportFirstPaint({ isVisible: async () => true, emit });
+  assert.deepEqual(events, []);
+  await reportFirstPaint({ isVisible: async () => false, emit });
+  assert.deepEqual(events, ["console-painted"]);
+});
 
 function page(hidden = false) {
   const doc = Object.assign(new EventTarget(), { hidden }) as Document & { hidden: boolean };

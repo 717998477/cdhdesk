@@ -1,4 +1,4 @@
-// WebCodecs 解码配置：根据码流生成 codec 字符串，并探测本机支持的硬件解码格式。
+// WebCodecs 解码配置：根据码流生成 codec 字符串，并探测本机支持的解码格式。
 import type { Codec } from "./api";
 
 /** 在 Annex-B 码流中找到第一个指定类型的 NAL，返回 NAL 头之后的字节 */
@@ -21,12 +21,12 @@ export function codecString(codec: Codec, keyframe: Uint8Array): string {
     case "h264": {
       const sps = findNal(keyframe, (h) => (h & 0x1f) === 7);
       if (sps && sps.length >= 4) return `avc1.${hex2(sps[1])}${hex2(sps[2])}${hex2(sps[3])}`;
-      return "avc1.640033"; // High@5.1
+      return PROBE.h264; // High@5.1
     }
     case "h265":
-      return "hvc1.1.6.L153.B0"; // Main@5.1
     case "av1":
-      return "av01.0.13M.08"; // Main@5.1, 8bit
+    case "av1High":
+      return PROBE[codec];
   }
 }
 
@@ -34,6 +34,8 @@ const PROBE: Record<Codec, string> = {
   h264: "avc1.640033",
   h265: "hvc1.1.6.L153.B0",
   av1: "av01.0.13M.08",
+  // High@5.1、8 位，非单色、色度不抽样（000），BT.709 有限范围。
+  av1High: "av01.1.13M.08.0.000.01.01.01.0",
 };
 
 // ───────────────────── Annex-B → AVC（长度前缀）─────────────────────
@@ -115,15 +117,18 @@ export function markH264NeedsAvc() {
   needsAvc = true;
 }
 
-/** 编码格式的优先级：同画质下压缩率从高到低（界面上也按这个顺序列出） */
+/** 常规格式按压缩率排序。真彩是独立的手动选项，不参与自动选择或降级。 */
 export const CODEC_PRIORITY: readonly Codec[] = ["av1", "h265", "h264"];
+export const CODEC_CHOICES: readonly Codec[] = [...CODEC_PRIORITY, "av1High"];
 
 /**
  * 这种格式能不能用：本机能解码，并且被控端能编码。H.264 双方都一定支持。
- * `hostCodecs` 为 undefined 表示还不知道被控端支持什么（还没连上），这时只看本机。
+ * 还没收到被控端的能力列表时，常规格式只看本机；真彩必须对方明确支持。
  */
 export function codecUsable(c: Codec, decoders: Codec[], hostCodecs?: Codec[]): boolean {
-  return c === "h264" || (decoders.includes(c) && (hostCodecs?.includes(c) ?? true));
+  if (c === "h264") return true;
+  if (!decoders.includes(c)) return false;
+  return hostCodecs ? hostCodecs.includes(c) : c !== "av1High";
 }
 
 /** 按 {@link CODEC_PRIORITY} 选出能用的格式里压缩率最高的一个 */
@@ -131,19 +136,28 @@ export function bestCodec(decoders: Codec[], hostCodecs?: Codec[]): Codec {
   return CODEC_PRIORITY.find((c) => codecUsable(c, decoders, hostCodecs)) ?? "h264";
 }
 
+/** 选择偏好时看两条路径的并集，实际送帧时只看当前播放器。某一条路径失败不影响另一条。 */
+export function decoderSupport(web: Codec[], native: unknown) {
+  const webDecoders = CODEC_CHOICES.filter((c) => c === "h264" || web.includes(c));
+  // 目前 Metal 播放器固定输出 NV12，只支持常规格式。
+  const nativeDecoders = CODEC_PRIORITY.filter((c) => Array.isArray(native) && native.includes(c));
+  const decoders = CODEC_CHOICES.filter((c) => webDecoders.includes(c) || nativeDecoders.includes(c));
+  return { webDecoders, nativeDecoders, decoders };
+}
+
 let probeCache: Promise<Codec[]> | null = null;
 
-/** 探测本机可以（最好是硬件）解码的格式，H.264 必定可用 */
-export function supportedDecoders(): Promise<Codec[]> {
+/** 只探测 Worker 的 WebCodecs 路径，VideoToolbox 能力由桌面版在建窗时注入。 */
+export function supportedWebDecoders(): Promise<Codec[]> {
   probeCache ??= (async () => {
     const out: Codec[] = [];
-    for (const c of ["h264", "h265", "av1"] as Codec[]) {
+    for (const c of CODEC_CHOICES) {
       try {
         const r = await VideoDecoder.isConfigSupported({
           codec: PROBE[c],
           codedWidth: 1920,
           codedHeight: 1080,
-          hardwareAcceleration: c === "h264" ? "no-preference" : "prefer-hardware",
+          hardwareAcceleration: c === "av1High" ? "prefer-software" : c === "h264" ? "no-preference" : "prefer-hardware",
           optimizeForLatency: true,
         });
         if (r.supported) out.push(c);

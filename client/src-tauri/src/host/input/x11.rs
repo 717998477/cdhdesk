@@ -127,7 +127,7 @@ impl X11Injector {
                         self.wheel.0 -= WHEEL_STEP * self.wheel.0.signum();
                     }
                 }
-                InputEvent::Key { code, down } => {
+                InputEvent::Key { code, down, .. } => {
                     let Some(kc) = evdev::lookup(code).and_then(|k| u8::try_from(k + 8).ok())
                     else {
                         continue;

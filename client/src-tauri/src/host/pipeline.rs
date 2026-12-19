@@ -21,7 +21,7 @@ use airhand_link::flow::Flow;
 use airhand_link::host::{Outbox, SendError};
 use airhand_link::refs::Plan;
 use airhand_proto::media::{self, VideoHeader};
-use airhand_proto::session::{HostMsg, Notice, QualitySettings};
+use airhand_proto::session::{Codec, HostMsg, Notice, QualitySettings};
 use bytes::Bytes;
 use tokio::sync::mpsc;
 use tracing::{info, warn};
@@ -608,6 +608,9 @@ fn run(
                     gpu_failures += 1;
                 } else if e.info().hardware {
                     hw_failures += 1;
+                } else if e.info().codec == Codec::AV1High {
+                    // 不反复重建失败的真彩编码器。下次控制端更新画质时再按请求尝试。
+                    settings.codec = Codec::H264;
                 }
                 drop_encoder(&mut enc);
                 ctrl.force_key.store(true, Ordering::Release);

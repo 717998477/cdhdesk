@@ -24,15 +24,17 @@ use windows::Win32::System::Variant::VARIANT;
 use windows::core::{GUID, Interface, PWSTR};
 use yuvutils_rs::{YuvBiPlanarImageMut, YuvConversionMode, YuvRange, YuvStandardMatrix};
 
-use super::{EncodedFrame, LtrControl, LtrReport, VideoEncoder, annexb_nal_types};
-use crate::host::capture::{D3dSource, GpuFrame, Rotation, adapter_luid, create_device};
+use super::{EncodedFrame, LtrControl, LtrReport, VideoEncoder, annexb_nal_types, av1};
+use crate::host::capture::{
+    D3dSource, GpuFrame, Rotation, adapter_luid, create_device, hardware_adapters,
+};
 
 fn subtype(c: Codec) -> GUID {
     match c {
         // 不认识的格式不会走到这里：Encoder::new 只用认识的格式
         Codec::H264 | Codec::Unknown(_) => MFVideoFormat_H264,
         Codec::H265 => MFVideoFormat_HEVC,
-        Codec::AV1 => MFVideoFormat_AV1,
+        Codec::AV1 | Codec::AV1High => MFVideoFormat_AV1,
     }
 }
 
@@ -75,6 +77,7 @@ fn enum_hardware(codec: Codec) -> Vec<IMFActivate> {
 fn enum_mfts(codec: Codec, luid: Option<u64>) -> Result<Vec<IMFActivate>> {
     use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 
+    ensure!(codec != Codec::AV1High, "MFT input is NV12, not 4:4:4");
     ensure_init()?;
     let flags = MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER;
     let output = MFT_REGISTER_TYPE_INFO {
@@ -126,8 +129,7 @@ fn enum_mfts(codec: Codec, luid: Option<u64>) -> Result<Vec<IMFActivate>> {
     }
 }
 
-/// 虚拟显示器选卡时用。驱动可能给不支持 AV1 编码的卡也注册 AV1 MFT（实测 Intel UHD），
-/// 用这块卡自己的 D3D11 纹理跑一次和采集相同的冒烟测试，不回退到内存或别的显卡。
+/// 虚拟显示器选卡和会话能力探测共用。用这块卡自己的 D3D11 纹理试编，不回退到内存或别的显卡。
 pub(crate) fn probe_adapter(adapter: &IDXGIAdapter1, codec: Codec) -> Result<bool> {
     let encoders = enum_mfts(codec, Some(adapter_luid(adapter)?))?;
     if encoders.is_empty() {
@@ -138,13 +140,88 @@ pub(crate) fn probe_adapter(adapter: &IDXGIAdapter1, codec: Codec) -> Result<boo
         return Ok(false);
     }
     let source = Arc::new(D3dSource::new(device, ctx)?);
-    let frame = GpuFrame::new(source, 1280, 720, Rotation::None)?;
-    MfEncoder::open_first(encoders, codec, 1280, 720, 30, 3000, Some(&frame))?;
+    probe_encoders(encoders, codec, Some(source))?;
     Ok(true)
 }
 
+/// 只试指定格式的硬件 MFT，不能把 Encoder::new 回退成功的 H.264 当成 AV1。
+fn probe_encoders(
+    encoders: Vec<IMFActivate>,
+    codec: Codec,
+    source: Option<Arc<D3dSource>>,
+) -> Result<()> {
+    let (w, h) = (1280, 720);
+    let frame = source
+        .map(|src| GpuFrame::new(src, w, h, Rotation::None))
+        .transpose()?;
+    MfEncoder::open_first(encoders, codec, w, h, 30, 3000, frame.as_ref()).map(drop)
+}
+
 pub fn has_hardware(codec: Codec) -> bool {
-    !enum_hardware(codec).is_empty()
+    if codec != Codec::AV1 {
+        return !enum_hardware(codec).is_empty();
+    }
+    // Intel UHD 等只有 AV1 解码能力的显卡也可能注册 AV1 编码器（#92）。
+    // available_codecs 缓存结果。只在首次协商时试编，不让卡在显卡驱动里的调用堵住握手。
+    match probe_av1_with_timeout() {
+        Ok(supported) => supported,
+        Err(e) => {
+            tracing::warn!("not offering AV1 hardware encoding: {e:#}");
+            false
+        }
+    }
+}
+
+fn probe_av1_with_timeout() -> Result<bool> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("airhand-av1-probe".into())
+        .spawn(move || {
+            let _ = tx.send(probe_av1());
+        })?;
+    rx.recv_timeout(Duration::from_secs(3))
+        .context("waiting for the AV1 encoder probe")?
+}
+
+fn probe_av1() -> Result<bool> {
+    let encoders = enum_mfts(Codec::AV1, None)?;
+    if encoders.is_empty() {
+        return Ok(false);
+    }
+    let adapters = hardware_adapters().unwrap_or_default();
+    probe_av1_paths(&adapters, probe_adapter, || {
+        probe_encoders(encoders, Codec::AV1, None)
+    })?;
+    Ok(true)
+}
+
+fn probe_av1_paths<T>(
+    adapters: &[(String, T)],
+    mut gpu: impl FnMut(&T, Codec) -> Result<bool>,
+    memory: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    // 和实际编码一样，优先 GPU 零拷贝。一块卡失败不代表另一块也不行。
+    for (name, adapter) in adapters {
+        match gpu(adapter, Codec::AV1) {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(e) => tracing::debug!(gpu = name, "AV1 GPU probe failed: {e:#}"),
+        }
+    }
+    // 旧系统可能没有 MFTEnum2，有的硬件编码器也只能收内存里的画面。
+    memory()
+}
+
+/// 首帧和请求恢复时都必须拿到能独立解码的 AV1 关键帧。不能只信 MFT 的 CleanPoint 标志：
+/// 冒烟测试的输出不会发送，之后的关键帧也必须自带序列头。
+fn av1_keyframe(output: Option<EncodedFrame>) -> Result<EncodedFrame> {
+    let mut frame = output.context("the AV1 encoder produced no output")?;
+    ensure!(
+        av1::is_keyframe(&frame.data),
+        "the AV1 encoder didn't produce a keyframe with a sequence header"
+    );
+    frame.key = true;
+    Ok(frame)
 }
 
 /// Windows 被标记成了 Windows To Go：`HKLM\SYSTEM\CurrentControlSet\Control` 的 `PortableOperatingSystem` 不为 0。
@@ -197,7 +274,7 @@ fn ltr_trusted(codec: Codec, name: &str) -> bool {
     match codec {
         Codec::H264 => true,
         Codec::AV1 => name.contains("NVIDIA"),
-        Codec::H265 | Codec::Unknown(_) => false,
+        Codec::H265 | Codec::AV1High | Codec::Unknown(_) => false,
     }
 }
 
@@ -672,7 +749,7 @@ impl MfEncoder {
                 Codec::H265 => {
                     out.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH265VProfile_Main_420_8.0 as u32)?
                 }
-                Codec::AV1 | Codec::Unknown(_) => {}
+                Codec::AV1 | Codec::AV1High | Codec::Unknown(_) => {}
             }
             transform
                 .SetOutputType(0, &out, 0)
@@ -902,6 +979,18 @@ impl MfEncoder {
 
     /// 交给编码器一帧，等它编完
     fn submit(&mut self, sample: IMFSample, force_key: bool) -> Result<Option<EncodedFrame>> {
+        let frame = self.process_sample(sample, force_key)?;
+        if force_key && self.info.codec == Codec::AV1 {
+            return av1_keyframe(frame).map(Some);
+        }
+        Ok(frame)
+    }
+
+    fn process_sample(
+        &mut self,
+        sample: IMFSample,
+        force_key: bool,
+    ) -> Result<Option<EncodedFrame>> {
         let ltr = std::mem::take(&mut self.next_ltr);
         if let Some(api) = &self.codec_api {
             unsafe {
@@ -1016,7 +1105,7 @@ impl MfEncoder {
                 Codec::H265 => {
                     clean || annexb_nal_types(&data, true).any(|t| (16..=21).contains(&t))
                 }
-                Codec::AV1 | Codec::Unknown(_) => clean,
+                Codec::AV1 | Codec::AV1High | Codec::Unknown(_) => clean,
             };
             // 部分编码器只把参数集放在媒体类型里，关键帧前补上，保证控制端可以从任意关键帧开始解码
             if key && !self.seq_header.is_empty() {
@@ -1024,7 +1113,7 @@ impl MfEncoder {
                     Codec::H264 => annexb_nal_types(&data, false).any(|t| t == 7),
                     Codec::H265 => annexb_nal_types(&data, true).any(|t| t == 33),
                     // AV1 编码器会在关键帧中自带 Sequence Header OBU
-                    Codec::AV1 | Codec::Unknown(_) => true,
+                    Codec::AV1 | Codec::AV1High | Codec::Unknown(_) => true,
                 };
                 if !has_ps {
                     let mut v = Vec::with_capacity(self.seq_header.len() + data.len());
@@ -1111,7 +1200,47 @@ impl Drop for MfEncoder {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::host::capture::hardware_adapters;
+
+    #[test]
+    fn registered_av1_encoder_must_work_on_at_least_one_input_path() {
+        let adapters = [("UHD".into(), 0), ("discrete".into(), 1)];
+        let probe = |&id: &u8, codec| {
+            assert_eq!(codec, Codec::AV1);
+            if id == 0 {
+                bail!("registered but unusable");
+            }
+            Ok(true)
+        };
+        // 只有核显，两个输入路径都打不开 MFT（#92）。独显可用时则保留 AV1。
+        assert!(probe_av1_paths(&adapters[..1], probe, || bail!("no encoder")).is_err());
+        probe_av1_paths(&adapters, probe, || panic!("unnecessary fallback")).unwrap();
+        // 没有零拷贝路径或不能按 LUID 枚举，内存输入仍可用。
+        probe_av1_paths(&adapters, |_, _| Ok(false), || Ok(())).unwrap();
+        probe_av1_paths(&[], probe, || Ok(())).unwrap();
+    }
+
+    #[test]
+    fn av1_requires_a_keyframe_with_headers_even_when_marked_clean() {
+        let clean = |data: &[u8]| {
+            Some(EncodedFrame {
+                data: data.to_vec(),
+                key: true,
+                ltr: None,
+            })
+        };
+        assert!(av1_keyframe(None).is_err());
+        assert!(av1_keyframe(clean(&[])).is_err());
+        assert!(av1_keyframe(clean(&[0x32, 1, 0x10])).is_err()); // 没有序列头
+        assert!(av1_keyframe(clean(&[0x0a, 1, 0])).is_err()); // 只有序列头
+        assert!(av1_keyframe(clean(&[0x0a, 1, 0, 0x32, 1, 0x20])).is_err()); // 帧间帧
+        assert!(av1_keyframe(clean(&[0x0a, 1, 0, 0x32, 2, 0x10])).is_err()); // 截断
+        // 反过来，码流确实有序列头和关键帧就不依赖 CleanPoint。
+        let frame = EncodedFrame {
+            data: vec![0x12, 0, 0x0a, 1, 0, 0x32, 1, 0x10],
+            ..Default::default()
+        };
+        assert!(av1_keyframe(Some(frame)).unwrap().key);
+    }
 
     #[test]
     fn only_h264_annex_b_tail_padding_is_removed() {

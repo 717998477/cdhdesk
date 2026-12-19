@@ -14,7 +14,7 @@
 //!   记下的 SHA-256（没有的话按发布里的 SHA256SUMS.txt）校验，对不上不装。各平台怎么装见 [`install`]；
 //!   不能自己装的（调试构建、不是用安装包装的）打开发布页面，手动下载；
 //! * 选的通道、要不要自动检查记在 config.toml 的 `update_channel`、`check_updates` 里（见 [`crate::config`]）。
-//!   下载的文件放在临时目录里，装完就没用了，之后启动时删掉。
+//!   下载的文件放在临时目录里，之后启动时删掉。没有授权安装时，本次运行里重试会重新校验、复用安装包。
 
 mod install;
 
@@ -440,6 +440,7 @@ pub fn start(
         target,
         restart: Box::new(restart),
         agent: install::agent(),
+        declined: None,
     };
     let spawned = std::thread::Builder::new()
         .name("airhand-update".into())
@@ -457,10 +458,12 @@ struct Worker {
     target: Target,
     restart: Box<dyn Fn() + Send>,
     agent: ureq::Agent,
+    /// 上次用户没有授权安装的文件。只留在更新线程里，不放进界面的 UpdateState。
+    declined: Option<install::Download>,
 }
 
 impl Worker {
-    fn run(self, rx: mpsc::Receiver<Cmd>) {
+    fn run(mut self, rx: mpsc::Receiver<Cmd>) {
         let mut next = Instant::now() + FIRST_CHECK;
         let mut swept = false;
         loop {
@@ -562,19 +565,10 @@ impl Worker {
         }
     }
 
-    fn install(&self) {
-        let mut release = self.hub.borrow().update.state.release().cloned();
-        if self.hub.borrow().update.state.busy() {
-            return;
+    fn prepare_installer(&mut self, release: &Release) -> Result<install::Download, UpdateProblem> {
+        if let Some(file) = self.declined.take().and_then(|d| d.reuse(&release.asset)) {
+            return Ok(file);
         }
-        if release.is_none() {
-            self.check(true);
-            match &self.hub.borrow().update.state {
-                UpdateState::Available { release: r } => release = Some(r.clone()),
-                _ => return,
-            }
-        }
-        let Some(release) = release else { return };
         info!(version = release.version, "downloading the update");
         let total = release.asset.size;
         self.set(UpdateState::Downloading {
@@ -598,22 +592,39 @@ impl Worker {
                 total,
             });
         };
-        let failed = |problem: UpdateProblem| {
-            warn!(?problem, "updating failed");
-            self.set(UpdateState::Failed {
-                problem,
-                release: Some(release.clone()),
-            });
-        };
-        let file = match install::download(&self.agent, &release.asset, progress) {
+        install::download(&self.agent, &release.asset, progress)
+    }
+
+    fn failed(&self, release: Release, problem: UpdateProblem) {
+        warn!(?problem, "updating failed");
+        self.set(UpdateState::Failed {
+            problem,
+            release: Some(release),
+        });
+    }
+
+    fn install(&mut self) {
+        let mut release = self.hub.borrow().update.state.release().cloned();
+        if self.hub.borrow().update.state.busy() {
+            return;
+        }
+        if release.is_none() {
+            self.check(true);
+            match &self.hub.borrow().update.state {
+                UpdateState::Available { release: r } => release = Some(r.clone()),
+                _ => return,
+            }
+        }
+        let Some(release) = release else { return };
+        let file = match self.prepare_installer(&release) {
             Ok(f) => f,
-            Err(p) => return failed(p),
+            Err(p) => return self.failed(release, p),
         };
         info!(version = release.version, "installing the update");
         self.set(UpdateState::Installing {
             release: release.clone(),
         });
-        match install::install(&self.target, &file) {
+        match install::install(&self.target, &file.path) {
             Ok(install::Done::Restart) => {
                 info!("the new version is in place, restarting");
                 (self.restart)();
@@ -624,7 +635,12 @@ impl Worker {
                 info!("the installer finished");
                 self.check(false);
             }
-            Err(p) => failed(p),
+            Err(p) => {
+                if p == UpdateProblem::Declined {
+                    self.declined = Some(file);
+                }
+                self.failed(release, p);
+            }
         }
     }
 }
@@ -819,6 +835,87 @@ mod tests {
         assert_eq!(Channel::default(), Channel::Stable);
     }
 
+    #[test]
+    fn retry_after_declining_install() {
+        use sha2::{Digest, Sha256};
+        use ureq::http::{Request, Response};
+        use ureq::middleware::MiddlewareNext;
+
+        // 用本地数据模拟发布，记录所有请求（包括 SHA256SUMS.txt）。
+        let mut release = Release {
+            version: "0.4.1".into(),
+            prerelease: false,
+            page: String::new(),
+            asset: Asset {
+                name: "setup".into(),
+                url: "https://example.invalid/setup".into(),
+                size: 3,
+                sha256: None,
+                sums: Some("https://example.invalid/SHA256SUMS.txt".into()),
+            },
+        };
+        let (tx, requests) = mpsc::channel();
+        let agent = ureq::Agent::config_builder()
+            .middleware(move |req: Request<ureq::SendBody>, _: MiddlewareNext| {
+                tx.send(()).unwrap();
+                let data = match req.uri().path() {
+                    "/SHA256SUMS.txt" => format!("{:x}  setup", Sha256::digest(b"abc")),
+                    "/setup" | "/new" => "abc".to_owned(),
+                    path => panic!("unexpected request: {path}"),
+                };
+                Ok(Response::new(ureq::Body::builder().data(data)))
+            })
+            .build()
+            .new_agent();
+        let mut worker = Worker {
+            hub: crate::status::new_hub(),
+            repo: REPO,
+            target: Target::Decline,
+            restart: Box::new(|| unreachable!()),
+            agent,
+            declined: None,
+        };
+        let attempt = |w: &mut Worker, expected_requests| {
+            w.install();
+            assert_eq!(requests.try_iter().count(), expected_requests);
+            assert!(matches!(
+                w.hub.borrow().update.state,
+                UpdateState::Failed {
+                    problem: UpdateProblem::Declined,
+                    release: Some(_),
+                }
+            ));
+            w.declined.as_ref().unwrap().path.clone()
+        };
+        worker.set(UpdateState::Available {
+            release: release.clone(),
+        });
+        let first = attempt(&mut worker, 2);
+        assert_eq!(attempt(&mut worker, 0), first);
+
+        // 换成同样大小的文件也要发现；文件不在了也重新下载。
+        std::fs::write(&first, b"xyz").unwrap();
+        let second = attempt(&mut worker, 2);
+        assert!(!first.parent().unwrap().exists());
+        std::fs::remove_file(&second).unwrap();
+        let third = attempt(&mut worker, 2);
+        assert!(!second.parent().unwrap().exists());
+
+        // 重新检查找到了另一个安装包，不能用上一次的。
+        release.asset.url = "https://example.invalid/new".into();
+        release.asset.sha256 = Some(Sha256::digest(b"abc").into());
+        worker.set(UpdateState::Available { release });
+        let new = attempt(&mut worker, 1);
+        assert!(!third.parent().unwrap().exists());
+        assert_eq!(attempt(&mut worker, 0), new);
+
+        // 其它安装错误不保留重试用的文件。
+        worker.target = Target::Manual;
+        worker.install();
+        assert!(worker.declined.is_none());
+        std::fs::remove_dir_all(new.parent().unwrap()).unwrap();
+    }
+
     /// 真的问 GitHub、下载一个安装包并校验（要联网）：`cargo test --lib update::tests::live -- --ignored --nocapture`
     #[test]
     #[ignore]
@@ -848,7 +945,7 @@ mod tests {
             last = got;
         })
         .unwrap();
-        assert_eq!(std::fs::metadata(&file).unwrap().len(), r.asset.size);
+        assert_eq!(std::fs::metadata(&file.path).unwrap().len(), r.asset.size);
         // 没有 digest 时按 SHA256SUMS.txt 校验
         let mut by_sums = r.asset.clone();
         by_sums.sha256 = None;
@@ -861,7 +958,7 @@ mod tests {
             Err(UpdateProblem::Corrupted)
         );
         for f in [file, again] {
-            std::fs::remove_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::remove_dir_all(f.path.parent().unwrap()).unwrap();
         }
     }
 

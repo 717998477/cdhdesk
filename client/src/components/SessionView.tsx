@@ -59,6 +59,7 @@ import { ShortcutPicker, SystemShortcuts } from "./SystemShortcuts";
 import { FullscreenControls, SessionToolbar } from "./SessionToolbar";
 import { QualityPanel, fmtKbps } from "./QualityPanel";
 import { VirtualDisplayPanel } from "./VirtualDisplayPanel";
+import { ExtensionPositionPicker } from "./ExtensionPositionPicker";
 import { ApplicationPicker, ApplicationStatus, DetachedApplication } from "./ApplicationPanel";
 import { AnnotationPanel, AnnotationToggle } from "./Annotation";
 
@@ -286,7 +287,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
           <div className="addr-stats">
             {live && s.application && !s.appWindow ? null : live ? (
               <>
-                <span>{Math.round(st.fps)} fps</span>
+                <span title={s.metalFps == null ? undefined : `Metal: ${Math.round(s.metalFps)} fps`}>{Math.round(st.fps)} fps</span>
                 <span>{fmtKbps(st.kbps)}</span>
                 <span className={`rtt ${rttClass}`}>{rtt != null ? `${rtt} ms` : "— ms"}</span>
                 {s.syncActive && s.syncStats.videoDelayMs >= 5 && (
@@ -352,9 +353,9 @@ export function SessionView({ s }: { s: RemoteSession }) {
           )}
           {s.virtualDisplay && (
             <div className="menu-anchor">
-              <button className="tb-btn" title={t("virtual.title")} aria-expanded={menu === "virtualDisplay"}
+              <button className="tb-btn" title={t("virtual.title")} aria-label={t("virtual.title")} aria-expanded={menu === "virtualDisplay"}
                 disabled={!live} onClick={() => toggleMenu("virtualDisplay")}>
-                <IconMonitor size={17} /><span>{t("virtual.title")}</span><IconChevron size={14} />
+                <IconMonitor size={17} /><span className="tb-label">{t("virtual.title")}</span><IconChevron size={14} />
               </button>
               {menu === "virtualDisplay" && (
                 <Dropdown onClose={closeMenu}>
@@ -365,21 +366,29 @@ export function SessionView({ s }: { s: RemoteSession }) {
           )}
           {s.extension && (
             <div className="menu-anchor">
-              <button className="tb-btn" title={t("extension.orientation")} aria-expanded={menu === "display"}
-                disabled={!live || s.extensionState !== "on" || s.extension.width === s.extension.height}
+              <button className="tb-btn" title={t("connect.extension")} aria-expanded={menu === "display"}
+                disabled={!live || s.extensionState !== "on"}
                 onClick={() => toggleMenu("display")}>
                 <IconExtension size={16} /><span>{t("connect.extension")} · {s.extension.width}×{s.extension.height}</span>
                 <IconChevron size={14} />
               </button>
               {menu === "display" && (
                 <Dropdown onClose={closeMenu} className="display-menu">
-                  {s.extensionRotatable ? ORIENTATIONS.map((mode) => (
+                  {s.extensionPositionSupported && (
+                    <ExtensionPositionPicker value={s.extension.position}
+                      disabled={!live || s.extensionState !== "on" || s.extensionShared}
+                      onChange={(position) => s.setExtensionPosition(position)} />
+                  )}
+                  {s.extensionRotatable && ORIENTATIONS.map((mode) => (
                     <button key={mode} className={`dd-item ${s.extensionOrientation === mode ? "active" : ""}`}
                       aria-pressed={s.extensionOrientation === mode}
                       onClick={() => { s.setExtensionOrientation(mode); closeMenu(); }}>
                       {t(`extension.${mode}`)}
                     </button>
-                  )) : <div className="dd-foot muted small">{t(s.extensionShared ? "extension.shared" : "extension.update")}</div>}
+                  ))}
+                  {(s.extensionShared || !s.extensionPositionSupported) && (
+                    <div className="dd-foot muted small">{t(s.extensionShared ? "extension.shared" : "extension.update")}</div>
+                  )}
                   <div className="dd-foot muted small">{t("extension.on")}</div>
                 </Dropdown>
               )}
@@ -475,9 +484,10 @@ export function SessionView({ s }: { s: RemoteSession }) {
           )}
 
           <div className="menu-anchor">
-            <button className="tb-btn" aria-expanded={menu === "quality"} onClick={() => toggleMenu("quality")}>
+            <button className="tb-btn" title={t("quality.title")} aria-label={t("session.quality")}
+              aria-expanded={menu === "quality"} onClick={() => toggleMenu("quality")}>
               <IconSliders size={17} />
-              <span>{t("session.quality")}</span>
+              <span className="tb-label">{t("session.quality")}</span>
             </button>
             {menu === "quality" && <QualityPanel s={s} onClose={closeMenu} />}
           </div>

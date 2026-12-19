@@ -8,7 +8,8 @@ import kotlin.math.roundToInt
 enum class Codec(val id: Int, val wire: String, val mime: String, val label: String) {
     H264(0, "h264", "video/avc", "H.264"),
     H265(1, "h265", "video/hevc", "H.265 / HEVC"),
-    AV1(2, "av1", "video/av01", "AV1");
+    AV1(2, "av1", "video/av01", "AV1"),
+    AV1_HIGH(3, "av1High", "video/av01", "AV1 4:4:4");
 
     companion object {
         /** 不分大小写：之前的版本在设置里存的是 "H264" 这样的 */
@@ -18,6 +19,8 @@ enum class Codec(val id: Int, val wire: String, val mime: String, val label: Str
 
         /** 压缩率从高到低（与桌面控制台相同：AV1 > HEVC > H.264） */
         val PRIORITY = listOf(AV1, H265, H264)
+        /** Android 的编解码候选（按界面顺序）。AV1 High 和 Main 共用 MIME，不能据此认定支持 4:4:4。 */
+        val ANDROID = PRIORITY.reversed()
     }
 }
 
@@ -254,13 +257,26 @@ enum class OsKind(val wire: String) {
     }
 }
 
+enum class ExtensionPosition(val wire: String) {
+    LEFT("left"), RIGHT("right"), ABOVE("above"), BELOW("below");
+
+    companion object {
+        fun fromWire(value: String?) = entries.firstOrNull { it.wire == value }
+    }
+}
+
 /** follow 只在本机使用，握手始终传确定的宽高。 */
-data class ExtensionResolution(val width: Int, val height: Int, val follow: Boolean = false) {
+data class ExtensionResolution(
+    val width: Int,
+    val height: Int,
+    val follow: Boolean = false,
+    val position: ExtensionPosition = ExtensionPosition.RIGHT,
+) {
     val valid get() = width in 320..8192 && height in 320..8192 && width * height <= 8192 * 4320
     val landscape get() = width > height
 
     fun oriented(wide: Boolean, follow: Boolean = this.follow) =
-        if (wide == landscape) copy(follow = follow) else ExtensionResolution(height, width, follow)
+        if (wide == landscape) copy(follow = follow) else copy(width = height, height = width, follow = follow)
 
     fun presets(): List<ExtensionResolution> = buildList {
         for (scale in listOf(1.0, 0.75, 2.0 / 3, 0.5)) {

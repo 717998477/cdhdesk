@@ -6,7 +6,8 @@
 //! 两边只是接受连接的方式不同（检查 Origin、令牌……），连上之后都交给 [`serve`]。每条连接就是一个控制台，
 //! 有自己的控制端服务（[`ControllerService`]）和到中转服务器的连接，连接断了它的会话全部断开。
 //!
-//! 控制台那边，WebSocket、画面和声音的解码都在 Worker 里（`client/src/lib/console-worker.ts`），主线程只处理 JSON。
+//! 默认由 Worker（`client/src/lib/console-worker.ts`）接收和解码。启用本机 [`NativeVideo`] 后，
+//! 第 0 路视频不经过 WebSocket，控制台只发送 `videoLayout`，接收 `nativeVideo` 状态。
 //!
 //! # 协议
 //!
@@ -42,7 +43,7 @@
 //! * 被控端复制了文件（`SessionEvent::ClipboardFiles`），控制台要下载：`remoteList` 答 `{"entries", "error"}`；
 //!   `remoteRead`（不带 id，带 `req`）答二进制的 `FILE_CHANNEL | req | 错误 | 数据`；读完了 `remoteClose`。
 //!
-//! 控制台收到画面后发确认（累积确认，连着到的几帧只确认最后一帧），被控端的在途帧控制因此把这一段也算进去。
+//! 控制台收到画面后发确认（累积确认，连着到的几帧只确认最后一帧）；原生画面由会话入队时确认。
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -68,6 +69,7 @@ use crate::secure::Identity;
 use crate::{LinkConfig, Problem, ServerState};
 use airhand_proto::disk::DiskMsg;
 use airhand_proto::files::{FileEntry, FileError};
+use airhand_proto::media::VideoHeader;
 use std::collections::HashMap;
 
 /// 控制台发来的单条消息上限（剪贴板文本最多 1 MiB，JSON 转义后可能变大）
@@ -127,6 +129,8 @@ pub struct Setup {
     pub session: Option<fn() -> SessionGuard>,
     /// 桌面版：把被控端共享的盘挂成本机的盘符（Windows 上是 WinFsp）。`None`：这个平台挂不了
     pub mount: Option<Arc<dyn DiskMounter>>,
+    /// 桌面版可选的本机视频输出。每条控制台连接独立，不能跨服务器按 ch 找画面。
+    pub video: Option<Arc<dyn NativeVideo>>,
 }
 
 /// 把被控端共享的盘挂成本机的盘符（见 [`Setup::mount`]）：由客户端实现（Windows 上是 WinFsp），
@@ -165,6 +169,38 @@ pub struct MountInfo {
     pub letter: String,
     pub root: String,
     pub read_only: bool,
+}
+
+/// 主窗口中第 0 路画面的位置，相对 WebView 左上角，按视口宽、高归一化。
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[repr(C)]
+pub struct VideoRect {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+#[derive(Serialize)]
+#[serde(
+    tag = "state",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum VideoStatus {
+    Prepared,
+    Ready { width: u16, height: u16 },
+    Stats { decode_ms: f32, presented_fps: f32 },
+    Failed,
+}
+
+pub type VideoNotify = Arc<dyn Fn(VideoStatus) + Send + Sync>;
+
+/// 仅控制台本地协议，不传给被控端。一个窗口同一时间只有一个前台会话。
+pub trait NativeVideo: Send + Sync {
+    fn layout(&self, ch: u32, generation: u32, rect: VideoRect, notify: VideoNotify);
+    fn close(&self, ch: u32);
+    fn submit(&self, ch: u32, header: &VideoHeader, packet: Vec<u8>) -> Result<(), Vec<u8>>;
 }
 
 /// 见 [`Setup::session`]：会话结束时放开（drop）
@@ -240,6 +276,11 @@ fn file_message(req: u32, r: Result<&[u8], FileError>) -> Bytes {
 #[serde(tag = "cmd", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Call {
     AppInfo,
+    VideoLayout {
+        ch: u32,
+        generation: u32,
+        rect: Option<VideoRect>,
+    },
     /// 连接被控端：`code`、`ch`、`clipboard`（桌面版：开始时是否同步剪贴板），加上 [`ConnectOptions`] 的字段
     /// （重连凭证、记下的对方公钥、配对码、开始时的画质和声音，和 Android 一样）
     Connect {
@@ -373,6 +414,11 @@ struct Request {
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Out<'a> {
+    NativeVideo {
+        ch: u32,
+        generation: u32,
+        status: VideoStatus,
+    },
     Reply {
         id: u32,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -487,6 +533,7 @@ where
         mount: setup.mount,
         transfers: Arc::default(),
         next_transfer: Arc::new(std::sync::atomic::AtomicU32::new(1)),
+        video: setup.video,
         tasks: JoinSet::new(),
     };
 
@@ -586,11 +633,27 @@ impl Outbox {
 struct ConsoleUi {
     ch: u32,
     out: Outbox,
+    video: Option<Arc<dyn NativeVideo>>,
     /// [`Setup::session`] 给的：会话（连接中的、连上了的）拿着界面，会话结束时界面和它一起放开
     _guard: Option<SessionGuard>,
 }
 
+impl Drop for ConsoleUi {
+    fn drop(&mut self) {
+        if let Some(video) = &self.video {
+            video.close(self.ch);
+        }
+    }
+}
+
 impl SessionUi for ConsoleUi {
+    fn native_video(&self, header: &VideoHeader, packet: Vec<u8>) -> Result<(), Vec<u8>> {
+        match &self.video {
+            Some(video) if header.stream == 0 => video.submit(self.ch, header, packet),
+            _ => Err(packet),
+        }
+    }
+
     fn packet(&self, mut packet: Vec<u8>) -> Result<(), UiClosed> {
         // 解密后原缓冲还留着标签和计数（24 字节）的容量，直接用它放通道号，避免再分配整包
         let len = packet.len();
@@ -624,6 +687,7 @@ struct Console {
     /// 进行中的双栏复制（暂停、继续、取消要找到它们）
     transfers: Arc<Mutex<HashMap<u32, crate::pane::Handle>>>,
     next_transfer: Arc<std::sync::atomic::AtomicU32>,
+    video: Option<Arc<dyn NativeVideo>>,
     /// 进行中的 `connect`；控制台关闭时一起中止
     tasks: JoinSet<()>,
 }
@@ -784,6 +848,29 @@ impl Console {
         };
         let result = match req.call {
             Call::AppInfo => Ok(self.info.clone()),
+            Call::VideoLayout {
+                ch,
+                generation,
+                rect,
+            } => {
+                let out = self.out.clone();
+                let notify = move |status| {
+                    let _ = out.json(&Out::NativeVideo {
+                        ch,
+                        generation,
+                        status,
+                    });
+                };
+                match (&self.video, rect) {
+                    (Some(video), Some(rect)) => {
+                        video.layout(ch, generation, rect, Arc::new(notify))
+                    }
+                    (Some(video), None) => video.close(ch),
+                    (None, Some(_)) => notify(VideoStatus::Failed),
+                    (None, None) => {}
+                }
+                Ok(Value::Null)
+            }
             Call::Connect {
                 code,
                 ch,
@@ -815,10 +902,12 @@ impl Console {
                 };
                 let (svc, out) = (self.svc.clone(), self.out.clone());
                 let guard = self.session.map(|new| new());
+                let video = self.video.clone();
                 self.tasks.spawn(async move {
                     let ui = Arc::new(ConsoleUi {
                         ch,
                         out: out.clone(),
+                        video,
                         _guard: guard,
                     });
                     let r = svc.connect(&code, opts, ui, frontend).await;
@@ -1247,6 +1336,7 @@ mod tests {
         let ui = ConsoleUi {
             ch: 7,
             out,
+            video: None,
             _guard: None,
         };
         let mut packet = Vec::with_capacity(3 + airhand_proto::handshake::SEAL_OVERHEAD);
@@ -1258,6 +1348,38 @@ mod tests {
         };
         assert_eq!(bytes.as_ref(), &[7, 0, 0, 0, 1, 2, 3]);
         assert_eq!(bytes.as_ptr(), ptr);
+    }
+
+    #[test]
+    fn native_video_is_scoped_to_a_console_channel_and_generation() {
+        let req: Request = serde_json::from_value(json!({
+            "cmd": "videoLayout", "ch": 7, "generation": 3,
+            "rect": { "x": 0, "y": 0.1, "w": 1, "h": 0.9 }
+        }))
+        .unwrap();
+        assert!(matches!(
+            req.call,
+            Call::VideoLayout {
+                ch: 7,
+                generation: 3,
+                rect: Some(_)
+            }
+        ));
+        let stats = Out::NativeVideo {
+            ch: 7,
+            generation: 3,
+            status: VideoStatus::Stats {
+                decode_ms: 2.5,
+                presented_fps: 119.0,
+            },
+        };
+        assert_eq!(
+            serde_json::to_value(stats).unwrap(),
+            json!({
+                "type": "nativeVideo", "ch": 7, "generation": 3,
+                "status": { "state": "stats", "decodeMs": 2.5, "presentedFps": 119.0 }
+            })
+        );
     }
 
     #[tokio::test]
@@ -1468,6 +1590,7 @@ mod tests {
             clipboard: None,
             session: None,
             mount: None,
+            video: None,
         };
         let served = tokio::spawn(serve(pipe, setup));
         let mut next = async || match from_service.recv().await.unwrap() {
@@ -1552,6 +1675,7 @@ mod tests {
             clipboard: None,
             session: Some(guard),
             mount: None,
+            video: None,
         };
         let served = tokio::spawn(serve(pipe, setup));
         to_service

@@ -27,6 +27,7 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
+import androidx.annotation.RequiresApi
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -85,6 +86,8 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
     private var videoH = 0
     private val content = RectF()
     private val density = resources.displayMetrics.density
+    private val viewConfig = ViewConfiguration.get(context)
+    private val touchSlop = viewConfig.scaledTouchSlop.toFloat()
 
     /** 仅观看时放开本地设备和手势，返回控制时重新参与焦点导航。 */
     var interactive = true
@@ -155,9 +158,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
         // 按下 / 抬起马上发，移动和别的移动一起合并着发（8 ms 一批）
         override fun touch(id: Int, phase: String, nx: Float, ny: Float) =
             host.onInput(listOf(Input.touch(id, phase, nx, ny)), phase != Gestures.MOVE)
-    }, timers, ViewConfiguration.get(context).scaledTouchSlop.toFloat(), density)
-
-    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+    }, timers, touchSlop, density)
 
     /** 游戏按钮可以放的地方：视图去掉刘海，留一点边（[updateGameArea]） */
     private val gameGeo = GameGeometry(density)
@@ -535,6 +536,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
 
     override fun onCapturedPointerEvent(e: MotionEvent): Boolean {
         if (!interactive) return false
+        if (touchpadScroll(e)) return true
         if (e.actionMasked == MotionEvent.ACTION_SCROLL) {
             scroll(e)
             return true
@@ -626,6 +628,7 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
         if (!interactive) return false
+        if (touchpadScroll(e)) return true
         val fromMouse = e.isFromSource(InputDevice.SOURCE_MOUSE)
         if (fromMouse) swipeWheel.pointerAt(e.x, e.y)
         // 先认被系统改成滑动的滚轮：编辑方案时也不能拿它拖按钮
@@ -777,7 +780,9 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
     }
 
     override fun onGenericMotionEvent(e: MotionEvent): Boolean {
-        if (!interactive || !e.isFromSource(InputDevice.SOURCE_CLASS_POINTER)) return super.onGenericMotionEvent(e)
+        if (!interactive) return super.onGenericMotionEvent(e)
+        if (touchpadScroll(e)) return true
+        if (!e.isFromSource(InputDevice.SOURCE_CLASS_POINTER)) return super.onGenericMotionEvent(e)
         // 鼠标指针停在哪（编辑方案时也记着）：被系统改成滑动的滚轮从这里开始
         if (e.isFromSource(InputDevice.SOURCE_MOUSE)) swipeWheel.pointerAt(e.x, e.y)
         // 编辑方案时不操作对方
@@ -817,6 +822,29 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
 
     private fun scroll(e: MotionEvent) =
         wheelBy(e.getAxisValue(MotionEvent.AXIS_HSCROLL), e.getAxisValue(MotionEvent.AXIS_VSCROLL), e.eventTime)
+
+    private fun touchpadScroll(e: MotionEvent): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return false
+        return handleTouchpadScroll(e.actionMasked, e.classification) {
+            if (editor == null) scrollDistances(e)
+        }
+    }
+
+    /** 每次采样的滚动距离是像素增量（向右 / 向下为正）。按系统滚轮每格的像素数换算，保留小数。 */
+    @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    private fun scrollDistances(e: MotionEvent) {
+        val h = viewConfig.scaledHorizontalScrollFactor
+        val v = viewConfig.scaledVerticalScrollFactor
+        fun sample(x: Float, y: Float, t: Long) {
+            if (x != 0f || y != 0f) wheelBy(x / h, -y / v, t)
+        }
+        val xAxis = MotionEvent.AXIS_GESTURE_SCROLL_X_DISTANCE
+        val yAxis = MotionEvent.AXIS_GESTURE_SCROLL_Y_DISTANCE
+        for (i in 0 until e.historySize) {
+            sample(e.getHistoricalAxisValue(xAxis, i), e.getHistoricalAxisValue(yAxis, i), e.getHistoricalEventTime(i))
+        }
+        sample(e.getAxisValue(xAxis), e.getAxisValue(yAxis), e.eventTime)
+    }
 
     /** 滚轮滚了 [h] / [v] 格（AXIS_HSCROLL / AXIS_VSCROLL，向右 / 向上为正），[t] 是事件的时间 */
     private fun wheelBy(h: Float, v: Float, t: Long) {
@@ -984,6 +1012,17 @@ class RemoteView(context: Context, private val host: Host) : FrameLayout(context
             KeyEvent.KEYCODE_CTRL_LEFT, KeyEvent.KEYCODE_CTRL_RIGHT, KeyEvent.KEYCODE_META_LEFT, KeyEvent.KEYCODE_META_RIGHT,
         )
     }
+}
+
+/**
+ * Android 14 起，实体触控板的双指滚动可以是鼠标来源的 DOWN → MOVE → UP。
+ * x / y 是系统合成的手指位置，不是指针位置，整串都要吃掉。真正的 ACTION_SCROLL 仍按滚轮处理。
+ */
+@RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+internal inline fun handleTouchpadScroll(action: Int, classification: Int, onMove: () -> Unit): Boolean {
+    if (classification != MotionEvent.CLASSIFICATION_TWO_FINGER_SWIPE || action == MotionEvent.ACTION_SCROLL) return false
+    if (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_HOVER_MOVE) onMove()
+    return true
 }
 
 /**

@@ -117,6 +117,11 @@ export const contract = {
       "sid": 3
     },
     {
+      "cmd": "positionExtension",
+      "position": "above",
+      "sid": 3
+    },
+    {
       "cmd": "virtualDisplay",
       "settings": {
         "follow": true,

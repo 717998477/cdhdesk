@@ -460,6 +460,7 @@ mod tests {
             InputEvent::Key {
                 code: "KeyA".into(),
                 down: true,
+                caps_lock: Some(true),
             },
             InputEvent::Wheel { dx: 0, dy: -120 },
             InputEvent::ReleaseAll,

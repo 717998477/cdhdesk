@@ -123,7 +123,7 @@ internal fun TvQualityDialog(
                 }
                 TvOptions(stringResource(R.string.codec)) {
                     TvOption(stringResource(R.string.quality_auto), preferred == null) { onCodec(null) }
-                    Codec.entries.forEach { c ->
+                    Codec.ANDROID.forEach { c ->
                         TvOption(c.label, preferred == c, enabled = c in available) { onCodec(c) }
                     }
                 }

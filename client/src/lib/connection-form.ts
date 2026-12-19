@@ -1,4 +1,4 @@
-import type { ExtensionResolution } from "./api";
+import type { ExtensionPosition, ExtensionResolution } from "./api";
 
 // 主页上的设备编号、配对码都是 6 位码表字符（0-9 + A-Z，每个字符独立，见 lib/code.ts）。
 import { codeChars } from "./code";
@@ -24,6 +24,7 @@ export function requestsPairing(kind?: string) {
 
 export interface ResolutionDraft {
   local: boolean;
+  position?: ExtensionPosition;
   /** 本机模式未指定方向时跟随屏幕；自定义默认按输入的宽高。 */
   landscape?: boolean;
   followCustom?: boolean;
@@ -31,7 +32,7 @@ export interface ResolutionDraft {
   height: string;
 }
 
-export interface ExtensionChoice extends ExtensionResolution { follow?: boolean }
+export interface ExtensionChoice extends ExtensionResolution { follow?: boolean; position?: ExtensionPosition }
 export const ORIENTATIONS = ["follow", "landscape", "portrait"] as const;
 export type Orientation = typeof ORIENTATIONS[number];
 

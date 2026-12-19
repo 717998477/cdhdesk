@@ -77,6 +77,154 @@ test("应用标题栏：空白处拖动本地窗口，双击、浏览器标签�
   input.dispose();
 });
 
+test("无边框应用没有 HTCAPTION 时可以拖动顶部中间，不截走单击、两侧按钮或内容拖动", async () => {
+  const { input, fire, at, sent } = recordMouseButtons();
+  const w = { id: 3, title: "WebView", width: 1600, height: 900 };
+  const frame = { captionHeight: 46, drag: [], resizable: true, maximized: false };
+  let drags = 0;
+  const app = input.windowDrag = new ApplicationWindow({ ...w, frame }, null, () => drags++, () => false);
+  const down = { ...at, clientX: 50, clientY: 4, button: 0, buttons: 1 };
+  const up = { ...down, buttons: 0 };
+  const move = { ...down, clientX: 65, button: -1 };
+  fire("pointerdown", down);
+  fire("pointermove", move);
+  fire("pointerup", up);
+  await Promise.resolve();
+  assert.equal(drags, 1);
+  assert.deepEqual(sent, []);
+  fire("pointerdown", down);
+  fire("pointermove", { ...move, clientX: 52 });
+  fire("pointerup", up);
+  await Promise.resolve();
+  assert.deepEqual(sent.splice(0), ["left+", "left-"]);
+  for (const cancel of ["lostpointercapture", "pointercancel", "blur"]) {
+    fire("pointerdown", down);
+    fire(cancel, down);
+    fire("pointermove", move);
+    fire("pointerup", up);
+    await Promise.resolve();
+    assert.deepEqual(sent, []);
+    assert.equal(drags, 1);
+  }
+  for (const x of [0.05, 0.95]) assert.equal(app.hit(x, 0.02, false), false);
+  assert.equal(app.hit(0.5, 0.2, false), false);
+  app.update({ ...w, width: 240, frame });
+  assert.equal(app.hit(0.5, 0.02, false), true, "窄窗口");
+  app.update(w);
+  assert.equal(app.hit(0.5, 0.02, false), true, "旧被控端");
+  app.update({ ...w, frame: { ...frame, drag: [[100, 300]] } });
+  assert.equal(app.hit(0.5, 0.02, false), false, "有精确命中区就不用兜底");
+  input.dispose();
+});
+
+function appKeyboard() {
+  const { canvas, fire } = fakeCanvas();
+  const win = new EventTarget();
+  const field = Object.assign(new EventTarget(), {
+    value: "", readOnly: false, removed: false, setAttribute() {},
+    classList: { toggle() {}, remove() {} }, style: { setProperty() {} },
+    focus() { canvas.ownerDocument.activeElement = field; },
+    remove() { this.removed = true; },
+  });
+  const doc = canvas.ownerDocument = Object.assign(new EventTarget(), {
+    defaultView: win, activeElement: null, hasFocus: () => true,
+    createElement(tag: string) { assert.equal(tag, "textarea"); return field; },
+  });
+  canvas.appendChild = (child: any) => assert.equal(child, field);
+  const sent: any[] = [];
+  const input = new RemoteInput(canvas, () => true, events => sent.push(...events), undefined, "输入文字");
+  fire("focus", {}); // 弹窗先激活，再收到首帧
+  assert.equal(doc.activeElement, field);
+  assert.equal(field.readOnly, true);
+  input.interactive = true;
+  const emit = (type: string, props = {}) => field.dispatchEvent(Object.assign(new Event(type, { cancelable: true }), props));
+  const key = (type: string, code: string, key: string, extra = {}) => {
+    let prevented = false;
+    fire(type, { code, key, getModifierState: () => false, preventDefault() { prevented = true; }, ...extra });
+    return prevented;
+  };
+  return { input, field, doc, win, sent, emit, key, fire };
+}
+
+test("本机输入法：拼音和选词按键留在本机，只上屏一次，下一次回车仍发给远端", async () => {
+  const { input, field, emit, key, sent } = appKeyboard();
+  assert.equal(key("keydown", "KeyN", "Process", { keyCode: 229 }), false);
+  emit("compositionstart");
+  field.value = "nihao";
+  emit("input", { inputType: "insertCompositionText", isComposing: true });
+  key("keyup", "KeyN", "n");
+  for (const code of ["ArrowDown", "Backspace", "Space"]) {
+    assert.equal(key("keydown", code, code), false);
+    key("keyup", code, code);
+  }
+  assert.equal(key("keydown", "Enter", "Enter", { isComposing: true }), false);
+  field.value = "你好😀";
+  emit("input", { inputType: "insertText" });
+  await Promise.resolve();
+  assert.deepEqual(sent, []);
+  emit("compositionend", { data: field.value });
+  emit("input", { inputType: "insertText", data: "你好😀" });
+  key("keyup", "Enter", "Enter");
+  assert.equal(key("keydown", "Enter", "Enter", { keyCode: 229 }), false, "WebKit 选词回车");
+  key("keyup", "Enter", "Enter");
+  assert.equal(field.value, "");
+  assert.equal(key("keydown", "Enter", "Enter"), true);
+  key("keyup", "Enter", "Enter");
+  await Promise.resolve();
+  assert.deepEqual(sent, [
+    { type: "text", text: "你好😀" },
+    { type: "key", code: "Enter", down: true }, { type: "key", code: "Enter", down: false },
+  ]);
+  input.dispose();
+});
+
+test("本机输入法：直接输入用本机字符，快捷键按物理键发送，不粘贴本机剪贴板", async () => {
+  const { input, field, emit, key, sent } = appKeyboard();
+  for (const char of ["a", "，", "é"]) {
+    assert.equal(key("keydown", "KeyA", char), false);
+    field.value = char;
+    emit("input", { inputType: "insertText", data: char });
+    key("keyup", "KeyA", char);
+  }
+  for (const [code, name] of [["ControlLeft", "Control"], ["KeyV", "v"]]) {
+    assert.equal(key("keydown", code, name, { ctrlKey: true }), true);
+  }
+  assert.equal(emit("paste"), false);
+  field.value = "本地剪贴板";
+  emit("input", { inputType: "insertFromPaste" });
+  key("keyup", "KeyV", "v");
+  key("keyup", "ControlLeft", "Control");
+  await Promise.resolve();
+  assert.deepEqual(sent, [
+    { type: "text", text: "a" }, { type: "text", text: "，" }, { type: "text", text: "é" },
+    { type: "key", code: "ControlLeft", down: true }, { type: "key", code: "KeyV", down: true },
+    { type: "key", code: "KeyV", down: false }, { type: "key", code: "ControlLeft", down: false },
+  ]);
+  input.dispose();
+});
+
+test("本机输入法：取消、重新定位、失焦、暂停和切换窗口都不能留下待提交文字", async () => {
+  const { input, field, emit, doc, win, sent, fire } = appKeyboard();
+  for (const cancel of [
+    () => emit("compositionend", { data: "" }),
+    () => doc.dispatchEvent(new Event("pointerdown")),
+    () => win.dispatchEvent(new Event("blur")),
+    () => fire("blur", { relatedTarget: null }),
+    () => { input.interactive = false; input.interactive = true; },
+    () => input.reset(),
+    () => input.dispose(),
+  ]) {
+    emit("compositionstart");
+    field.value = "ni";
+    cancel();
+    assert.equal(field.value, "");
+    emit("compositionend", { data: "你" });
+    await Promise.resolve();
+    assert.ok(sent.every(e => e.type === "releaseAll"));
+  }
+  assert.equal(field.removed, true);
+});
+
 for (const [gesture, button, remote] of [["单指", 0, "left"], ["双指", 2, "right"]] as const) {
   test(`macOS 触控板${gesture}轻点：WebKit 的 buttons 是 0，照样发出按下和松开`, async () => {
     const { input, fire, at, sent } = recordMouseButtons();
@@ -131,6 +279,88 @@ test("Ctrl / Command 按左右互换，开关不改变按住的组合或菜单�
   input.enqueue([{ type: "key", code: "MetaLeft", down: true }, { type: "key", code: "MetaLeft", down: false }], true);
   await Promise.resolve();
   assert.deepEqual(sent, ["MetaLeft+", "MetaLeft-"]);
+  input.dispose();
+});
+
+test("Caps Lock：状态跟着物理键走，首键、重连、失焦回来都不依赖上一次发送", async () => {
+  const { canvas, fire } = fakeCanvas();
+  const sent: any[] = [];
+  const input = new RemoteInput(canvas, () => true, events => sent.push(...events));
+  input.interactive = true;
+  input.shouldSyncCapsLock = () => true;
+  const key = (code: string, caps: boolean) => ({
+    code, getModifierState: (name: string) => name === "CapsLock" && caps,
+  });
+  // 即使按着 Shift 输出的是小写，也要带 Caps Lock 开着，而不是根据字符反推。
+  fire("keydown", { ...key("KeyA", true), shiftKey: true, key: "a" });
+  fire("keyup", key("KeyA", true));
+  fire("keydown", key("KeyB", true));
+  await Promise.resolve();
+  assert.deepEqual(sent.splice(0), [
+    { type: "key", code: "KeyA", down: true, capsLock: true },
+    { type: "key", code: "KeyA", down: false },
+    { type: "key", code: "KeyB", down: true, capsLock: true },
+  ]);
+  fire("keydown", key("CapsLock", true)); // 按下仍报告旧值
+  fire("keyup", key("CapsLock", false));
+  fire("keydown", key("KeyC", false));
+  await Promise.resolve();
+  assert.deepEqual(sent.splice(0), [
+    { type: "key", code: "CapsLock", down: true, capsLock: true },
+    { type: "key", code: "CapsLock", down: false, capsLock: false },
+    { type: "key", code: "KeyC", down: true, capsLock: false },
+  ]);
+  fire("keydown", key("CapsLock", true));
+  input.reset();
+  fire("keyup", key("CapsLock", true)); // 前一个会话迟到的松开
+  fire("keydown", key("KeyA", false));
+  fire("blur", {});
+  fire("keydown", key("KeyA", true));
+  await Promise.resolve();
+  assert.deepEqual(sent, [
+    { type: "key", code: "KeyA", down: true, capsLock: false },
+    { type: "releaseAll" },
+    { type: "key", code: "KeyA", down: true, capsLock: true },
+  ]);
+  input.dispose();
+});
+
+test("Caps Lock：不参与同步或取不到状态时保留原按键，不猜测为关", async () => {
+  const { canvas, fire } = fakeCanvas();
+  const sent: unknown[] = [];
+  const input = new RemoteInput(canvas, () => true, events => sent.push(...events));
+  input.interactive = true;
+  for (const sync of [false, true]) {
+    input.shouldSyncCapsLock = () => sync;
+    const key = sync ? { code: "CapsLock" } : { code: "CapsLock", getModifierState: () => true };
+    fire("keydown", key);
+    fire("keyup", key);
+    await Promise.resolve();
+    assert.deepEqual(sent.splice(0), [
+      { type: "key", code: "CapsLock", down: true },
+      { type: "key", code: "CapsLock", down: false },
+    ]);
+  }
+  input.dispose();
+});
+
+test("Mac 控制端：Caps Lock 开和关各只有一个事件，补全的按键对也带状态", async (t) => {
+  t.mock.getter(globalThis, "navigator", () => ({ platform: "MacIntel" } as Navigator));
+  const url = new URL("../src/lib/input.ts?mac-caps", import.meta.url);
+  const { RemoteInput: MacInput } = await import(url.href) as typeof import("../src/lib/input.ts");
+  const { canvas, fire } = fakeCanvas();
+  const sent: unknown[] = [];
+  const input = new MacInput(canvas, () => true, events => sent.push(...events));
+  input.interactive = true;
+  input.shouldSyncCapsLock = () => true;
+  for (const capsLock of [true, false]) {
+    fire(capsLock ? "keydown" : "keyup", { code: "CapsLock", getModifierState: () => capsLock });
+    await Promise.resolve();
+    assert.deepEqual(sent.splice(0), [
+      { type: "key", code: "CapsLock", down: true, capsLock },
+      { type: "key", code: "CapsLock", down: false, capsLock },
+    ]);
+  }
   input.dispose();
 });
 

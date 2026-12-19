@@ -1,7 +1,7 @@
 //! 当前 v10 格式的固定字节样例，覆盖握手、流头、CBOR 消息和媒体包头。
 use airhand_proto::handshake::{
-    Confirm, ControllerIntro, DeviceAction, HandshakeInit, HostVerdict, Pattern, Refusal,
-    SessionMode,
+    Confirm, ControllerIntro, DeviceAction, ExtensionPosition, ExtensionResolution, HandshakeInit,
+    HostVerdict, Pattern, Refusal, SessionMode,
 };
 use airhand_proto::media::VideoHeader;
 use airhand_proto::minicbor::{Decode, Encode};
@@ -82,6 +82,7 @@ fn signal_and_handshake_layout() {
             privacy: false,
             mode: SessionMode::Desktop,
             route: None,
+            extension_position: None,
         },
         "8601625043615785181e190fa0190438f500f580",
     );
@@ -97,6 +98,7 @@ fn signal_and_handshake_layout() {
             privacy: false,
             mode: SessionMode::Terminal,
             route: None,
+            extension_position: None,
         },
         "8801625043615785181e190fa0190438f500f480f4f5",
     );
@@ -111,6 +113,7 @@ fn signal_and_handshake_layout() {
             privacy: false,
             mode: SessionMode::Application,
             route: None,
+            extension_position: None,
         },
         "8801625043615785181e190fa0190438f500f480f402",
     );
@@ -125,15 +128,36 @@ fn signal_and_handshake_layout() {
             privacy: false,
             mode: SessionMode::ViewOnly,
             route: None,
+            extension_position: None,
         },
         "8801625043615785181e190fa0190438f500f580f403",
     );
+    let mode = SessionMode::Extension(ExtensionResolution {
+        width: 1080,
+        height: 1920,
+    });
+    golden(mode, "8306190438190780");
     golden(
         SessionMode::Extension(airhand_proto::handshake::ExtensionResolution {
             width: 1080,
             height: 1920,
         }),
         "8306190438190780",
+    );
+    golden(
+        ControllerIntro {
+            version: SESSION_VERSION,
+            name: "PC".into(),
+            os: "W".into(),
+            settings: QualitySettings::default(),
+            audio: true,
+            view: vec![],
+            privacy: false,
+            mode,
+            route: None,
+            extension_position: Some(ExtensionPosition::Left),
+        },
+        "8a01625043615785181e190fa0190438f500f580f48306190438190780f601",
     );
     golden(
         SessionMode::DeviceAction(DeviceAction::LockScreen),
@@ -156,6 +180,7 @@ fn signal_and_handshake_layout() {
             privacy: true,
             mode: SessionMode::Desktop,
             route: None,
+            extension_position: None,
         },
         "8701625043615785181e190fa0190438f500f580f5",
     );
@@ -235,7 +260,7 @@ fn virtual_display_is_independent_of_stream_settings() {
 
 #[test]
 fn screen_annotations() {
-    golden(HostMsg::Annotation { generation: 7 }, "82181b8107");
+    golden(HostMsg::Annotation { generation: 7 }, "8218208107");
     let annotate = |action| ControllerMsg::Annotate {
         generation: 7,
         action,
@@ -386,7 +411,7 @@ fn session_messages_layout() {
             generation: 7,
             state: CameraState::Streaming,
         },
-        "82181a820703",
+        "82181f820703",
     );
     golden(
         HostMsg::Privacy {
@@ -433,10 +458,15 @@ fn session_messages_layout() {
         "82181b81f5",
     );
     golden(
+        ControllerMsg::PositionExtension(ExtensionPosition::Above),
+        "82178102",
+    );
+    golden(
         HostMsg::Extension {
             state: ExtensionState::On,
             landscape: None,
             shared: false,
+            position: None,
         },
         "82128103",
     );
@@ -445,8 +475,18 @@ fn session_messages_layout() {
             state: ExtensionState::On,
             landscape: Some(false),
             shared: true,
+            position: None,
         },
         "82128303f4f5",
+    );
+    golden(
+        HostMsg::Extension {
+            state: ExtensionState::On,
+            landscape: None,
+            shared: false,
+            position: Some(ExtensionPosition::Below),
+        },
+        "82128403f6f403",
     );
     golden(
         HostMsg::Gamepad {

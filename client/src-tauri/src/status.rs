@@ -26,6 +26,8 @@ pub struct AppStatus {
     /// 或者还没查到时为 `None`
     #[cfg(target_os = "macos")]
     pub(crate) login_item: Option<crate::login_item::State>,
+    /// macOS：还没授予的权限。托盘和主页只读监视任务的结果，启动时不要抢在录屏请求前查询辅助功能。
+    pub missing_permissions: Option<Permissions>,
     /// 自动更新（见 [`crate::update`]）：托盘菜单和控制台的设置里显示
     pub update: crate::update::UpdateStatus,
 }
@@ -338,7 +340,11 @@ impl HostView {
             virtual_sound: h.virtual_sound,
             virtual_sound_problem: h.virtual_sound_problem.clone(),
             pause_awdl: awdl(),
-            permissions: permissions(hosting),
+            permissions: if hosting {
+                st.missing_permissions
+            } else {
+                None
+            },
             windows_to_go: windows_to_go(),
             user_install: user_install(st),
             can_uninstall: can_uninstall(),
@@ -429,20 +435,13 @@ pub(crate) fn awdl() -> Option<AwdlView> {
 }
 
 #[cfg(target_os = "macos")]
-fn permissions(hosting: bool) -> Option<Permissions> {
-    if !hosting {
-        return None;
+impl Permissions {
+    pub(crate) fn missing(p: crate::host::macos::Permissions) -> Option<Self> {
+        (!p.screen || !p.input).then_some(Self {
+            screen: !p.screen,
+            input: !p.input,
+        })
     }
-    let p = crate::host::macos::permissions();
-    (!p.screen || !p.input).then_some(Permissions {
-        screen: !p.screen,
-        input: !p.input,
-    })
-}
-
-#[cfg(not(target_os = "macos"))]
-fn permissions(_: bool) -> Option<Permissions> {
-    None
 }
 
 #[cfg(windows)]

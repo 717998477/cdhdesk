@@ -13,7 +13,13 @@
     -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans SC", "Microsoft YaHei UI",
     system-ui, sans-serif;
   --mono: ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace;
-  --titlebar-h: clamp(48px, 5.5vh, 56px);
+  /* 控制台字号跟随用户的文字大小，不随窗口最大化而放大。 */
+  --type-caption: .75rem;
+  --type-ui: .8125rem;
+  --type-body: .875rem;
+  --type-section: 1.0625rem;
+  --type-title: 1.5rem;
+  --titlebar-h: 40px;
   --toolbar-h: 48px;
   --r-sm: 8px;
   --r: 11px;
@@ -66,7 +72,6 @@
   --stage: #060b13;
 
   font-family: var(--font);
-  font-size: 14px;
   color: var(--text);
   background: var(--bg);
   -webkit-font-smoothing: antialiased;
@@ -129,6 +134,19 @@ body,
   height: 100%;
   overflow: hidden;
   user-select: none;
+}
+body {
+  font-size: var(--type-body);
+}
+/* WebView2 冷启动时先画出不依赖图片和玻璃滤镜的首帧。React 挂载后自动让位。 */
+.os-win #root:empty::before {
+  content: "Airhand";
+  display: grid;
+  place-content: center;
+  height: 100%;
+  color: var(--primary);
+  font-size: var(--type-title);
+  font-weight: 600;
 }
 button {
   font: inherit;
@@ -276,11 +294,11 @@ html.os-linux:not(.maximized) .app:not(.immersive)::after {
 
 /* ───────── 标签栏（窗口标题栏） ───────── */
 .titlebar {
-  height: var(--titlebar-h);
+  min-height: var(--titlebar-h);
   flex-shrink: 0;
   display: flex;
   align-items: center;
-  padding-left: var(--gutter);
+  padding-left: 6px;
   background: var(--chrome);
   border-bottom: 1px solid var(--border);
   position: relative;
@@ -294,10 +312,10 @@ html.os-linux:not(.maximized) .app:not(.immersive)::after {
 .tabstrip {
   flex: 1 1 auto;
   min-width: 0;
-  height: 100%;
+  align-self: stretch;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   padding: 0 6px;
   overflow-x: auto;
   overflow-y: hidden;
@@ -305,16 +323,16 @@ html.os-linux:not(.maximized) .app:not(.immersive)::after {
 
 .tab {
   position: relative;
-  flex: 0 1 clamp(212px, 18vw, 270px);
+  flex: 0 1 192px;
   min-width: 112px;
-  height: calc(var(--titlebar-h) - 14px);
+  min-height: calc(var(--titlebar-h) - 8px);
   display: flex;
   align-items: center;
   gap: 4px;
   padding: 0 4px;
-  border-radius: 16px;
+  border-radius: 10px;
   color: var(--text-2);
-  font-size: clamp(14px, 1.2vw, 17px);
+  font-size: var(--type-ui);
   cursor: pointer;
   transition:
     background 0.12s,
@@ -327,11 +345,11 @@ html.os-linux:not(.maximized) .app:not(.immersive)::after {
 .tab-select {
   flex: 1;
   min-width: 0;
-  height: 100%;
+  align-self: stretch;
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 0 0 0 6px;
+  gap: 6px;
+  padding: 0 0 0 4px;
   border-radius: inherit;
   text-align: left;
 }
@@ -363,8 +381,8 @@ html.os-linux:not(.maximized) .app:not(.immersive)::after {
   mask-image: linear-gradient(90deg, #000 calc(100% - 14px), transparent);
 }
 .tab-close {
-  width: 26px;
-  height: 26px;
+  width: 24px;
+  height: 24px;
   flex-shrink: 0;
   display: grid;
   place-items: center;
@@ -387,9 +405,8 @@ html.os-linux:not(.maximized) .app:not(.immersive)::after {
 /* 标签过多时允许横向滚动，仍能辨认目标设备和关闭标签。 */
 .home-tab {
   flex: none;
-  min-width: 0;
-  padding: 0 1.1em;
-  gap: 8px;
+  min-width: 44px;
+  padding: 0 10px;
   font-weight: 600;
 }
 .home-tab .tab-title { -webkit-mask-image: none; mask-image: none; }
@@ -398,11 +415,11 @@ html.os-linux:not(.maximized) .app:not(.immersive)::after {
   flex: none;
   display: grid;
   place-items: center;
-  margin-right: .8em;
+  margin-right: 4px;
 }
 .tab.pinned {
   flex: none;
-  width: 48px;
+  width: 44px;
   min-width: 0;
   justify-content: center;
   gap: 4px;
@@ -419,23 +436,26 @@ html.os-linux:not(.maximized) .app:not(.immersive)::after {
   flex: none;
   width: 1px;
   height: 20px;
-  margin: 0 8px;
+  margin: 0 4px;
   background: var(--border-2);
 }
-.tab-add {
-  flex-shrink: 0;
-  width: 34px;
-  height: 34px;
-  margin-left: 2px;
+.tab-add, .title-btn {
+  min-width: 32px;
+  min-height: 32px;
+  padding: 0;
   display: grid;
   place-items: center;
-  border-radius: var(--r);
   color: var(--text-2);
   transition:
     background 0.12s,
     color 0.12s;
 }
-.tab-add:hover {
+.tab-add {
+  flex-shrink: 0;
+  margin-left: 2px;
+  border-radius: var(--r-sm);
+}
+.tab-add:hover, .title-btn:hover {
   background: var(--hover);
   color: var(--text);
 }
@@ -452,8 +472,8 @@ html.os-linux:not(.maximized) .app:not(.immersive)::after {
   flex-shrink: 0;
   display: flex;
   align-items: center;
-  gap: clamp(6px, 1vw, 20px);
-  padding: 0 14px 0 6px;
+  gap: 6px;
+  padding: 0 6px;
 }
 /* 右边没有窗口按钮（macOS、网页版）：离窗口边缘远一点 */
 .titlebar.native-buttons .title-actions,
@@ -461,15 +481,15 @@ html.os-web .title-actions {
   padding-right: 12px;
 }
 .pill-btn {
-  height: clamp(29px, 3.4vh, 34px);
+  min-height: 30px;
   min-width: 26px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 9px;
-  padding: 0 12px;
+  gap: 6px;
+  padding: 0 8px;
   border-radius: 24px;
-  font-size: clamp(13px, 1vw, 16px);
+  font-size: var(--type-ui);
   font-weight: 500;
   color: var(--text-2);
   white-space: nowrap;
@@ -484,9 +504,9 @@ html.os-web .title-actions {
 .relay-name {
   max-width: min(14vw, 140px);
 }
-.pill-btn.server.connected {
-  background: var(--good-soft);
-  color: var(--good);
+.pill-btn .dot {
+  width: 6px;
+  height: 6px;
 }
 .pill-btn.server.connected .dot {
   background: var(--good-dot);
@@ -532,25 +552,13 @@ html.os-web .title-actions {
 
 .title-btn {
   position: relative;
-  width: 38px;
-  height: 38px;
-  display: grid;
-  place-items: center;
   border-radius: 50%;
-  color: var(--text-2);
-  transition:
-    background 0.12s,
-    color 0.12s;
-}
-.title-btn:hover {
-  background: var(--hover);
-  color: var(--text);
 }
 /* 找到了新版本：齿轮上的小点 */
 .title-dot {
   position: absolute;
-  top: 5px;
-  right: 5px;
+  top: 3px;
+  right: 3px;
   width: 7px;
   height: 7px;
   border-radius: 50%;
@@ -565,8 +573,7 @@ html.os-web .title-actions {
   flex-shrink: 0;
 }
 .win-btn {
-  width: clamp(44px, 3.7vw, 56px);
-  height: 100%;
+  width: 40px;
   display: grid;
   place-items: center;
   color: var(--text-2);
@@ -1263,6 +1270,11 @@ kbd {
 .display-menu {
   width: 340px;
 }
+.display-menu .extension-position { padding: 6px 10px 10px; }
+.extension-position .choices label > span { font-size: var(--type-ui); }
+@media (pointer: coarse) {
+  .extension-position .choices label > span { min-height: 48px; }
+}
 /* 显示器菜单的一行：选它 + 右边放到单独窗口里 / 放回来的按钮 */
 .dd-row {
   display: flex;
@@ -1515,7 +1527,7 @@ dialog::backdrop {
   margin-inline: auto;
 }
 .settings-nav {
-  width: clamp(205px, 23vw, 295px);
+  width: clamp(200px, 22vw, 260px);
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
@@ -1532,7 +1544,7 @@ dialog::backdrop {
   padding: 0 10px 0 8px;
   margin-bottom: 10px;
   border-radius: var(--r-md);
-  font-size: 14px;
+  font-size: var(--type-ui);
   color: var(--text-2);
 }
 .settings-back:hover {
@@ -1540,21 +1552,20 @@ dialog::backdrop {
   color: var(--text);
 }
 .settings-nav-title {
-  padding: 0 10px 16px;
-  font-size: 24px;
-  font-weight: 700;
-  letter-spacing: 0;
+  padding: 0 10px 12px;
+  font-size: var(--type-section);
+  font-weight: 600;
 }
 .nav-item {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 13px;
-  min-height: 46px;
-  padding: 0 14px;
-  border-radius: 17px;
+  gap: 10px;
+  min-height: 40px;
+  padding: 0 12px;
+  border-radius: var(--r-md);
   text-align: left;
-  font-size: 15px;
+  font-size: var(--type-body);
   color: var(--text-2);
   transition:
     background 0.12s,
@@ -1586,9 +1597,9 @@ dialog::backdrop {
   gap: 24px;
 }
 .page-title {
-  font-size: clamp(24px, 2.5vw, 36px);
-  font-weight: 700;
-  letter-spacing: 0;
+  font-size: var(--type-title);
+  font-weight: 650;
+  line-height: 1.3;
 }
 .group {
   display: flex;
@@ -1597,7 +1608,7 @@ dialog::backdrop {
 }
 .group-title {
   padding: 0 4px;
-  font-size: 15px;
+  font-size: var(--type-body);
   font-weight: 600;
   color: var(--text-2);
 }
@@ -1640,7 +1651,7 @@ dialog::backdrop {
 }
 .row-title {
   display: block;
-  font-size: 14.5px;
+  font-size: var(--type-body);
   font-weight: 550;
   line-height: 1.45;
 }
@@ -1654,7 +1665,7 @@ label.row-title {
 }
 .row-desc {
   margin-top: 3px;
-  font-size: 13px;
+  font-size: var(--type-caption);
   line-height: 1.55;
   color: var(--text-2);
   overflow-wrap: anywhere;
@@ -1950,12 +1961,13 @@ input:checked ~ .choice-check { visibility: visible; }
 }
 /* 工具栏：标签下面一条（不在远程画面上面） */
 .toolbar {
-  height: var(--toolbar-h);
+  min-height: var(--toolbar-h);
   flex-shrink: 0;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
-  padding: 0 8px;
+  gap: 5px 10px;
+  padding: 2px 8px;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
   position: relative;
@@ -1963,7 +1975,8 @@ input:checked ~ .choice-check { visibility: visible; }
 }
 /* 像地址栏：连的是哪台、现在怎么样 */
 .addr {
-  flex: 1 1 auto;
+  /* 给控制码和中转按钮留位；同时出现多屏、虚拟屏等控件时，放不下再换行。 */
+  flex: 1 1 144px;
   min-width: 0;
   height: 32px;
   display: flex;
@@ -1986,6 +1999,13 @@ input:checked ~ .choice-check { visibility: visible; }
   .addr .stat-res {
     display: none;
   }
+}
+@container (max-width: 260px) {
+  /* 不显示半截帧率；等待、重连时的单条状态仍保留。 */
+  .addr-stats > span:not(:only-child) { display: none; }
+}
+@container (max-width: 160px) {
+  .addr-title:not(.switcher) .host { display: none; }
 }
 .addr-title {
   min-width: 0;
@@ -2165,9 +2185,10 @@ input:checked ~ .choice-check { visibility: visible; }
   align-items: center;
   gap: 2px;
 }
+.tb-right { flex-wrap: wrap; max-width: 100%; }
 .tb-btn {
   position: relative;
-  height: 32px;
+  min-height: 34px;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -2277,6 +2298,36 @@ input:checked ~ .choice-check { visibility: visible; }
   position: absolute;
   image-rendering: auto;
 }
+/* 在最后点击处锚定本机候选窗，只在组字时显示预编辑文字，不拦截画面点击。 */
+.remote-ime {
+  position: absolute;
+  z-index: 1;
+  left: clamp(0px, var(--ime-x, 50%), 100% - 12em);
+  top: clamp(0px, var(--ime-y, 50%) - 0.875em, 100% - 1.75em);
+  width: min(12em, 100%);
+  height: 1.75em;
+  resize: none;
+  overflow: hidden;
+  pointer-events: none;
+  opacity: 0;
+  padding: 0.125em 0.375em;
+  border: none;
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  color: var(--text);
+  font: 16px/1.5 var(--font);
+  -webkit-user-select: text;
+  user-select: text;
+}
+.remote-ime.composing { opacity: 1; }
+/* macOS：首帧显示后才露出 WKWebView 下面的 Metal 层。DOM 仍然接收输入、绘制光标和浮层。
+   样式跟着实际挂载的画面走，切到主页或总览时不依赖异步的原生窗口消息来遮住旧画面。 */
+html.os-mac:has(.stage .metal-ready),
+html.os-mac .app:has(.stage .metal-ready),
+html.os-mac .stage:has(.metal-ready) {
+  background: transparent;
+}
+html.os-mac .stage .remote-canvas.metal-ready { opacity: 0; }
 .annotation-surface {
   position: absolute;
   inset: 0;
@@ -2743,7 +2794,7 @@ input:checked ~ .choice-check { visibility: visible; }
   gap: 10px;
 }
 .app-chooser header { justify-content: space-between; flex-wrap: wrap; }
-.app-chooser h2 { font-size: 1.25rem; }
+.app-chooser h2 { font-size: var(--type-section); }
 .app-chooser h2 svg, .app-list svg { color: var(--primary); }
 .app-chooser p { margin: 8px 0 18px; line-height: 1.6; }
 .app-filter {
@@ -3086,8 +3137,24 @@ input:checked ~ .choice-check { visibility: visible; }
 
 /* ───────── 表面与窗口适配 ───────── */
 
-.tb-btn {
-  min-height: 34px;
+/* 窗口内的控制栏让出更多画面；触屏、全屏悬浮条和独立窗口保留原来的操作尺寸。 */
+@media (pointer: fine) {
+  .toolbar:not(.floating-bar) {
+    --toolbar-h: 36px;
+    gap: 6px;
+  }
+  .toolbar:not(.floating-bar) .addr {
+    height: 28px;
+    gap: 8px;
+    padding-inline: 10px 4px;
+  }
+  .toolbar:not(.floating-bar) .tb-btn { min-height: 30px; }
+  .toolbar:not(.floating-bar) .tb-btn.icon { width: 30px; }
+  .toolbar:not(.floating-bar) .tb-btn:not(.icon) {
+    padding-inline: 6px;
+    gap: 5px;
+    font-size: var(--type-caption);
+  }
 }
 .tile-open {
   position: absolute;
@@ -3116,16 +3183,15 @@ input:checked ~ .choice-check { visibility: visible; }
 }
 .tile .tile-close:hover { color: var(--bad); background: var(--bad-soft); }
 
+@media (pointer: fine) and (max-width: 960px) {
+  .toolbar:not(.side-bar) .tb-label { display: none; }
+}
 @media (max-width: 760px) {
   .toolbar {
-    height: auto;
-    min-height: var(--toolbar-h);
     padding-block: 6px;
-    flex-wrap: wrap;
     gap: 5px;
   }
   .toolbar:not(.side-bar) .addr { flex: 1 1 210px; }
-  .tb-right { flex-wrap: wrap; max-width: 100%; }
   .tb-right .tb-btn:not(.icon) { padding-inline: 6px; }
   .overlay-card { padding: 20px 14px; }
   .settings-nav {
@@ -3208,6 +3274,9 @@ input:checked ~ .choice-check { visibility: visible; }
   .tab-close,
   .tab-add,
   .title-btn,
+  .win-btn {
+    min-width: 44px;
+  }
   .tile-close {
     min-width: 40px;
     min-height: 40px;

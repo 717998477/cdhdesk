@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { Codec, QualitySettings } from "../lib/api";
 import { useT } from "../lib/i18n";
-import { CODEC_PRIORITY, codecUsable } from "../lib/codec";
+import { CODEC_CHOICES, codecUsable } from "../lib/codec";
 import { ENHANCE_LEVELS } from "../lib/enhance";
 import { CODEC_LABEL, PRESETS, codecHint, matchPreset, presetDesc, presetName, presetSettings } from "../lib/presets";
 import type { RemoteSession } from "../lib/session";
@@ -51,7 +51,7 @@ function Label({ text, hint, htmlFor }: { text: string; hint?: string; htmlFor?:
 export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => void }) {
   const t = useT();
   useSession(s);
-  const decoders = useStore((st) => st.decoders);
+  const decoders = useStore((st) => s.nativeAvailable ? st.decoders : st.webDecoders);
   const enhance = useStore((st) => st.enhance);
   const [draftKbps, setDraftKbps] = useState(s.settings.bitrateKbps);
   const timer = useRef<number | undefined>(undefined);
@@ -63,6 +63,8 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
 
   const apply = (patch: Partial<QualitySettings>) => s.updateSettings({ ...s.settings, ...patch });
   const codecOk = (c: Codec) => codecUsable(c, decoders, s.hostCodecs);
+  // 面板内用短名称，四个选项排在同一行；工具栏仍显示完整编码格式。
+  const codecNames = { ...CODEC_LABEL, h265: "H.265", av1High: t("quality.trueColor") };
   // 高亮对方实际在用的格式（与工具栏一致）：请求的格式对方建不起来时会回退到 H.264
   const activeCodec = s.encoder?.codec ?? cur.codec;
   const encoderLine =
@@ -142,19 +144,22 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
           />
 
           <Label text={t("quality.codec")} />
-          <div className="segmented">
-            {CODEC_PRIORITY.map((c) => {
+          <div className="segmented wrap" role="group" aria-label={t("quality.codec")}>
+            {CODEC_CHOICES.map((c) => {
               const ok = codecOk(c);
-              const why = !decoders.includes(c) ? t("quality.noDecoder") : t("quality.noEncoder");
+              const hint = ok ? codecHint(c) : t(decoders.includes(c) ? "quality.noEncoder" : "quality.noDecoder");
               return (
                 <button
                   key={c}
+                  type="button"
                   className={activeCodec === c ? "active" : ""}
+                  aria-pressed={activeCodec === c}
+                  aria-description={hint}
                   disabled={!ok}
                   onClick={() => apply({ codec: c })}
-                  title={ok ? codecHint(c) : why}
+                  title={`${CODEC_LABEL[c]} · ${hint}`}
                 >
-                  {CODEC_LABEL[c]}
+                  {codecNames[c]}
                 </button>
               );
             })}

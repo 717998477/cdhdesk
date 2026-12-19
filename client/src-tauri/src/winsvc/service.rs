@@ -5,6 +5,7 @@
 //! * 会话变了（切换用户、注销后回到登录界面、从远程桌面登录）就把被控端挪过去：优先控制台会话，
 //!   控制台停在登录界面（无头虚拟机、只用远程桌面进来的机器）时，跑在有用户登录的那个会话里；
 //! * 被控端意外退出就重新启动（退避 1 → 30 秒，运行超过一分钟后从头算）；
+//! * 关掉开机自动启动时，被控端因为没有托盘退出，服务也停止（包括 Windows 快速启动，见 #105）；
 //! * 服务停止时通知被控端退出（它会断开控制端、关闭到服务器的连接），5 秒内没有退出就强制结束。
 //!
 //! 被控端监视服务进程，服务进程意外退出时它也退出，不会留下没人管的被控端。
@@ -38,8 +39,9 @@ use windows::Win32::System::Services::{
 };
 use windows::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateEventW, CreateProcessAsUserW,
-    GetCurrentProcess, GetCurrentProcessId, OpenProcessToken, PROCESS_INFORMATION, STARTUPINFOW,
-    SetEvent, TerminateProcess, WaitForMultipleObjects, WaitForSingleObject,
+    GetCurrentProcess, GetCurrentProcessId, GetExitCodeProcess, OpenProcessToken,
+    PROCESS_INFORMATION, STARTUPINFOW, SetEvent, TerminateProcess, WaitForMultipleObjects,
+    WaitForSingleObject,
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR};
 
@@ -308,6 +310,16 @@ fn supervise(stop: &Owned, session_changed: &Owned) {
         }
         if let Some(a) = &agent {
             if a.exited() {
+                let mut code = 0;
+                if unsafe { GetExitCodeProcess(a.process.0, &mut code) }.is_ok()
+                    && code == super::agent::NO_TRAY as u32
+                {
+                    info!(
+                        session = a.session,
+                        "no tray and autostart is off, stopping the service"
+                    );
+                    return;
+                }
                 let ran = a.started.elapsed();
                 warn!(session = a.session, "the host exited after {:.0?}", ran);
                 if ran > Duration::from_secs(60) {

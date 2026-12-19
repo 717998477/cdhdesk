@@ -120,6 +120,8 @@ sudo fs_usage -w -f filesys -t 30 backgroundtaskmanagementd | grep -F 'Contents/
 
 测画面流畅度或音画同步时请用 release 构建：被控端回退到 CPU 缩放时，调试构建从 4K 缩到 1080p 每帧可能要约 0.5 秒。
 
+**macOS 控制端的 Metal 验证（#188）**：用 120 Hz 屏幕，主窗口只看一个显示器，关闭画面增强和音画同步，选择 4K / 120 fps、HEVC 和持续运动的测试画面。工具栏显示的是**接收**帧率，指向它时 `Metal: … fps` 提示显示的是 **drawable 实际呈现**速率（不是解码或提交次数；静止桌面可以为 0）。确认缩放、全屏、切标签、重连、移动到另一块屏幕后，光标、标注和画面仍对齐。打开增强或音画同步应退回 Canvas，关闭后应恢复 Metal，静止桌面也要能切换。完全退出后用 `AIRHAND_DISABLE_METAL=1 /Applications/Airhand.app/Contents/MacOS/airhand` 启动同一版本，以相同设置对照。
+
 ## 调试 Windows 服务
 
 先在已解锁的普通用户桌面测试两种窗口采集路径和终端助手（PowerShell，`client/src-tauri/`）。用当前用户的令牌启动实际的助手，不注册或停止服务。采集测试只使用测试自己的窗口，检查完全遮挡、同尺寸更新、调整大小、窗口身份不符和退出：
@@ -136,12 +138,14 @@ cargo test --lib -- window_capture_ terminal_helper_runs_a_shell --ignored --tes
 
 ```powershell
 # client/src-tauri/
-target\release\airhand.exe --install       # 为这个 airhand.exe 注册并启动服务（在它旁边生成 config.toml）
+target\release\airhand.exe --install       # 注册服务，开启自动启动时启动服务（在程序旁生成 config.toml）
 target\release\airhand.exe --stop          # 重新构建之前先停止服务和托盘：exe 正在使用
 target\release\airhand.exe --uninstall     # 删除服务和开机启动项
 ```
 
 服务和被控端的日志用 `OutputDebugString` 输出：以管理员身份运行 Sysinternals 的 DebugView，勾选 Capture → Capture Global Win32。要改日志级别，在 `HKLM\SYSTEM\CurrentControlSet\Services\Airhand` 下新建多字符串值 `Environment`，写入 `AIRHAND_LOG=debug`，然后重启服务。服务装着的时候，从别处启动的调试构建仍然在自己的进程里运行被控端（有自己的 `config.toml` 和控制码）。
+
+验证 Windows 快速启动（#105）：在为所有用户安装的电脑上启用 Windows 快速启动，关闭 Airhand 的**开机自动启动**。分别在托盘仍运行和已选**退出 Airhand** 两种情况下，从开始菜单关机再开机（不是重启）。登录前、登录后都用已配对的设备尝试连接，应始终连不上；登录后 `Get-Service Airhand` 应显示 `Stopped`。手动打开 Airhand 后应能连接，锁屏不影响连接。再打开开机自动启动，关机再开机，登录前应可连接。
 
 ## 网页控制台
 

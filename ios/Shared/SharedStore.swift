@@ -85,7 +85,7 @@ struct AppSettings: Codable, Equatable {
     var checkUpdates: Bool = true
     /// 远程终端的字号（终端页面的 CSS 像素，8...28）：双指缩放、菜单里改，所有终端共用
     var terminalFont: Int = 13
-    /// 首页输满控制码时沿用最近一次的连接方式。点设备名时也沿用仅观看。
+    /// 仅用于首页输入、粘贴控制码的连接偏好。保留旧版的三个 JSON 字段。
     var preferTerminal: Bool = false
     var preferViewOnly: Bool = false
     var preferExtension: Bool = false

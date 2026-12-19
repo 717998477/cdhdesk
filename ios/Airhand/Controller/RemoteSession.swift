@@ -62,6 +62,7 @@ final class RemoteSession {
     private(set) var virtualDisplay: VirtualDisplayStatus?
     private(set) var extensionSize: ExtensionResolution?
     private(set) var extensionRotatable = false
+    private(set) var extensionPositionSupported = false
     private(set) var extensionShared = false
     private(set) var encoder: EncoderInfo?
     private(set) var stats: Stats?
@@ -182,7 +183,10 @@ final class RemoteSession {
             self.command { Commands.input($0, events) }
         }
         // 只在新建会话时读偏好。重连沿用这次连接的实际开关。
-        privacyWanted = !viewOnly && extensionSize == nil && saved?.autoPrivacy == true
+        if !viewOnly && extensionSize == nil {
+            privacyWanted = saved?.autoPrivacy == true
+            hostMuteWanted = saved?.autoHostMute == true
+        }
     }
 
     func start() {
@@ -268,6 +272,7 @@ final class RemoteSession {
                     self.extensionState = nil
                     self.virtualDisplay = nil
                     self.extensionRotatable = false
+                    self.extensionPositionSupported = false
                     self.extensionShared = false
                     self.privacyDetail = nil
                 }
@@ -537,12 +542,16 @@ final class RemoteSession {
             let state = ExtensionState.fromWire(e.str("state"))
             let wide = e["landscape"] as? Bool
             let shared = e.bool("shared")
+            let position = e.str("position").flatMap(ExtensionPosition.init(rawValue:))
             main {
-                guard let size = self.extensionSize else { return }
+                guard var size = self.extensionSize else { return }
                 self.extensionState = state
                 self.extensionShared = shared
                 self.extensionRotatable = wide != nil && !shared
-                if let wide { self.extensionSize = size.oriented(wide) }
+                self.extensionPositionSupported = position != nil
+                if let wide { size = size.oriented(wide) }
+                if state == .on, let position { size.position = position }
+                self.extensionSize = size
             }
         case "hostMute":
             let on = e.bool("on"), failed = e.bool("failed")
@@ -709,6 +718,12 @@ final class RemoteSession {
         guard extensionRotatable, extensionState == .on else { return }
         extensionSize?.follow = mode == .follow
         if mode != .follow { orientExtension(mode == .landscape) }
+    }
+
+    func setExtensionPosition(_ position: ExtensionPosition) {
+        guard phase == .live, extensionPositionSupported, !extensionShared, extensionState == .on,
+              let size = extensionSize, size.position != position else { return }
+        command { Commands.positionExtension($0, position) }
     }
 
     func configureVirtualDisplay(_ size: ExtensionResolution, scale: Int) {

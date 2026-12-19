@@ -5,6 +5,7 @@
   },
   "bundle": {
     "resources": {
+      "licenses/libaom.txt": "licenses/libaom.txt",
       "windows/vdd/MttVDD.inf": "vdd/MttVDD.inf",
       "windows/vdd/mttvdd.cat": "vdd/mttvdd.cat",
       "windows/vdd/MttVDD.dll": "vdd/MttVDD.dll",

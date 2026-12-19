@@ -69,6 +69,62 @@ class VideoPacket internal constructor(
     }
 }
 
+/** 只管理尚未送进解码器的帧。丢了增量帧就不能再接着解，必须从关键帧恢复。 */
+internal class VideoQueue(private val maxBytes: Int = 32 * 1024 * 1024) {
+    private val frames = ArrayDeque<VideoPacket>()
+    private var bytes = 0L
+    val size get() = frames.size
+    var needKey = true
+        private set
+
+    fun first() = frames.first()
+
+    fun removeFirst() = frames.removeFirst().also { bytes -= it.length }
+
+    fun clear(confirm: Boolean = true) {
+        while (frames.isNotEmpty()) removeFirst().finish(confirm)
+        needKey = true
+    }
+
+    /** false：已确认并丢弃，需补关键帧。保留原解码器及其已经收到的帧。 */
+    fun offer(p: VideoPacket, synced: Boolean): Boolean {
+        if (needKey && !p.key) {
+            p.finish()
+            return false
+        }
+        val limit = if (synced) MAX_SYNC_PENDING else MAX_PENDING
+        fun full() = frames.size >= limit || bytes + p.length > maxBytes
+        if (needKey || full()) {
+            // 积压中已有更新的关键帧时，直接跳到那里，保留其后的完整参考链。
+            val skip = if (p.key) frames.size else frames.indexOfLast { it.key }
+            if (skip > 0) repeat(skip) { removeFirst().finish() }
+            if (full()) {
+                // 旧队列仍可解（可能连第一帧都还没送进去），等输入槽时不要把它一起扔掉。
+                // ACK 是累积的；先按序确认这些帧，数组仍留到送入或丢弃时再还。
+                frames.forEach { it.ack() }
+                needKey = true
+                p.finish()
+                return false
+            }
+        }
+        needKey = false
+        frames.addLast(p)
+        bytes += p.length
+        if (synced) p.ack()
+        return true
+    }
+
+    private companion object {
+        const val MAX_PENDING = 12
+        const val MAX_SYNC_PENDING = 120
+    }
+}
+
+/** PTS 只用来估算耗时。硬解可能跳帧或改写时间戳，没匹配上的记录淘汰即可，不能占住输入槽。 */
+internal class DecodeTimes : LinkedHashMap<Long, Long>() {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, Long>?) = size > 32
+}
+
 /**
  * 硬件解码（MediaCodec 异步模式），支持按音频播放时钟定时显示到 Surface（SurfaceView）。
  *
@@ -103,14 +159,12 @@ class VideoDecoder(
     /** 现在用的解码器（[onStats] 报的）和上次报的时刻（elapsedRealtime） */
     private var active: DecoderStats? = null
     private var statsAt = 0L
-    private val pending = ArrayDeque<VideoPacket>()
+    private val pending = VideoQueue()
     private val freeInputs = ArrayDeque<Int>()
-    private var needKey = true
     private var lastKeyRequest = 0L
     private var released = false
-    private var pendingBytes = 0L
     private var decodeAvgNs = 0L
-    private val decoding = LinkedHashMap<Long, Long>()
+    private val decodeTimes = DecodeTimes()
     private var feedAtNs = Long.MAX_VALUE
     private val feedTask = Runnable {
         feedAtNs = Long.MAX_VALUE
@@ -122,14 +176,18 @@ class VideoDecoder(
     private var startup: Av1StartupCheck? = null
     private var samplePending = false
     private val sampleTask = Runnable { sampleSurface() }
-    private val retryTask = Runnable {
-        if (!released && surface?.isValid == true && needKey) askKeyframe(force = true)
+    private val retryTask = object : Runnable {
+        override fun run() {
+            if (released || surface?.isValid != true || !pending.needKey) return
+            askKeyframe()
+            handler.postDelayed(this, DecodeWatchdog.PROBE_MS)
+        }
     }
     private val watchTask = object : Runnable {
         override fun run() {
             watching = false
             if (released || codec == null || surface?.isValid != true) return
-            when (watchdog.check(SystemClock.elapsedRealtime())) {
+            when (watchdog.check(SystemClock.elapsedRealtime(), queued = pending.size > 0)) {
                 DecodeWatchdog.Action.STOP -> return
                 DecodeWatchdog.Action.PROBE -> askKeyframe(force = true)
                 DecodeWatchdog.Action.FAIL -> {
@@ -151,9 +209,7 @@ class VideoDecoder(
         handler.post {
             if (released || surface === s) return@post
             surface = s
-            dropPending()
             releaseCodec()
-            needKey = true
             if (s != null) askKeyframe(force = true)
         }
     }
@@ -162,24 +218,14 @@ class VideoDecoder(
         if (!handler.post { onPacket(p) }) p.finish(confirm = false)
     }
 
-    private fun dropPending(confirm: Boolean = true) {
-        while (pending.isNotEmpty()) pending.removeFirst().finish(confirm)
-        pendingBytes = 0
-    }
-
     /** 会话断了重连：之前排队的帧属于旧会话，丢掉（不再确认），从关键帧重新开始 */
     fun resetStream() {
-        handler.post {
-            dropPending(confirm = false)
-            releaseCodec()
-            needKey = true
-        }
+        handler.post { releaseCodec(confirm = false) }
     }
 
     fun release() {
         handler.post {
             released = true
-            dropPending()
             releaseCodec()
             thread.quitSafely()
         }
@@ -193,6 +239,12 @@ class VideoDecoder(
         }
     }
 
+    /** 滑动结束后手机可能停发画面，不能只靠下一个增量帧触发重试。 */
+    private fun retryKeyframe() {
+        handler.removeCallbacks(retryTask)
+        handler.postDelayed(retryTask, 750)
+    }
+
     private fun onPacket(p: VideoPacket) {
         if (released || surface?.isValid != true || rejected(p.codec)) {
             p.finish()
@@ -202,8 +254,8 @@ class VideoDecoder(
         val changed = c == null || codec == null || c.first != p.codec || (p.key && (c.second != p.width || c.third != p.height))
         if (changed) {
             if (!p.key) {
+                pending.clear()
                 p.finish()
-                needKey = true
                 askKeyframe()
                 return
             }
@@ -216,48 +268,33 @@ class VideoDecoder(
                 return
             }
         }
-        if (needKey) {
-            if (!p.key) {
-                p.finish()
-                askKeyframe()
-                return
-            }
-            needKey = false
-        }
         val arrivalNs = System.nanoTime()
         val synced = sync.enabled
+        val waiting = pending.needKey
+        if (!pending.offer(p, synced)) {
+            if (!waiting) {
+                Log.w(TAG, "decoder is behind (${pending.size} frames queued), resuming at a keyframe")
+                retryKeyframe()
+            }
+            askKeyframe()
+            return
+        }
+        if (waiting) handler.removeCallbacks(retryTask)
         if (synced) sync.onVideo(p.ptsUs, arrivalNs, decodeAvgNs)
         p.decodeDeadlineNs = arrivalNs + 500_000_000L
-        pending.addLast(p)
-        pendingBytes += p.length
         startup?.input(p.length)
         // 连一个空闲输入槽都不给的解码器，不能等到 queueInputBuffer 后才开始计时。
         if (watchdog.input(SystemClock.elapsedRealtime()) && !watching) {
             watching = handler.postDelayed(watchTask, DecodeWatchdog.PROBE_MS)
         }
-        if (pending.size > (if (synced) MAX_SYNC_PENDING else MAX_PENDING) || pendingBytes > MAX_PENDING_BYTES) {
-            // 解码器卡住了：丢掉排队的帧，等下一个关键帧
-            Log.w(TAG, "decoder is not keeping up (${pending.size} frames queued), waiting for a keyframe")
-            if (watchdog.overflow(p.codec)) {
-                fail("repeated queue overflow")
-            } else {
-                dropPending()
-                releaseCodec(keepOverflow = true)
-                needKey = true
-                askKeyframe(force = true)
-            }
-            return
-        }
-        if (synced) p.ack()
         feed()
     }
 
     private fun feed() {
         val mc = codec ?: return
-        while (pending.isNotEmpty() && freeInputs.isNotEmpty() && decoding.size < MAX_PENDING) {
+        while (pending.size > 0 && freeInputs.isNotEmpty()) {
             if (sync.enabled && waitForAudio(pending.first())) return
             val p = pending.removeFirst()
-            pendingBytes -= p.length
             val idx = freeInputs.removeFirst()
             try {
                 val buf: ByteBuffer = mc.getInputBuffer(idx) ?: throw IllegalStateException("no input buffer")
@@ -266,7 +303,7 @@ class VideoDecoder(
                     throw IllegalStateException("frame of ${p.length} bytes doesn't fit the ${buf.capacity()} byte input buffer")
                 }
                 buf.put(p.data, p.offset, p.length)
-                decoding[p.ptsUs] = System.nanoTime()
+                decodeTimes[p.ptsUs] = System.nanoTime()
                 mc.queueInputBuffer(idx, 0, p.length, p.ptsUs, if (p.key) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
             } catch (e: Exception) {
                 Log.w(TAG, "can't queue a frame: $e")
@@ -296,17 +333,15 @@ class VideoDecoder(
     private fun fail(why: String) {
         val failed = config?.first ?: return
         releaseCodec()
-        dropPending()
-        needKey = true
         decoderFailed(failed, why)
     }
 
     private fun decoderFailed(failed: Codec, why: String) {
-        needKey = true
         if (released || surface?.isValid != true) return
         onError(failed, why)
         // 回退时设置先于关键帧请求；H.264 没有下一档，限制坏流的重试频率。
-        if (failed == Codec.H264) handler.postDelayed(retryTask, 750) else askKeyframe(force = true)
+        if (failed != Codec.H264) askKeyframe(force = true)
+        retryKeyframe()
     }
 
     /** 只在 AV1 启动时取极小的缩略图，不存储、不上传。PixelCopy 不可用时只依赖解码进度。 */
@@ -344,8 +379,7 @@ class VideoDecoder(
     }
 
     private fun configure(p: VideoPacket): Boolean {
-        dropPending()
-        releaseCodec(keepOverflow = true)
+        releaseCodec()
         val s = surface ?: return false
         // MediaFormat(MediaFormat) is API 29+. Build both variants from the
         // same recipe so Android 7–9 never calls that constructor.
@@ -409,7 +443,8 @@ class VideoDecoder(
         return false
     }
 
-    private fun releaseCodec(keepOverflow: Boolean = false) {
+    private fun releaseCodec(confirm: Boolean = true) {
+        pending.clear(confirm)
         handler.removeCallbacks(feedTask)
         feedAtNs = Long.MAX_VALUE
         handler.removeCallbacks(watchTask)
@@ -418,8 +453,8 @@ class VideoDecoder(
         startup = null
         samplePending = false
         watching = false
-        watchdog.reset(keepOverflow)
-        decoding.clear()
+        watchdog.reset()
+        decodeTimes.clear()
         decodeAvgNs = 0
         if (active != null) {
             active = null
@@ -444,7 +479,7 @@ class VideoDecoder(
             if (codec !== this@VideoDecoder.codec) return
             try {
                 val now = System.nanoTime()
-                decoding.remove(info.presentationTimeUs)?.let { sent ->
+                decodeTimes.remove(info.presentationTimeUs)?.let { sent ->
                     val elapsed = (now - sent).coerceIn(0, 500_000_000)
                     decodeAvgNs = if (decodeAvgNs == 0L) elapsed else decodeAvgNs + (elapsed - decodeAvgNs) / 10
                     val a = active
@@ -481,30 +516,27 @@ class VideoDecoder(
 
     companion object {
         private const val TAG = "airhand"
-        private const val MAX_PENDING = 12
-        private const val MAX_SYNC_PENDING = 120
-        private const val MAX_PENDING_BYTES = 32 * 1024 * 1024
 
         /** [onStats] 最多多久报一次 */
         private const val STATS_EVERY_MS = 500L
 
         /** 从关键帧里取出参数集，作为 csd-0 / csd-1（有的解码器只认这种方式） */
         fun csd(p: VideoPacket): List<ByteArray> {
-            if (p.codec == Codec.AV1) return emptyList() // OBU，不是 Annex-B
-            val nals = AnnexB.split(p.data, p.offset, p.length)
+            fun split() = AnnexB.split(p.data, p.offset, p.length)
             val start = byteArrayOf(0, 0, 0, 1)
             fun nal(r: IntRange) = start + p.data.copyOfRange(r.first, r.last + 1)
             return when (p.codec) {
                 Codec.H264 -> {
+                    val nals = split()
                     val sps = nals.firstOrNull { (p.data[it.first].toInt() and 0x1f) == 7 }
                     val pps = nals.firstOrNull { (p.data[it.first].toInt() and 0x1f) == 8 }
                     if (sps != null && pps != null) listOf(nal(sps), nal(pps)) else emptyList()
                 }
                 Codec.H265 -> {
-                    val ps = nals.filter { ((p.data[it.first].toInt() shr 1) and 0x3f) in 32..34 }
+                    val ps = split().filter { ((p.data[it.first].toInt() shr 1) and 0x3f) in 32..34 }
                     if (ps.size >= 3) listOf(ps.fold(ByteArray(0)) { acc, r -> acc + nal(r) }) else emptyList()
                 }
-                Codec.AV1 -> emptyList()
+                Codec.AV1, Codec.AV1_HIGH -> emptyList() // OBU，不是 Annex-B
             }
         }
 
@@ -516,7 +548,7 @@ class VideoDecoder(
 
         /** 解码各种格式用的解码器：硬件优先，跳过只能用于加密 / 隧道播放的 */
         private val decoders: Map<Codec, Decoder?> by lazy {
-            Codec.entries.associateWith { c ->
+            Codec.ANDROID.associateWith { c ->
                 val all = infos.mapNotNull { i ->
                     if (i.isEncoder) return@mapNotNull null
                     val type = i.supportedTypes.firstOrNull { it.equals(c.mime, ignoreCase = true) } ?: return@mapNotNull null
