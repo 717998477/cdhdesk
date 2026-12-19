@@ -98,6 +98,7 @@ fn commands() -> Vec<(Value, Command)> {
                 ],
                 at: None,
                 wat: None,
+                probe: None,
             },
         ),
         (

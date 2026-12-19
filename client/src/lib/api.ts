@@ -717,6 +717,9 @@ export type MouseButton = "left" | "right" | "middle" | "back" | "forward";
 
 export type TouchPhase = "down" | "move" | "up" | "cancel";
 
+/** 界面主线程自己量的卡顿数（0.6.26 探针，见 lib/probe.ts）：随输入命令捎给控制端，显示在 ctlw: 行 */
+export interface UiProbe { raf: number; tlag: number; long: number; pgap: number; hid: number }
+
 /** 与 airhand_proto::session::InputEvent 对应（以 type 区分） */
 export type InputEvent =
   /** 移到这个位置（0..1，相对第 stream 路画面；第 0 路不写） */
@@ -751,7 +754,7 @@ export type InputEvent =
 
 /** 对会话的操作，与 airhand_link::controller::Command 对应（JSON 以 cmd 区分） */
 export type Command =
-  | { cmd: "input"; sid: number; events: InputEvent[]; at?: number; wat?: number }
+  | { cmd: "input"; sid: number; events: InputEvent[]; at?: number; wat?: number; probe?: UiProbe }
   | { cmd: "settings"; sid: number; settings: QualitySettings }
   /** 请被控端马上给第 stream 路画面编一个关键帧（不写是第 0 路） */
   | { cmd: "keyframe"; sid: number; stream?: number }

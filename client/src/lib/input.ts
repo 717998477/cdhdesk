@@ -45,6 +45,7 @@
 // 指针锁定、设备像素比例都按画面所在的窗口算（element.ownerDocument），不是主窗口的。
 import type { InputEvent, MouseButton, MouseMode } from "./api";
 import { LocalCursor } from "./cursor.ts";
+import { pointerEvent } from "./probe.ts";
 import { isPasteKey } from "./files.ts";
 import { pageFullscreen } from "./keyboard-lock.ts";
 
@@ -564,6 +565,7 @@ export class RemoteInput {
     });
     on("pointerleave", e => { if (e.pointerType === "mouse") this.cursor.leave(); });
     on("pointermove", e => {
+      pointerEvent();
       if (!this._interactive) return;
       const down = this.captionPress;
       if (down) {

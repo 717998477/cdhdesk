@@ -62,6 +62,7 @@ import { ConnectionAttempt } from "./connection-attempt";
 import { extensionResolution, oriented, type ExtensionChoice, type Orientation } from "./connection-form";
 import { watchLocalScreen } from "./local-screen";
 import { RemoteInput } from "./input";
+import { uiProbe } from "./probe";
 import type { Cursor, CursorShape } from "./cursor";
 import type { ShortcutMode } from "./keyboard-lock";
 import { gamepads, MAX_PADS, type GamepadTarget } from "./gamepad";
@@ -480,7 +481,7 @@ export class RemoteSession implements GamepadTarget {
           if (!events.some((e) => e.type === "releaseAll")) return;
           events = [{ type: "releaseAll" }];
         }
-        if (this.sid !== null) this.command({ cmd: "input", sid: this.sid, events, at: Date.now() });
+        if (this.sid !== null) this.command({ cmd: "input", sid: this.sid, events, at: Date.now(), probe: uiProbe() });
       },
       locate,
     );

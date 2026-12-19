@@ -218,6 +218,9 @@ pub enum Command {
         /// 控制台 Worker 真正交给 WebSocket 的时刻（Unix 毫秒）：同上
         #[serde(default)]
         wat: Option<u64>,
+        /// 控制台界面主线程自己量的卡顿数（rAF 间隔、定时器迟到等，见 crate::probe::UiProbe）
+        #[serde(default)]
+        probe: Option<crate::probe::UiProbe>,
     },
     Settings {
         sid: u32,
@@ -848,8 +851,10 @@ impl ControllerService {
                 events,
                 at,
                 wat,
+                probe,
             } => {
                 crate::probe::note_input_times(at, wat);
+                crate::probe::note_ui_probe(probe);
                 return self.input(sid, queue::input(events));
             }
             Command::Settings { sid, settings } => {

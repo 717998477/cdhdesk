@@ -731,7 +731,7 @@ pub(super) async fn run(
             crate::trace::line(
                 "ctlw",
                 format!(
-                    "队列排入 {} 条，写任务取走 {} 条（{} 字节）｜丢弃 {} 条（{} 个事件）｜等队列 {} ms｜界面给输入的相邻最长间隔 {} ms｜取走时队列里最久的排了 {} ms｜主线程发出→入队 最长 {} ms｜Worker 发出→入队 最长 {} ms｜写 QUIC {} 帧 {} 字节 用时 {} ms（最长 {} ms）｜队列还剩 {} 条｜{}｜中转 RTT {} ms cwnd {} 丢 {} 拥塞 {}",
+                    "队列排入 {} 条，写任务取走 {} 条（{} 字节）｜丢弃 {} 条（{} 个事件）｜等队列 {} ms｜界面给输入的相邻最长间隔 {} ms｜取走时队列里最久的排了 {} ms｜主线程发出→入队 最长 {} ms｜Worker 发出→入队 最长 {} ms｜界面主线程 rAF 最长间隔 {} ms｜界面定时器迟到最长 {} ms｜界面长任务最长 {} ms｜pointermove 间隔最长 {} ms｜hidden {} 次｜界面线程阻塞最长 {} ms｜写 QUIC {} 帧 {} 字节 用时 {} ms（最长 {} ms）｜队列还剩 {} 条｜{}｜中转 RTT {} ms cwnd {} 丢 {} 拥塞 {}",
                     p.queued,
                     p.taken,
                     p.taken_bytes,
@@ -742,6 +742,12 @@ pub(super) async fn run(
                     p.oldest_max,
                     p.main_age_max,
                     p.worker_age_max,
+                    p.ui_raf_max,
+                    p.ui_tlag_max,
+                    p.ui_long_max,
+                    p.ptr_gap_max,
+                    p.ui_hidden,
+                    p.ui_lag_max,
                     p.wr_frames,
                     p.wr_bytes,
                     p.wr_ms,

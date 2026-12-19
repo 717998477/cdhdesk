@@ -223,6 +223,7 @@ async fn connection(tcp: TcpStream, gate: Arc<Gate>, app: AppHandle) {
         .with(|m| future::ready(Ok::<_, tungstenite::Error>(to_tungstenite(m))))
         .map(|m| m.map(from_tungstenite));
     info!("console connected");
+    ui_lag_probe(app.clone());
     tokio::select! {
         r = console::serve(socket, setup) => match r {
             Ok(()) => info!("console disconnected"),
@@ -235,6 +236,27 @@ async fn connection(tcp: TcpStream, gate: Arc<Gate>, app: AppHandle) {
         _ = relays.wait_for(|list| !list.iter().any(|r| r.server == choice.server && r.fingerprint == choice.fingerprint)),
             if relay.is_some() => info!("the selected relay changed"),
     }
+}
+
+/// 探针（0.6.26）：量界面线程（tao 的消息循环、WebView2 的宿主线程，`run_on_main_thread` 的闭包都在这跑）
+/// 有没有被堵住：每 100 ms 往主线程丢一个闭包，记从丢出到真正执行的间隔，最大值进
+/// `airhand_link::probe::CTL_UI_LAG_MAX`，随下一条控制端 `ctlw:` 行打出来。每条控制台连接一个。
+fn ui_lag_probe(app: AppHandle) {
+    use std::sync::atomic::Ordering::Relaxed;
+    tauri::async_runtime::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_millis(100));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tick.tick().await;
+            let issued = airhand_link::probe::unix_ms();
+            let _ = app.run_on_main_thread(move || {
+                let waited = airhand_link::probe::unix_ms().saturating_sub(issued);
+                if waited < 600_000 {
+                    airhand_link::probe::CTL_UI_LAG_MAX.fetch_max(waited, Relaxed);
+                }
+            });
+        }
+    });
 }
 
 #[cfg(any(windows, target_os = "linux"))]
