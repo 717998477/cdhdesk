@@ -6,6 +6,7 @@
 //! 文件句柄就是 [`DiskMsg::Open`] 返回的编号（[`DiskMsg::Close`] 关掉）；目录也照样开一个（WinFsp 要先 open
 //! 再列）。目录的条目列表平时不用缓存，`read_directory` 第一次被调用时整份填进 `DirBuffer` 交给 WinFsp。
 
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
@@ -45,7 +46,12 @@ const DEPTH: usize = 32;
 /// 攒到这个窗口再让 `write` 等，前后连续的块就能一起在路上跑。
 // 一次攒这么多块（8 块 1MiB = 8MiB 一个来回）：64MiB 那种大批在一条大块通道上排队，
 // 只要有一帧晚到就是十几秒没回答、整批超时、文件静默缺块
-const WRITE_WINDOW: usize = 32 * 1024 * 1024;
+// 0.6.28：32 → 48MiB——同一批还在路上时下一批就能凑够、先发出去（见 WRITE_PIPE）
+const WRITE_WINDOW: usize = 48 * 1024 * 1024;
+
+/// 同一条背写线程同时允许几批在路上（0.6.28）。以前一条线程发完一批要等整批回答才凑下一批：
+/// 一个文件只落一条线程，批与批之间链路是空的（实测 ~83–90 MB/s，比双栏互传的 900+ Mbps 慢一截）
+const WRITE_PIPE: usize = 2;
 
 /// 背写线程收到第一块之后先等这么久，把这一瞬间攒下来的块凑成一批一起发（一批就是一个来回）。
 /// Windows 一块只有 1 MiB，一个来回 27 ms 就只有 300 Mbps；凑满 32 块就是一个来回 32 MiB
@@ -62,7 +68,9 @@ const WRITE_THREADS: usize = 4;
 
 /// 一次读拆成多大的小块并发去要。一块 1MiB 单独发回来要 178ms（实测，折下来才 5.5MB/s），
 /// 拆成 4 块 256KiB 一起要，回来的是同样多字节但几个请求同时在跑
-const READ_CHUNK: usize = 256 * 1024;
+// 0.6.28：256 → 512KiB（协议上限 READ_MAX = 1MiB）：同样一段 4MiB 只要 8 条请求，
+// 大块通道上的帧数少一半、一批能多搬一倍
+const READ_CHUNK: usize = 512 * 1024;
 /// 一次多取最多几块（8MiB）：来回一次能搬多少由它和 RTT 决定。大文件顺序读时 span 会一路涨到这里，
 /// 路上同时在跑的请求就多了（被控端 `MAX_OPS` 是 32，DEPTH 也是 32，对得上）
 // 一次最多抓 8 块（2MiB）：32 块 8MiB 那种突发会把大块通道排满，画面的帧就排在后面了
@@ -73,6 +81,10 @@ const LOGGED_OPS: usize = 200;
 
 /// 一次读写等了多久还没回来就记一行（正常的局域网来回是几毫秒）
 const SLOW_OP: Duration = Duration::from_millis(500);
+
+/// 删东西时第一次最多等对面多久（0.6.28）：正常几十毫秒就删好了；被控端杀毒/索引扣着刚写的大文件时
+/// 与其干等 10 秒超时两次，不如 1.5 秒没回就先跟资源管理器说删好了、交给后台接着删
+const REMOVE_WAIT: Duration = Duration::from_millis(1500);
 
 /// 已经记了多少次读写
 static DATA_OPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -213,7 +225,7 @@ pub struct Handle {
     closed: AtomicBool,
     /// 写背写（只有可写的文件才有）：顺序写进来的块先攒着，不一条一条等来回
     write: Option<Arc<HandleWrite>>,
-    /// 上一次多取的那一段（最多 1MiB）：调用方一次只要 256KiB，只发一条就永远是一个来回一条，
+    /// 上一次多取的那一段（最多 4MiB）：调用方一次只要 256KiB，只发一条就永远是一个来回一条，
     /// 实测 45ms 一条、5.5MB/s；多取 4 块一起发，后面的读直接用这里的
     readahead: Mutex<Option<Readahead>>,
     /// 下一段取几块：顺序读时一段一段翻倍（2 → 4 → 8），随机读（图标、小文件）就停在 2 块
@@ -295,10 +307,33 @@ impl WriteBack {
         for lane in 0..WRITE_THREADS {
             let (tx, rx) = mpsc::channel::<Job>();
             txs.push(Mutex::new(tx));
+            // 这条线程上同时有几批在路上（最多 WRITE_PIPE）：一批发出去之后不等它回答，接着攒下一批
+            let gate: Arc<(Mutex<usize>, std::sync::Condvar)> = Arc::new((
+                Mutex::new(0usize),
+                std::sync::Condvar::new(),
+            ));
             let _ = std::thread::Builder::new()
                 .name(format!("disk-writeback-{lane}"))
                 .spawn(move || {
-                while let Ok(first) = rx.recv() {
+                loop {
+                    // 先等到有空位再攒批（等的时候后面的块先攒在通道里，一次凑满 24 块）
+                    {
+                        let (lock, cv) = &*gate;
+                        let mut slots = lock.lock().unwrap();
+                        while *slots >= WRITE_PIPE {
+                            slots = cv.wait(slots).unwrap();
+                        }
+                        *slots += 1;
+                    }
+                    let first = match rx.recv() {
+                        Ok(j) => j,
+                        Err(_) => {
+                            let (lock, cv) = &*gate;
+                            *lock.lock().unwrap() -= 1;
+                            cv.notify_all();
+                            break;
+                        }
+                    };
                     let mut jobs = vec![first];
                     // 攒一小会儿：调用方一块一块地给，等不到就直接发（别把小块写拖成慢的）
                     let until = std::time::Instant::now() + WRITE_LINGER;
@@ -314,6 +349,11 @@ impl WriteBack {
                         }
                     }
                     let n = jobs.len();
+                    // 发这一批（等回答、重试、记账、收尾）放出去做：这边马上回去攒下一批
+                    let gate_done = gate.clone();
+                    let _ = std::thread::Builder::new()
+                        .name("disk-writebatch".into())
+                        .spawn(move || {
                     let bytes: usize = jobs.iter().map(|j| j.data.len()).sum();
                     let msgs = |jobs: &[Job]| -> Vec<DiskMsg> {
                         jobs.iter()
@@ -381,6 +421,10 @@ impl WriteBack {
                             jobs[0].offset
                         ));
                     }
+                    let (lock, cv) = &*gate_done;
+                    *lock.lock().unwrap() -= 1;
+                    cv.notify_all();
+                        });
                 }
                 });
         }
@@ -405,6 +449,11 @@ pub struct RemoteFs {
     free: u64,
     /// 写背写：一个线程管所有句柄的积压写
     wb: Arc<WriteBack>,
+    /// 已经跟资源管理器说"删好了"、其实被控端还没删完的路径（wire 写法）。
+    /// 被控端刚写完的大文件常被杀毒/索引扣住，`remove_file` 会卡十几到几十秒（0.6.27 日志：
+    /// Remove 20 秒超时、文件 40–90 秒后才消失）。这期间列目录/看属性/打开都当它不存在，
+    /// 后台线程每 1.5 秒再叫对面删一次；用户重新写这个路径时撤销登记
+    deleting: Arc<Mutex<HashSet<String>>>,
 }
 
 fn nt(status: i32) -> FspError {
@@ -532,8 +581,95 @@ impl RemoteFs {
         r.ok_or_else(|| nt(STATUS_IO_TIMEOUT))
     }
 
+    /// 这条路径是不是正在后台等着对面删
+    fn is_deleting(&self, path: &str) -> bool {
+        self.deleting
+            .lock()
+            .map(|s| s.contains(path))
+            .unwrap_or(false)
+    }
+
+    /// 用户又碰了这条路径（新建 / 打开写）：它不再是"等着删"的了，后台也不再删它
+    fn undelete(&self, path: &str) {
+        if let Ok(mut s) = self.deleting.lock() {
+            s.remove(path);
+        }
+    }
+
+    /// 登记一条"对面还没删完"的路径，起个后台线程每隔 1.5 秒再叫对面删一次，删掉（或发现没了）就撤销登记
+    fn remove_in_background(&self, path: String) {
+        if let Ok(mut s) = self.deleting.lock() {
+            s.insert(path.clone());
+        }
+        let disk = self.disk.clone();
+        let deleting = self.deleting.clone();
+        let _ = std::thread::Builder::new()
+            .name("disk-rm-retry".into())
+            .spawn(move || {
+                let started = std::time::Instant::now();
+                loop {
+                    std::thread::sleep(Duration::from_millis(1500));
+                    let still = deleting.lock().map(|s| s.contains(&path)).unwrap_or(false);
+                    if !still {
+                        return; // 用户又写回这个路径了
+                    }
+                    let r = disk.call_blocking_within(
+                        DiskMsg::Remove { req: 0, path: path.clone(), dir: false },
+                        CALL_TIMEOUT,
+                    );
+                    match r {
+                        Ok(DiskMsg::Reply { error: None, .. }) => {
+                            if let Ok(mut s) = deleting.lock() {
+                                s.remove(&path);
+                            }
+                            log_disk(&format!(
+                                "Remove → 后台删好了 {path}（等了 {} ms）",
+                                started.elapsed().as_millis()
+                            ));
+                            return;
+                        }
+                        Ok(DiskMsg::Reply { error: Some(DiskError::NotFound), .. }) => {
+                            if let Ok(mut s) = deleting.lock() {
+                                s.remove(&path);
+                            }
+                            log_disk(&format!(
+                                "Remove → 后台看已经没了 {path}（等了 {} ms）",
+                                started.elapsed().as_millis()
+                            ));
+                            return;
+                        }
+                        Ok(DiskMsg::Reply { error: Some(e), .. }) => {
+                            if let Ok(mut s) = deleting.lock() {
+                                s.remove(&path);
+                            }
+                            log_disk(&format!(
+                                "Remove → 后台删不掉 {path}：{e:?}（等了 {} ms）",
+                                started.elapsed().as_millis()
+                            ));
+                            return;
+                        }
+                        _ => {
+                            if started.elapsed() > Duration::from_secs(300) {
+                                if let Ok(mut s) = deleting.lock() {
+                                    s.remove(&path);
+                                }
+                                log_disk(&format!(
+                                    "Remove → 后台等了 5 分钟对面还没删掉 {path}，不管了"
+                                ));
+                                return;
+                            }
+                        }
+                    }
+                }
+            });
+    }
+
     /// 看一项东西（`path` 是发过去的写法，`"C:/Users"`）
     fn stat_wire(&self, path: &str) -> winfsp::Result<DiskEntry> {
+        // 已经在后台等着对面删掉的路径：当它不存在（不然资源管理器刷新一下又冒出来）
+        if self.is_deleting(path) {
+            return Err(nt(STATUS_OBJECT_NAME_NOT_FOUND));
+        }
         match self.call(DiskMsg::Stat {
             req: 0,
             path: path.to_string(),
@@ -715,6 +851,14 @@ impl FileSystemContext for RemoteFs {
                     | DELETE)
                 != 0;
         let wire = self.wire(&path);
+        if self.is_deleting(&wire) {
+            if write {
+                // 用户又要写它（重新复制一份）：撤销"等着删"
+                self.undelete(&wire);
+            } else {
+                return Err(nt(STATUS_OBJECT_NAME_NOT_FOUND));
+            }
+        }
         let (id, entry) = match self.call(DiskMsg::Open {
             req: 0,
             path: wire.clone(),
@@ -805,6 +949,8 @@ impl FileSystemContext for RemoteFs {
         let dir = file_attributes & FILE_ATTRIBUTE_DIRECTORY != 0
             || create_options & FILE_DIRECTORY_FILE != 0;
         let wire = self.wire(&path);
+        // 同名的旧文件要是在后台等着删，现在用户重新建了：不再删它（后台线程会自己退）
+        self.undelete(&wire);
         let (id, entry) = match self.call(DiskMsg::Open {
             req: 0,
             path: wire.clone(),
@@ -857,23 +1003,40 @@ impl FileSystemContext for RemoteFs {
         if deleting {
             context.closed.store(true, Ordering::SeqCst);
             self.disk.close_handle(context.id);
-            let mut result = self.simple(DiskMsg::Remove {
-                req: 0,
-                path: context.path.clone(),
-                dir: context.dir,
-            });
+            let path = context.path.clone();
+            let dir = context.dir;
+            // 先短等（1.5 秒）而不是一上来等 10 秒：对面杀毒扣着的时候不能把资源管理器干等 20 秒
+            let mut result = self
+                .disk
+                .call_blocking_within(DiskMsg::Remove { req: 0, path: path.clone(), dir }, REMOVE_WAIT);
             // 对面刚关句柄那一会儿可能还没落地：等一下再试一次
             if result.is_err() {
                 std::thread::sleep(Duration::from_millis(60));
-                result = self.simple(DiskMsg::Remove {
-                    req: 0,
-                    path: context.path.clone(),
-                    dir: context.dir,
-                });
+                result = self.disk.call_blocking_within(
+                    DiskMsg::Remove { req: 0, path: path.clone(), dir },
+                    REMOVE_WAIT,
+                );
             }
-            match &result {
-                Ok(_) => log_disk(&format!("Remove → 删好了 {}", context.path)),
-                Err(e) => log_disk(&format!("Remove → 删不掉 {}：{e:?}", context.path)),
+            let timed_out = matches!(result, Err(CallFail::Timeout));
+            match result {
+                Ok(DiskMsg::Reply { error: None, .. }) => {
+                    self.undelete(&path);
+                    log_disk(&format!("Remove → 删好了 {path}"));
+                }
+                Ok(DiskMsg::Reply { error: Some(e), .. }) => {
+                    log_disk(&format!("Remove → 删不掉 {path}：{e:?}"));
+                }
+                _ if timed_out && !dir => {
+                    // 对面（被控端）还没删完：资源管理器这边先当删好了，后台接着叫它删
+                    log_disk(&format!(
+                        "Remove → {} 还在被对面占着（等了 {}ms 没删完），先当删好了，后台接着删",
+                        path,
+                        REMOVE_WAIT.as_millis()
+                    ));
+                    self.remove_in_background(path);
+                }
+                Err(e) => log_disk(&format!("Remove → 删不掉 {path}：{e:?}")),
+                Ok(_) => log_disk(&format!("Remove → 删不掉 {path}：回答不对")),
             }
         }
     }
@@ -987,6 +1150,10 @@ impl FileSystemContext for RemoteFs {
                 if let Some(p) = pattern
                     && !matches(&String::from_utf16_lossy(p.as_slice()), &entry.name)
                 {
+                    continue;
+                }
+                // 后台等着对面删掉的条目：先不列出来
+                if self.is_deleting(&format!("{}/{}", context.path, entry.name)) {
                     continue;
                 }
                 if !Self::write_entry(&lock, &entry.name, entry) {
@@ -1403,6 +1570,7 @@ fn mount_one(
         size: root.size,
         free: root.free,
         wb: Arc::new(WriteBack::new()),
+        deleting: Arc::new(Mutex::new(HashSet::new())),
     };
     let thread = std::thread::Builder::new()
         .name(format!("winfsp {mount_letter}"))

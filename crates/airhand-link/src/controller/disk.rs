@@ -60,9 +60,31 @@ impl DiskClient {
         )
     }
 
-    /// 关掉一个句柄（不等回答，WinFsp 关文件时不能等）
+    /// 关掉一个句柄（不等回答，WinFsp 关文件时不能等）。
+    /// 以前通道满了 `try_send` 直接把 Close 丢掉：对面的句柄就一直开着，后面的删除被共享冲突拦住/超时，
+    /// 资源管理器里就是"第一次删不掉、第二次才删掉"。现在满了先等一小会儿空位，实在塞不进去再起线程等
     pub fn close_handle(&self, id: u32) {
-        let _ = self.tx.try_send(DiskMsg::Close { id });
+        let t0 = std::time::Instant::now();
+        let mut msg = DiskMsg::Close { id };
+        loop {
+            match self.tx.try_send(msg) {
+                Ok(()) => return,
+                Err(mpsc::error::TrySendError::Closed(_)) => return,
+                Err(mpsc::error::TrySendError::Full(back)) => {
+                    if t0.elapsed() > Duration::from_secs(2) {
+                        let tx = self.tx.clone();
+                        let _ = std::thread::Builder::new()
+                            .name("disk-close".into())
+                            .spawn(move || {
+                                let _ = tx.blocking_send(back);
+                            });
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                    msg = back;
+                }
+            }
+        }
     }
 
     /// 被控端的回答：交给等着的那个请求（没有人在等的丢掉）
@@ -80,7 +102,17 @@ impl DiskClient {
     }
 
     /// 同 [`Self::call`]，但说清楚是发不出去还是没人回答（诊断日志要）
-    pub async fn call_reason(&self, mut msg: DiskMsg) -> Result<DiskMsg, CallFail> {
+    pub async fn call_reason(&self, msg: DiskMsg) -> Result<DiskMsg, CallFail> {
+        self.call_reason_within(msg, CALL_TIMEOUT).await
+    }
+
+    /// 同 [`Self::call_reason`]，但这次最多等 `wait`。删大文件时先短等一会儿：
+    /// 被控端杀毒/索引扣着刚写的大文件时 remove_file 会卡几十秒，不能让资源管理器跟着干等 10 秒超时两次
+    pub async fn call_reason_within(
+        &self,
+        mut msg: DiskMsg,
+        wait: Duration,
+    ) -> Result<DiskMsg, CallFail> {
         let req = self.next.fetch_add(1, Ordering::Relaxed);
         msg = match msg {
             DiskMsg::Roots { .. } => DiskMsg::Roots { req },
@@ -141,7 +173,7 @@ impl DiskClient {
             self.pending.lock().unwrap().remove(&req);
             return Err(CallFail::Closed);
         }
-        match timeout(CALL_TIMEOUT, orx).await.ok().and_then(Result::ok) {
+        match timeout(wait, orx).await.ok().and_then(Result::ok) {
             Some(m) => Ok(m),
             None => {
                 self.pending.lock().unwrap().remove(&req);
@@ -158,6 +190,11 @@ impl DiskClient {
     /// 同 [`Self::call_blocking`]，但失败时说是哪一种失败（反向共享的日志要）
     pub fn call_blocking_reason(&self, msg: DiskMsg) -> Result<DiskMsg, CallFail> {
         self.rt.block_on(self.call_reason(msg))
+    }
+
+    /// 同步地发一个请求，这次最多等 `wait`（[`Self::call_blocking_reason`] 的短超时版本）
+    pub fn call_blocking_within(&self, msg: DiskMsg, wait: Duration) -> Result<DiskMsg, CallFail> {
+        self.rt.block_on(self.call_reason_within(msg, wait))
     }
 
     /// 一次发好几条、一起等（顺序和传进来的一样）。挂成盘符后读写大文件时用：一条来回要等十几毫秒，

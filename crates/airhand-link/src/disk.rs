@@ -41,6 +41,24 @@ pub fn shared() -> Vec<ShareRoot> {
     SHARED.read().unwrap().clone()
 }
 
+/// 请求在日志里的名字（回答返回空：回答不走这里）
+fn op_name(msg: &DiskMsg) -> &'static str {
+    match msg {
+        DiskMsg::Roots { .. } => "Roots",
+        DiskMsg::Stat { .. } => "Stat",
+        DiskMsg::List { .. } => "List",
+        DiskMsg::Open { .. } => "Open",
+        DiskMsg::Close { .. } => "Close",
+        DiskMsg::Read { .. } => "Read",
+        DiskMsg::Write { .. } => "Write",
+        DiskMsg::Truncate { .. } => "Truncate",
+        DiskMsg::Rename { .. } => "Rename",
+        DiskMsg::Remove { .. } => "Remove",
+        DiskMsg::Mkdir { .. } => "Mkdir",
+        _ => "",
+    }
+}
+
 /// 同时最多做这么多个磁盘操作（多的排队）。控制端现在 4 条背写线程、一批最多 24 块，
 /// 32 这个数会让后两批在原地等前一排，抬到 64 才跟得上
 const MAX_OPS: usize = 64;
@@ -125,6 +143,8 @@ impl Disk {
                 return;
             };
             let work = inner.clone();
+            let started = std::time::Instant::now();
+            let what = op_name(&msg);
             // 一条磁盘请求出意外不能把整程序带走：兜住、记下来、这条请求不回话
             let reply = tokio::task::spawn_blocking(move || {
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work.run(msg)))
@@ -135,6 +155,20 @@ impl Disk {
             })
             .await
             .unwrap_or(None);
+            // 慢操作记一行（被控端的 stream.log）：Remove 拖了十几秒，到底是本机磁盘/杀毒把它扣住了，
+            // 还是请求没送到——到被控端日志里一看这一行就知道
+            let took = started.elapsed();
+            let limit = if matches!(what, "Read" | "Write") {
+                Duration::from_millis(3000)
+            } else {
+                Duration::from_millis(800)
+            };
+            if !what.is_empty() && took >= limit {
+                crate::trace::line(
+                    "disk",
+                    format!("{what} 在本机做了 {} ms", took.as_millis()),
+                );
+            }
             if let Some(mut reply) = reply {
                 // 下游排满了就等一下再交：丢一个回答，对面就卡在那儿等它
                 while let Some(back) = inner.try_send(reply) {
