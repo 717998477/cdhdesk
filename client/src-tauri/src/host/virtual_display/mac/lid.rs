@@ -11,7 +11,6 @@ use objc2::runtime::{NSObjectProtocol, ProtocolObject};
 use objc2_app_kit::{
     NSWorkspace, NSWorkspaceScreensDidSleepNotification, NSWorkspaceScreensDidWakeNotification,
 };
-use objc2_core_graphics::{CGDirectDisplayID, CGDisplayIsAsleep};
 use objc2_foundation::{NSNotification, NSNotificationCenter};
 use tracing::warn;
 
@@ -122,8 +121,7 @@ impl Watch {
     }
 
     /// 也管订阅之前已经熄屏、错过通知的情况。查询期间可能已经收到合盖通知，不能用旧结果重新布防。
-    pub(super) fn sample(&self, builtin: CGDirectDisplayID) {
-        let asleep = CGDisplayIsAsleep(builtin);
+    pub(super) fn sample(&self, asleep: bool) {
         let mut w = HUB.wants.lock().unwrap();
         if w.ready && (w.standby_asleep.is_some() || macos::lid_state() == Some(false)) {
             w.standby_asleep = Some(asleep);

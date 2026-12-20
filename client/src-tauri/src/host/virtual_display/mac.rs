@@ -15,8 +15,8 @@
 //!   显示器列表里也没有它（镜像的显示器不算，见 `macos::displays`），控制端照样只看到一个显示器。合上盖子时系统
 //!   自己把它拿出镜像、当主显示器，窗口都在它上面；打开盖子又自己放回镜像。没放回去的（例如是合着盖子时才建的）
 //!   这里放回去；
-//! * **熄屏后合盖**（#102）：没有会话时，预备镜像随内建屏熄灭后直接合盖，WindowServer 切换主屏时可能卡死。
-//!   由 [`lid`] 监听合盖，在切换时请求唤醒一次。没有会话且虚拟屏睡着时也暂停模式检查，不让子进程去换模式；
+//! * **熄屏后合盖**（#102、#339）：没有会话时，内建屏熄灭后直接合盖，WindowServer 切换主屏时可能卡死。
+//!   熄屏期间不重设镜像，保留已确认的预备镜像的 [`lid`] 监听，在合盖时请求唤醒一次。模式检查等控制端连入再做；
 //! * **补屏**：一个能用的显示器都没有（没接显示器的 Mac mini；没来得及预备就合上了盖子）时也建一块，独立的。
 //!   合盖之后才建的照上面说的采集不到画面，至少声音采集有显示器可挂；
 //! * 能用的显示器：接着的（[`macos::online_display_ids`]，睡着的也算：叫醒就行），合着盖子时内建的不算；
@@ -39,7 +39,7 @@
 //!   - 记着的“退出镜像时用的模式”（`UnmirrorInfo`）是坏的 1x1：系统退回它的第一个模式（反馈者的 macOS 15.6 上是
 //!     800x520 1x），自己却记着已经是建它时的那个，直接换过去被当成没变、跳过（见 `mac.m` 的 `ah_vd_set_mode`）。
 //!
-//!   所以它自己在的时候查它的模式（[`ModeWatch`]，子进程做，见下面）：自己在了 [`MODE_FIRST`] 先查一次（系统拿出
+//!   所以有会话且它自己在的时候查它的模式（[`ModeWatch`]，子进程做，见下面）：自己在了 [`MODE_FIRST`] 先查一次（系统拿出
 //!   镜像、换上记着的模式是一起做的），之后每 [`SETTLE`] 再查，直到自己在了 [`SETTLE`] 以上查到的就是建它时的模式
 //!   （系统换完了，换过去的也没被换回来），最多 [`MODE_CHECKS`] 次。不是建它时的就换回去，系统也记住（下次合上盖子
 //!   直接就是它）；系统跳过不换的话先绕一下同样点数的另一个模式（窗口不动）；又放回了镜像（刚打开盖子）就不换。
@@ -595,10 +595,10 @@ impl ModeWatch {
         }
     }
 
-    /// 没有会话且熄屏时暂停：保留原先的期限和尝试次数，但不让管理线程按过期的期限 wait(0) 空转。
-    /// 连上时 join 会叫醒管理线程，过期的检查马上补做。
-    fn next_check(&self, connected: bool, asleep: impl FnOnce() -> bool) -> Option<Instant> {
-        self.next.filter(|_| connected || !asleep())
+    /// 熄屏后虚拟屏仍可能报自己醒着（#339）。没有会话就暂停，保留期限和次数，不按过期的期限空转。
+    /// 控制端连入时 join 会叫醒管理线程，过期的检查马上补做。
+    fn next_check(&self, connected: bool) -> Option<Instant> {
+        self.next.filter(|_| connected)
     }
 
     /// 在 `now` 查完了：`modes` 是子进程看到的之前、之后的模式（查不了为 `None`），`want` 是要的。返回它的模式
@@ -654,11 +654,78 @@ fn follow_mode(vd: &VirtualDisplay, watch: &mut ModeWatch) {
     }
 }
 
-/// 虚拟显示器（预备着，或者补着屏）
+/// 内建屏熄灭时，CoreGraphics 可能暂时查不到 WindowServer 仍保留的镜像关系（#339）。
+/// 重试和合盖监听要依据同一次采样判断。
+struct StandbyMirror {
+    builtin: CGDirectDisplayID,
+    of: CGDirectDisplayID,
+    asleep: bool,
+}
+
+impl StandbyMirror {
+    fn read(id: CGDirectDisplayID, builtin: CGDirectDisplayID) -> Self {
+        Self {
+            builtin,
+            of: CGDisplayMirrorsDisplay(id),
+            asleep: CGDisplayIsAsleep(builtin),
+        }
+    }
+
+    /// 只有亮着且持续没在镜像里才重试。熄屏期间重设镜像可能卡住十秒，唤醒后重新等系统放回镜像。
+    fn retry(&self, since: &mut Option<Instant>, now: Instant) -> bool {
+        if self.asleep || self.of != 0 {
+            *since = None;
+            return false;
+        }
+        if now.duration_since(*since.get_or_insert(now)) < SETTLE {
+            return false;
+        }
+        *since = None;
+        true
+    }
+
+    /// 熄屏时的 0 只能延续同一对屏的监听，不能把镜像失败或独立扩展屏当成预备镜像。
+    fn confirmed(&self, watched: Option<CGDirectDisplayID>) -> bool {
+        self.of == self.builtin || (self.asleep && self.of == 0 && watched == Some(self.builtin))
+    }
+}
+
+/// 虚拟显示器（预备着，或者补着屏）。撤屏、重建时不能把旧屏的监听和重试时间带给新屏。
 struct Filling {
+    lid_watch: Option<(CGDirectDisplayID, lid::Watch)>,
+    unmirrored_since: Option<Instant>,
     display: VirtualDisplay,
     custom: bool,
     _running: power::Running,
+}
+
+impl Filling {
+    fn follow_standby(&mut self, standby: Option<CGDirectDisplayID>, ready: bool, now: Instant) {
+        let Some(builtin) = standby else {
+            self.lid_watch = None;
+            self.unmirrored_since = None;
+            return;
+        };
+        let id = self.display.id;
+        let mut state = StandbyMirror::read(id, builtin);
+        if state.retry(&mut self.unmirrored_since, now) {
+            mirror(id, builtin);
+            bump();
+            state = StandbyMirror::read(id, builtin);
+        }
+        let watched = self.lid_watch.as_ref().map(|&(b, _)| b);
+        if !ready || !state.confirmed(watched) {
+            self.lid_watch = None;
+        } else if let Some((b, watch)) = &mut self.lid_watch {
+            *b = builtin;
+            watch.sample(state.asleep);
+        } else {
+            // 第一次订阅期间可能刚好熄屏，注册好通知后再读一次。
+            let watch = lid::Watch::new();
+            watch.sample(CGDisplayIsAsleep(builtin));
+            self.lid_watch = Some((builtin, watch));
+        }
+    }
 }
 
 pub(super) fn spawn() {
@@ -724,16 +791,13 @@ fn run() {
     // 上一轮的盖子、主显示器：变了就告诉会话
     let mut last_layout: Option<(bool, CGDirectDisplayID)> = None;
     let mut ac = (true, None::<Instant>);
-    // 预备着的虚拟显示器从什么时候起没在镜像（开着盖子时）
-    let mut unmirrored_since: Option<Instant> = None;
-    let mut lid_watch = None;
     // 虚拟显示器自己在的时候查它的模式（见 `ModeWatch`）；不是自己在的时候为 `None`
     let mut mode_watch: Option<ModeWatch> = None;
     loop {
         let now = Instant::now();
         let lid_state = macos::lid_state();
         let lid = lid_state == Some(true);
-        if lid && lid_watch.is_some() {
+        if lid && filling.as_ref().is_some_and(|f| f.lid_watch.is_some()) {
             lid::closed();
         }
         // 不在合盖回调也要用的锁里问系统。
@@ -812,9 +876,6 @@ fn run() {
         } else {
             usable_since.get_or_insert(now);
         }
-        if standby.is_none() {
-            unmirrored_since = None;
-        }
         // 有会话：预备、补屏；只是开着"不自动睡眠"：预备，合上盖子之后留着系统换上去的那块（合盖之后再建的没有画面，
         // 不建）
         let wanted = can_create
@@ -863,10 +924,14 @@ fn run() {
                             "virtual display created"
                         );
                         // 预备着：镜像内建的显示器，本机、控制端都看不出来（见模块说明）
-                        if let Some(b) = standby {
+                        if let Some(b) = standby
+                            && !CGDisplayIsAsleep(b)
+                        {
                             mirror(vd.id, b);
                         }
                         filling = Some(Filling {
+                            lid_watch: None,
+                            unmirrored_since: None,
                             display: vd,
                             custom: custom.is_some(),
                             _running: power::keep_running(),
@@ -898,29 +963,10 @@ fn run() {
                 mirror(f.display.id, 0);
                 bump();
             }
-            // 开着盖子预备着，它却没在镜像（打开盖子时系统一般自己放回去；合着盖子时才建的就没有）：过一会儿放回去
-            (Some(f), true) => match standby {
-                Some(b) if CGDisplayMirrorsDisplay(f.display.id) == 0 => {
-                    let since = *unmirrored_since.get_or_insert(now);
-                    if now.duration_since(since) >= SETTLE {
-                        mirror(f.display.id, b);
-                        unmirrored_since = None;
-                        bump();
-                    }
-                }
-                _ => unmirrored_since = None,
-            },
             _ => {}
         }
-        // 确认只有内建屏和它的预备镜像。不能把独立扩展屏、镜像失败、接了外接屏当成这种合盖。
-        if ready
-            && !stopping
-            && let (Some(b), Some(f)) = (standby, &filling)
-            && CGDisplayMirrorsDisplay(f.display.id) == b
-        {
-            lid_watch.get_or_insert_with(lid::Watch::new).sample(b);
-        } else {
-            lid_watch = None;
+        if let Some(f) = &mut filling {
+            f.follow_standby(standby, ready && !stopping, now);
         }
         // 自己在（合上了盖子、补着屏，不在镜像里）：系统换上的是它记着的模式，查一查（见模块说明）。开着盖子预备着
         // 的时候不查、不换：在镜像里换模式内建的显示器会一直撕裂
@@ -935,7 +981,7 @@ fn run() {
                     mode_watch = Some(ModeWatch::new(f.display.id, now));
                 }
                 if let Some(w) = mode_watch.as_mut()
-                    && let Some(at) = w.next_check(connected, || CGDisplayIsAsleep(w.id))
+                    && let Some(at) = w.next_check(connected)
                 {
                     if now >= at {
                         follow_mode(&f.display, w);
@@ -973,7 +1019,7 @@ fn run() {
         } else {
             WATCH_READY
         };
-        // 到了该查模式的时候就醒，不多等一轮（没有会话时一轮是 2 秒）
+        // 到了该查模式的时候就醒，不多等一轮
         let mode_due = mode_next.map(|t| t.saturating_duration_since(Instant::now()));
         wait(mode_due.map_or(period, |d| d.min(period)));
     }
@@ -1058,19 +1104,68 @@ mod tests {
         Duration::from_millis(ms)
     }
 
+    /// #339：熄屏后虚拟屏的镜像目标从 1 变成 0，约 42 秒后合盖。期间不能撤掉合盖监听或重设镜像。
     #[test]
-    fn suspends_mode_checks_until_wake_or_connection() {
+    fn keeps_only_the_confirmed_standby_mirror_while_asleep() {
+        let now = Instant::now();
+        let mut since = None;
+        let mut mirror = StandbyMirror {
+            builtin: 1,
+            of: 1,
+            asleep: false,
+        };
+        assert!(mirror.confirmed(None));
+        assert!(!mirror.retry(&mut since, now));
+        mirror.of = 0;
+        mirror.asleep = true;
+        for i in 1..=21 {
+            assert!(mirror.confirmed(Some(1)));
+            assert!(!mirror.retry(&mut since, now + WATCH_READY * i));
+        }
+        assert_eq!(since, None);
+        assert!(!mirror.confirmed(None), "从没确认过镜像");
+        assert!(!mirror.confirmed(Some(2)), "不是原来的内建屏");
+        mirror.of = 2;
+        assert!(!mirror.confirmed(Some(1)), "明确镜像着别的屏");
+    }
+
+    #[test]
+    fn waits_for_a_fresh_settle_interval_after_display_wake() {
+        let now = Instant::now();
+        let mut since = None;
+        let mut mirror = StandbyMirror {
+            builtin: 1,
+            of: 0,
+            asleep: false,
+        };
+        assert!(!mirror.confirmed(Some(1)));
+        assert!(!mirror.retry(&mut since, now));
+        mirror.asleep = true;
+        assert!(!mirror.retry(&mut since, now + SETTLE));
+        assert_eq!(since, None);
+        mirror.asleep = false;
+        let wake = now + SETTLE * 2;
+        assert!(!mirror.retry(&mut since, wake));
+        assert!(mirror.retry(&mut since, wake + SETTLE));
+        assert_eq!(since, None);
+        mirror.of = 1;
+        assert!(!mirror.retry(&mut since, wake + SETTLE * 2));
+        assert!(mirror.confirmed(None));
+    }
+
+    #[test]
+    fn suspends_mode_checks_until_a_controller_connects() {
         let since = Instant::now();
         let mut w = ModeWatch::new(7, since);
-        assert_eq!(w.next_check(false, || true), None);
+        assert_eq!(w.next_check(false), None);
         assert_eq!(w.checks, 0);
-        assert_eq!(w.next_check(false, || false), Some(since + MODE_FIRST));
+        assert_eq!(w.next_check(true), Some(since + MODE_FIRST));
         check(&mut w, ms(900), Some((FIRST, HIDPI)));
-        assert_eq!(w.next_check(false, || true), None);
+        assert_eq!(w.next_check(false), None);
         assert_eq!(w.checks, 1);
-        assert_eq!(w.next_check(true, || true), Some(since + ms(900) + SETTLE));
+        assert_eq!(w.next_check(true), Some(since + ms(900) + SETTLE));
         check(&mut w, ms(6000), Some((HIDPI, HIDPI)));
-        assert_eq!(w.next_check(false, || panic!("检查已结束")), None);
+        assert_eq!(w.next_check(true), None);
     }
 
     /// 合上盖子时系统换上了别的模式：马上换回来、重开采集，过一会儿再看一眼没被换掉就不再查
@@ -1078,7 +1173,7 @@ mod tests {
     fn switches_back_then_confirms() {
         let since = Instant::now();
         let mut w = ModeWatch::new(7, since);
-        assert_eq!(w.next_check(true, || unreachable!()), Some(since + ms(500)));
+        assert_eq!(w.next_check(true), Some(since + ms(500)));
         assert!(
             check(&mut w, ms(900), Some((FIRST, HIDPI))),
             "换过，要重开采集"

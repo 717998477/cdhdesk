@@ -7,11 +7,11 @@ use std::sync::Arc;
 use airhand_proto::session::{ApplicationState as State, DisplayInfo, InputEvent};
 use windows::Win32::Foundation::POINT;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_WHEEL, SendInput,
+    INPUT, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_WHEEL, SendInput,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, SetCursorPos};
 
-use super::{Control, keybd, keymap, mouse};
+use super::{Control, keymap, mouse, text};
 use crate::host::capture::window::Target;
 use crate::host::input::thread::Inject;
 
@@ -126,12 +126,7 @@ impl WindowInput {
                 }
             }
             InputEvent::Text { text } if state == State::Active => {
-                let mut batch = Vec::new();
-                for unit in text.encode_utf16() {
-                    batch.push(keybd(0, unit, KEYEVENTF_UNICODE));
-                    batch.push(keybd(0, unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP));
-                }
-                send(&batch);
+                text::send(text, self.held.iter());
             }
             // 不转发相对鼠标、手柄、系统操作等桌面级输入。
             _ => {}

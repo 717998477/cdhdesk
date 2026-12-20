@@ -333,6 +333,27 @@ jobs:
       - name: Set version
         run: node .github/scripts/set-version.mjs "$VERSION"
 
+      # help 只解析构建插件，不重复编译 Rust 或打包 APK。
+      - name: Resolve Gradle plugins
+        working-directory: android
+        timeout-minutes: 10
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/gradle-plugins.log"
+          retry_args=()
+          for delay in 0 10 30; do
+            if (( delay > 0 )); then
+              echo "::notice::Retrying Gradle plugin resolution in ${delay}s"
+              sleep "$delay"
+            fi
+            if ./gradlew help --console=plain "${retry_args[@]}" 2>&1 | tee "$log"; then
+              exit 0
+            fi
+            grep -Eiq "could not resolve plugin artifact|could not (GET|HEAD) '?https?://|(connect|read) timed out" "$log" || exit 1
+            retry_args=(--refresh-dependencies --info)
+          done
+          exit 1
+
       - name: Signing key
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
