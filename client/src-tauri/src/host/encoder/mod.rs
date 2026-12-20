@@ -378,7 +378,7 @@ impl Encoder {
             None => {
                 let (w, h) = size(Codec::H264);
                 match x264_worker::X264WorkerEncoder::new(w, h, s.fps, kbps, threads) {
-                    Ok(e) => Box::new(e),
+                    Ok(e) => Box::new(e) as Box<dyn VideoEncoder>,
                     Err(e) => {
                         tracing::warn!("x264 worker unavailable, falling back to OpenH264: {e:#}");
                         airhand_link::trace::line(
