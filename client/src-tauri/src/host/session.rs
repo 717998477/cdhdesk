@@ -371,6 +371,8 @@ struct Desktop {
     #[cfg(windows)]
     virtual_sent: Option<airhand_proto::session::VirtualDisplayStatus>,
     extended_view: ExtendedView,
+    /// 独立扩展屏是否已经就绪过一次：首次就绪时重建采集管线，避免早于虚拟显示器激活打开的采集一直黑屏/不刷新
+    extension_ready: bool,
     /// 控制端在握手里带的重连状态。它和本机的自动防窥策略都要等到确认握手才执行。
     privacy_at_start: bool,
     /// Windows：确认握手后才能确定本轮是否已手动关闭防窥。
@@ -516,6 +518,7 @@ impl Desktop {
             #[cfg(windows)]
             virtual_sent: None,
             extended_view: ExtendedView::default(),
+            extension_ready: false,
             privacy_at_start: false,
             wake_deferred: false,
             _awake: None,
@@ -600,8 +603,16 @@ impl Desktop {
         if self.extension.is_some() {
             // 启动、热插拔、被防窥打断或创建失败时停掉管线，绝不改看主屏。
             let next: Vec<_> = extension.into_iter().map(StreamView::display).collect();
-            if now != self.displays || next != self.view {
+            let just_ready = state == Some(ExtensionState::On) && !self.extension_ready;
+            self.extension_ready = state == Some(ExtensionState::On);
+            if now != self.displays || next != self.view || (just_ready && !next.is_empty()) {
                 self.displays = now;
+                if just_ready && next == self.view {
+                    // 首次就绪：重启这一路采集（同控制端切横竖屏时的效果），
+                    // 防止采集早于虚拟显示器真正激活打开而一直抓不到更新。
+                    info!(session_id = self.session_id, view = ?next, "extension display ready, restarting capture");
+                    self.apply_view(Vec::new()).await;
+                }
                 self.apply_view(next).await;
                 self.out.send(&self.displays_msg())?;
             }
