@@ -79,14 +79,14 @@ jobs:
         shell: msys2 {0}
         working-directory: third_party/x264
         run: |
-          ./configure --host=x86_64-w64-mingw32 --cross-prefix=x86_64-w64-mingw32- \
+          ./configure --host=x86_64-w64-mingw32 \
             --prefix="$PWD/../../.x264-win" --disable-cli --enable-static \
             --disable-opencl --disable-ffms --disable-gpac --disable-lavf \
             --disable-swscale --disable-avs --disable-lsmash --bit-depth=8
           make -j4
           make install
           mkdir -p ../../client/src-tauri/binaries
-          x86_64-w64-mingw32-gcc -O2 ../x264-worker.c \
+          gcc -O2 ../x264-worker.c \
             -I "$PWD/../../.x264-win/include" \
             "$PWD/../../.x264-win/lib/libx264.a" \
             -static -static-libgcc -lpthread -lws2_32 \
