@@ -756,6 +756,7 @@ fun PaneTransfer(session: RemoteSession, onBack: () -> Unit) {
         }
     }
 
+    AirhandTheme(dark = false) {
     // 未授权说明弹窗（图3）：取消 / 去授权
     if (showGrant) {
         AlertDialog(
@@ -890,6 +891,7 @@ fun PaneTransfer(session: RemoteSession, onBack: () -> Unit) {
             path = detailPath,
             onDismiss = { detailTarget = null },
         )
+    }
     }
 }
 
@@ -1090,7 +1092,6 @@ private fun MenuButton(label: String, onClick: () -> Unit, modifier: Modifier = 
         shape = RoundedCornerShape(13.dp),
         border = BorderStroke(1.dp, PaneOutline),
         contentPadding = PaddingValues(horizontal = 6.dp),
-        colors = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(contentColor = PaneText),
     ) {
         Text(label, fontSize = 15.sp, color = PaneText, maxLines = 1)
     }

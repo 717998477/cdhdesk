@@ -35,7 +35,7 @@ use airhand_link::LinkConfig;
 use airhand_link::net::{MemoryTrust, Trust, TrustStore, format_fingerprint, parse_fingerprint};
 use airhand_link::secure::Identity;
 use airhand_proto::signal::Reclaim;
-use anyhow::{Result, bail};
+use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 use toml_edit::{DocumentMut, Item};
