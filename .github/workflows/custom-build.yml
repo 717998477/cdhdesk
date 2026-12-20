@@ -73,14 +73,14 @@ jobs:
         with:
           msystem: MINGW64
           update: false
-          install: make mingw-w64-x86_64-gcc nasm
+          install: make mingw-w64-x86_64-gcc mingw-w64-x86_64-binutils nasm
 
       - name: Build x264 worker
         shell: msys2 {0}
         working-directory: third_party/x264
         run: |
           ./configure --host=x86_64-w64-mingw32 --cross-prefix=x86_64-w64-mingw32- \
-            --prefix="$PWD/../../.x264-win" --disable-cli --enable-static --disable-shared \
+            --prefix="$PWD/../../.x264-win" --disable-cli --enable-static \
             --disable-opencl --disable-ffms --disable-gpac --disable-lavf \
             --disable-swscale --disable-avs --disable-lsmash --bit-depth=8
           make -j4
