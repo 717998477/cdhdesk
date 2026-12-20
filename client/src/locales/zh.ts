@@ -75,7 +75,8 @@ export default {
   "server.useDefault": "恢复默认",
   "server.useDefaultHint": "填上编译进程序的服务器地址和指纹",
   "server.save": "保存",
-  "server.webHint": "网页控制台的服务器由部署时的设置决定（AIRHAND_SERVER），不能在这里修改",
+  "server.webHint": "网页控制台的中转服务器可以在这里修改，保存后会写入数据目录并重新加载页面；内网或外网环境请填写网页服务实际能访问到的地址。",
+  "server.webPrimary": "中转服务器（网页控制台）",
 
   // 本机（仅桌面端）
   "host.title": "本机",

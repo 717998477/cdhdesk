@@ -9,17 +9,16 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use airhand_link::LinkConfig;
-use axum::Router;
 use axum::extract::{ConnectInfo, Request};
-use axum::http::HeaderValue;
 use axum::http::header::{
     CACHE_CONTROL, CONTENT_SECURITY_POLICY, REFERRER_POLICY, X_CONTENT_TYPE_OPTIONS,
     X_FRAME_OPTIONS,
 };
+use axum::http::HeaderValue;
 use axum::middleware::{self, Next};
 use axum::response::Response;
 use axum::routing::get;
+use axum::Router;
 use hyper::body::Incoming;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
@@ -36,7 +35,8 @@ use crate::auth::{self, Auth};
 use crate::console;
 
 pub struct App {
-    pub link: Arc<LinkConfig>,
+    /// 中转服务器设置（可以在网页控制台的"设置 → 服务器"里修改）
+    pub server: Arc<crate::server::ServerState>,
     /// 控制台的访问密码（`None`：不设密码）。可以在网页的"管理"里改，见 [`crate::admin`]
     pub auth: std::sync::Mutex<Option<Arc<Auth>>>,
     /// 改过的账号和密码写在这里（`账号\n密码`，重启之后还是新的）；`None`：不改（只用环境变量）

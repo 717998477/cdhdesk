@@ -417,6 +417,12 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) -> Option<FromAgen
                 Err(e) => warn!("can't save the custom control code: {e}"),
             }
             *agent.want.lock().unwrap_or_else(|e| e.into_inner()) = code;
+            // 已经是当前码：只保存，不能让服务器先 Release 再重新申请（刚作废的码 7 天内会被拒绝）
+            let current = hub.borrow().host.code;
+            if code.is_some() && code == current {
+                info!(?code, "custom control code is already in use; keeping it");
+                return None;
+            }
             let _ = cmds.send(HostCmd::NewCode);
         }
         ToAgent::ForgetPaired => {

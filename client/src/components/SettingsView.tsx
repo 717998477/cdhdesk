@@ -1063,11 +1063,16 @@ function ServerPage() {
         {app && api.serverSettings && (editing !== null ? (
           <div className="row stack">
             <ServerForm original={editing} onCancel={() => setEditing(null)} onSaved={(cfg, select) => {
+              if (api.kind === "web") {
+                // 网页控制台的中转连接建在服务端，保存后重新加载页面，接下来打开的 WebSocket 就会用新服务器
+                window.location.reload();
+                return;
+              }
               store.configureServers(app, cfg, select);
               setEditing(null);
             }} />
           </div>
-        ) : (
+        ) : api.kind !== "web" && (
           <div className="row">
             <button className="ghost-btn small" disabled={busy || servers.length > 16}
               onClick={() => setEditing("")}>{t("server.add")}</button>
@@ -1178,7 +1183,9 @@ function ServerForm({ original, onCancel, onSaved }: {
         if (!removing) void save();
       }}
     >
-      <h3 className="row-title">{t(primary ? "server.primary" : original ? "server.editExtra" : "server.add")}</h3>
+      <h3 className="row-title">
+        {t(primary ? (api.kind === "web" ? "server.webPrimary" : "server.primary") : original ? "server.editExtra" : "server.add")}
+      </h3>
       {!primary && <div className="field">
         <label className="field-label" htmlFor={nameId}>{t("server.name")}</label>
         <input id={nameId} name="name" className="text-input" value={name} maxLength={60}

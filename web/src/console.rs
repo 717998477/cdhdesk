@@ -7,13 +7,13 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use airhand_link::console::{self, MAX_MESSAGE, Setup, WsMessage};
+use airhand_link::console::{self, Setup, WsMessage, MAX_MESSAGE};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, State};
 use axum::http::header::{HOST, ORIGIN};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use futures_util::{SinkExt, StreamExt, future};
+use futures_util::{future, SinkExt, StreamExt};
 use serde_json::json;
 use tracing::{info, warn};
 
@@ -60,16 +60,17 @@ async fn run(socket: WebSocket, app: Arc<App>, peer: SocketAddr) {
     let socket = socket
         .with(|m| future::ready(Ok::<_, axum::Error>(to_axum(m))))
         .map(|m| m.map(from_axum));
+    let link = app.server.current();
     let setup = Setup {
-        link: app.link.clone(),
+        link: link.clone(),
         identity: app.identity.clone(),
         // 界面语言由浏览器自己决定
         info: json!({
             "version": env!("CARGO_PKG_VERSION"),
-            "server": app.link.server,
-            "pinned": app.link.pinned(),
+            "server": link.server,
+            "pinned": link.pinned(),
             // 被控端看到的控制端名称
-            "hostname": app.link.name,
+            "hostname": link.name,
         }),
         report: None,
         clipboard: None,

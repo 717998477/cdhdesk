@@ -71,7 +71,8 @@ const en: Record<MsgKey, Msg> = {
   "server.useDefault": "Restore defaults",
   "server.useDefaultHint": "Fill in the server address and fingerprint built into the program",
   "server.save": "Save",
-  "server.webHint": "The web console's server is set when it's deployed (AIRHAND_SERVER) and can't be changed here",
+  "server.webHint": "The web console's relay server can be changed here; saving writes it to the data directory and reloads the page. Use an address reachable from this web server on your LAN or from the internet.",
+  "server.webPrimary": "Relay server (web console)",
 
   "host.title": "This device",
   "host.status.online": "Ready to connect",

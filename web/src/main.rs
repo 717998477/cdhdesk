@@ -33,6 +33,7 @@ mod auth;
 mod console;
 mod http;
 mod identity;
+mod server;
 mod tls;
 mod trust;
 
@@ -40,9 +41,8 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use airhand_link::LinkConfig;
 use anyhow::{Context, Result, bail, ensure};
-use tracing::{info, warn};
+use tracing::info;
 
 fn env(key: &str) -> Option<String> {
     std::env::var(key).ok().filter(|v| !v.trim().is_empty())
@@ -65,26 +65,10 @@ async fn main() -> Result<()> {
     let fingerprint = env("AIRHAND_SERVER_FP").unwrap_or_default();
     let name = env_or("AIRHAND_NAME", "Airhand Web");
     let os = format!("{} (web console)", std::env::consts::OS);
-    let mut link = LinkConfig::new(server.trim(), &fingerprint, name, os)
-        .context("invalid AIRHAND_SERVER_FP")?;
-    if !link.pinned() {
-        let trust_file = env("AIRHAND_SERVER_TRUST").map(PathBuf::from).or_else(|| {
-            env("AIRHAND_WEB_CERT")
-                .and_then(|c| Some(Path::new(&c).parent()?.join("server-trust.txt")))
-        });
-        match trust_file {
-            Some(path) => {
-                info!(
-                    "AIRHAND_SERVER_FP is not set: the relay server's certificate is remembered on the first connection ({}) and a different one is refused later",
-                    path.display()
-                );
-                link = link.with_store(Arc::new(trust::FileTrust::new(path)));
-            }
-            None => warn!(
-                "AIRHAND_SERVER_FP is not set: the relay server's certificate is remembered on the first connection, but only until restart (set AIRHAND_SERVER_TRUST to keep it, or AIRHAND_SERVER_FP to pin it)"
-            ),
-        }
-    }
+    let trust_file = env("AIRHAND_SERVER_TRUST").map(PathBuf::from).or_else(|| {
+        env("AIRHAND_WEB_CERT")
+            .and_then(|c| Some(Path::new(&c).parent()?.join("server-trust.txt")))
+    });
 
     let listen: SocketAddr = env_or("AIRHAND_WEB_LISTEN", "0.0.0.0:8080")
         .parse()
@@ -111,6 +95,18 @@ async fn main() -> Result<()> {
     info!("HTTPS certificate SHA-256 fingerprint: {}", tls.fingerprint);
 
     let data = env("AIRHAND_WEB_DATA").map(PathBuf::from);
+    let server_file = server::store_path(
+        env("AIRHAND_WEB_CERT").as_deref().map(Path::new),
+        data.as_deref(),
+    );
+    let relay = Arc::new(server::ServerState::load(
+        &server,
+        &fingerprint,
+        name,
+        os,
+        server_file,
+        trust_file,
+    )?);
     // 账号文件：一行账号、一行密码。网页里改过的优先，其次是环境变量里的初始账号
     let account_file = env("AIRHAND_WEB_ACCOUNT_FILE")
         .map(PathBuf::from)
@@ -162,7 +158,7 @@ async fn main() -> Result<()> {
         info!("admin page can list and release control codes on the relay");
     }
     let app = Arc::new(http::App {
-        link: Arc::new(link),
+        server: relay.clone(),
         admin_url,
         admin_token,
         auth: std::sync::Mutex::new(
@@ -177,9 +173,10 @@ async fn main() -> Result<()> {
     let listener = tokio::net::TcpListener::bind(listen)
         .await
         .with_context(|| format!("can't listen on {listen}"))?;
+    let current_link = relay.current();
     info!(
-        relay = %app.link.server,
-        pinned = app.link.pinned(),
+        relay = %current_link.server,
+        pinned = current_link.pinned(),
         "Airhand web console listening on {listen} (HTTP and HTTPS on the same port). Open http://localhost:{port} on this computer, or https://<this computer's address>:{port} from other computers",
         port = listen.port(),
     );

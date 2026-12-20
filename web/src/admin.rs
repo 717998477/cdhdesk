@@ -27,6 +27,11 @@ pub fn router() -> Router<Arc<App>> {
         .route("/admin/api/console/account", post(set_console_account))
         // 证书指纹：中继服务器的、控制台自己的（显示在"管理"页里，可复制到客户端设置里）
         .route("/admin/api/fingerprint", get(fingerprints))
+        // 网页控制台连接的中转服务器地址和固定指纹（保存后新标签页立即使用新设置）
+        .route(
+            "/admin/api/server",
+            get(server_config).post(set_server_config),
+        )
         // 中继的接入令牌：看一眼 / 改掉（改了之后旧客户端会连不上，要用新令牌重新构建）
         .route(
             "/admin/api/access-token",
@@ -105,7 +110,10 @@ async fn delete_device(State(app): State<Arc<App>>, body: Bytes) -> Response {
     if !code.is_empty() {
         let released = release(&app, &code).await;
         if !released {
-            info!(code, "device deleted, but the relay did not release the code");
+            info!(
+                code,
+                "device deleted, but the relay did not release the code"
+            );
         }
     }
     view(&app)
@@ -262,7 +270,11 @@ async fn console_state(State(app): State<Arc<App>>) -> Response {
 
 /// 改控制台的账号名 / 密码。`current`：现在的密码（已经用 Cookie 登录着时可以不填）。
 /// `user`：新账号名（不填就保持）；`password`：新密码（不填就保持）
-async fn set_console_account(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) -> Response {
+async fn set_console_account(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
     #[derive(Deserialize)]
     struct Change {
         #[serde(default)]
@@ -297,11 +309,8 @@ async fn set_console_account(State(app): State<Arc<App>>, headers: HeaderMap, bo
         Some(auth) => {
             // 已经设过：要拿出现在的密码（Cookie 登录着的、或者带了 Basic 的都不用再给）
             let given = basic_credentials(&headers);
-            let ok = (!c.current.trim().is_empty()
-                && auth.verify(&auth.user(), c.current.trim()))
-                || given
-                    .as_ref()
-                    .is_some_and(|(u, p)| auth.verify(u, p));
+            let ok = (!c.current.trim().is_empty() && auth.verify(&auth.user(), c.current.trim()))
+                || given.as_ref().is_some_and(|(u, p)| auth.verify(u, p));
             if !ok {
                 return fail(StatusCode::UNAUTHORIZED, "现在的密码不对");
             }
@@ -343,7 +352,10 @@ async fn set_console_account(State(app): State<Arc<App>>, headers: HeaderMap, bo
             Err(e) => {
                 return fail(
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("账号已经生效，但没写进 {}：{e}（重启后会回到原来的）", path.display()),
+                    format!(
+                        "账号已经生效，但没写进 {}：{e}（重启后会回到原来的）",
+                        path.display()
+                    ),
                 );
             }
         }
@@ -355,6 +367,27 @@ async fn set_console_account(State(app): State<Arc<App>>, headers: HeaderMap, bo
             user: final_user,
         },
     )
+}
+
+async fn server_config(State(app): State<Arc<App>>) -> Response {
+    reply(StatusCode::OK, app.server.config())
+}
+
+async fn set_server_config(State(app): State<Arc<App>>, body: Bytes) -> Response {
+    #[derive(Deserialize)]
+    struct Set {
+        server: String,
+        #[serde(default)]
+        fingerprint: String,
+    }
+    let s: Set = match read(&body) {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    match app.server.set(&s.server, &s.fingerprint) {
+        Ok(cfg) => reply(StatusCode::OK, cfg),
+        Err(e) => fail(StatusCode::BAD_REQUEST, e),
+    }
 }
 
 #[derive(Serialize)]
@@ -369,7 +402,7 @@ async fn fingerprints(State(app): State<Arc<App>>) -> Response {
     reply(
         StatusCode::OK,
         Fingerprints {
-            relay: app.link.trusted_fingerprint(),
+            relay: app.server.current().trusted_fingerprint(),
             console: app.console_fp.clone(),
         },
     )
@@ -443,7 +476,13 @@ fn basic_credentials(headers: &HeaderMap) -> Option<(String, String)> {
 
 /// 跟中继的后台端口说一句话（`url` 形如 `airhand-server:6679`，没有协议前缀）。
 /// 用裸 TCP 拼一行请求：那边就是个小服务，不值得为它拉一个 HTTP 客户端进来。
-async fn relay_call(url: &str, token: &str, method: &str, path: &str, body: Option<&str>) -> Result<String, String> {
+async fn relay_call(
+    url: &str,
+    token: &str,
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+) -> Result<String, String> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let addr = url
         .trim()
@@ -458,9 +497,15 @@ async fn relay_call(url: &str, token: &str, method: &str, path: &str, body: Opti
         "{method} {path} HTTP/1.1\r\nhost: {addr}\r\nx-admin-token: {token}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
         body.len()
     );
-    stream.write_all(head.as_bytes()).await.map_err(|e| e.to_string())?;
+    stream
+        .write_all(head.as_bytes())
+        .await
+        .map_err(|e| e.to_string())?;
     if !body.is_empty() {
-        stream.write_all(body.as_bytes()).await.map_err(|e| e.to_string())?;
+        stream
+            .write_all(body.as_bytes())
+            .await
+            .map_err(|e| e.to_string())?;
     }
     stream.flush().await.map_err(|e| e.to_string())?;
     let mut buf = Vec::new();

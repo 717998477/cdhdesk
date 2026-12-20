@@ -298,6 +298,8 @@ pub struct HostService {
     task: JoinHandle<()>,
     cmd: mpsc::UnboundedSender<HostCmd>,
     gate: Arc<DesktopGate>,
+    /// 现在的控制码和取回它用的密钥（用来判断自定义控制码是不是已经是当前码）
+    code: HostCode,
     /// 本机用户自定义的控制码（见 [`HostCode::want`]）
     want: WantCode,
     /// 被控端运行期间按"不自动睡眠"不让电脑空闲睡眠（macOS，见 [`power`]）
@@ -353,12 +355,14 @@ impl HostService {
         });
         let gate = DesktopGate::load(hub.clone());
         let want = code.want();
+        let current = code.clone();
         let (cmd, rx) = mpsc::unbounded_channel();
         let task = tauri::async_runtime::spawn(run(hub, gate.clone(), code, rx));
         Self {
             task,
             cmd,
             gate,
+            code: current,
             want,
             _hosting: power::hosting(),
         }
@@ -380,12 +384,20 @@ impl HostService {
     }
 
     /// 设置自定义控制码（`None`：让服务器随机分配）：写进配置文件，并让被控端放弃旧控制码重新注册
-    /// （旧控制码立即失效，配对过的控制端不用重新配对）
+    /// （旧控制码立即失效，配对过的控制端不用重新配对）。
+    ///
+    /// 想设的码已经是当前正在用的码时只保存下来，不重新注册：重新注册会先 `Release` 掉当前码，
+    /// 服务器会把这个刚作废的码保留 7 天，再请求同一个码就只能拿到随机码。
     pub fn set_custom_code(&self, code: Option<u32>) {
         if let Err(e) = config::save_custom_code(code) {
             warn!("can't save the custom control code ({e:#}); it still applies to this run");
         }
         *self.want.lock().unwrap_or_else(|e| e.into_inner()) = code;
+        let current = self.code.current().map(|c| c.code);
+        if code.is_some() && code == current {
+            info!(?code, "custom control code is already in use; keeping it");
+            return;
+        }
         let _ = self.cmd.send(HostCmd::NewCode);
     }
 

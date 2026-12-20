@@ -3,7 +3,17 @@
 // 会话和桌面版一样走 WebSocket（console.ts），连的是同一个端口的 `/ws`。网页版自己的：
 // * 剪贴板在浏览器里同步（navigator.clipboard），规则与桌面版相同：只同步连接之后的变化，并抑制回声；
 // * 没有被控端、托盘和窗口；"我的设备"不保存。
-import type { AppInfo, Backend, Command, ConnectOptions, Problem, SessionEvent, SessionInfo } from "../api";
+import type {
+  AppInfo,
+  Backend,
+  Command,
+  ConnectOptions,
+  Problem,
+  ServerConfig,
+  ServerSettings,
+  SessionEvent,
+  SessionInfo,
+} from "../api";
 import { ConsoleLink, type MediaView } from "../console";
 import { getLang } from "../i18n";
 import { THEME_KEY, type ThemePref } from "../theme";
@@ -32,10 +42,26 @@ function consoleUrl(): string {
   return url.href;
 }
 
+/** 网页控制台的服务器设置接口（读写 `/admin/api/server`） */
+async function relayRequest<T>(method: string, body?: unknown): Promise<T> {
+  const res = await fetch("/admin/api/server", {
+    method,
+    headers: body === undefined ? undefined : { "content-type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw { kind: "failed", detail: (data as { error?: string }).error ?? `HTTP ${res.status}` } satisfies Problem;
+  }
+  return data as T;
+}
+
 class WebConsole extends ConsoleLink implements Backend {
   readonly kind = "web" as const;
   /** 在浏览器的标签页里，没有自己的窗口 */
   readonly frame = null;
+  /** 网页控制台只有一个中转服务器，改服务器用 HTTP 接口，保存后重载页面让 WebSocket 用新地址重连 */
+  readonly serverSettings: ServerSettings;
 
   private clips = new Set<Clip>();
   /** 最近一次读到 / 写入的本机剪贴板文本 */
@@ -48,6 +74,18 @@ class WebConsole extends ConsoleLink implements Backend {
 
   constructor() {
     super(async () => consoleUrl());
+    this.serverSettings = {
+      get: () => relayRequest<ServerConfig>("GET"),
+      set: (server, fingerprint) => relayRequest<ServerConfig>("POST", { server, fingerprint }),
+      setRelays: () => Promise.reject(
+        { kind: "failed", detail: "the web console has only one relay server" } satisfies Problem,
+      ),
+      open: (server) => {
+        void server;
+        // 只有主服务器；附加服务器入口在网页版里不显示。主连接就是 this。
+        return this;
+      },
+    };
     setInterval(() => {
       if (document.hasFocus()) void this.syncClipboard(false);
     }, CLIPBOARD_POLL_MS);
