@@ -24,6 +24,7 @@ import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Gesture
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Link
@@ -247,6 +248,11 @@ internal fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState, catego
                             else -> stringResource(R.string.fingerprint_none)
                         },
                     ) { dialog = "fingerprint" }
+                    Item(
+                        Icons.Outlined.Key,
+                        stringResource(R.string.server_token),
+                        if (s.token.isNotBlank()) "••••••••" else stringResource(R.string.token_default),
+                    ) { dialog = "token" }
                     Text(
                         Messages.server(ctx, server),
                         style = MaterialTheme.typography.bodySmall,
@@ -369,6 +375,21 @@ internal fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState, catego
                 dialog = null
                 // 第一次连接时记下的指纹也不要了：填了指纹就用填的，清空了就下次连接时重新记
                 app.updateSettings { it.copy(fingerprint = v.trim(), trustedServer = "", trustedFp = "") }
+            },
+        )
+        "token" -> EditTextDialog(
+            title = stringResource(R.string.server_token),
+            initial = s.token,
+            supporting = stringResource(R.string.token_hint),
+            singleLine = true,
+            validate = { v ->
+                val t = v.trim()
+                if (t.isNotEmpty() && t.length !in 4..128) ctx.getString(R.string.token_invalid) else null
+            },
+            onDismiss = { dialog = null },
+            onSave = { v ->
+                dialog = null
+                app.updateSettings { it.copy(token = v.trim()) }
             },
         )
         "name" -> EditTextDialog(

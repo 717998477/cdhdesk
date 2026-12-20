@@ -19,6 +19,17 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Android 12 起：上次就是 Airhand 自己装的时，更新不用再确认一次（系统不同意时照样问） -->
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
+    <!-- 双栏互传：应用内直接浏览和传输手机文件（Android 11+ 在系统设置里手动授予所有文件访问权限） -->
+    <uses-permission
+        android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
+        tools:ignore="ScopedStorage" />
+    <!-- Android 10 及以下用传统存储权限 -->
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
 
     <!-- 电视没有触摸屏和麦克风也能安装 -->
     <uses-feature android:name="android.software.leanback" android:required="false" />
@@ -29,6 +40,7 @@
     <application
         android:name=".AirhandApp"
         android:allowBackup="false"
+        android:requestLegacyExternalStorage="true"
         android:usesCleartextTraffic="true"
         android:fullBackupContent="false"
         android:dataExtractionRules="@xml/data_extraction_rules"

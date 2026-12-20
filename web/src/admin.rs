@@ -379,12 +379,14 @@ async fn set_server_config(State(app): State<Arc<App>>, body: Bytes) -> Response
         server: String,
         #[serde(default)]
         fingerprint: String,
+        #[serde(default)]
+        token: String,
     }
     let s: Set = match read(&body) {
         Ok(s) => s,
         Err(r) => return r,
     };
-    match app.server.set(&s.server, &s.fingerprint) {
+    match app.server.set(&s.server, &s.fingerprint, &s.token) {
         Ok(cfg) => reply(StatusCode::OK, cfg),
         Err(e) => fail(StatusCode::BAD_REQUEST, e),
     }
@@ -451,6 +453,14 @@ async fn set_access_token(State(app): State<Arc<App>>, body: Bytes) -> Response 
     let body = serde_json::json!({ "token": token }).to_string();
     match relay_call(url, &app.admin_token, "POST", "/access-token", Some(&body)).await {
         Ok(_) => {
+            // 网页控制台自己也是客户端：跟着保存新令牌，刷新页面后自动用新令牌重连
+            let current = app.server.config();
+            if let Err(e) = app.server.set(&current.server, &current.fingerprint, &token) {
+                return fail(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("中继已换上新令牌，但网页控制台保存它失败：{e}"),
+                );
+            }
             info!("relay access token changed from the web console");
             reply(StatusCode::OK, serde_json::json!({ "token": token }))
         }

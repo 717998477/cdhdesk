@@ -262,17 +262,29 @@ fn friendly_name(a: &IMFActivate) -> String {
     "Media Foundation encoder".into()
 }
 
+/// 驱动/编码器名是不是 AMD（含 Radeon、Advanced Micro Devices）。
+/// 按词匹配 `amd`，避免把名字里碰巧带 `amd` 的别的厂商（如 `amd64`）当成 AMD。
+fn is_amd_vendor(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.contains("radeon")
+        || lower.contains("advanced micro devices")
+        || lower
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|word| word == "amd")
+}
+
 /// 这个编码器的长期参考帧信得过吗。恢复帧在报告里说只参考了长期参考帧、实际上却还参考了被放弃的短期参考帧的话，
 /// 控制端解出来是花屏，而且看不出来（只看报告的冒烟测试也看不出来）。所以只用在：
 ///
 /// * H.264：微软的文档只规定了 H.264 编码器怎么做，实测 NVIDIA、Intel 的编码器都照做；
+///   实测 AMD（含 Radeon / Advanced Micro Devices 驱动名）的 H.264 编码器会花屏，不走 LTR，丢帧/恢复时退回关键帧；
 /// * NVIDIA 的 AV1：实测照做。
 ///
 /// HEVC 不用：NVIDIA 的编码器恢复之后还在参考被放弃的帧（解出来和不丢帧时不一样），Intel 的不支持。
 /// 别的编码器用 `ltr_recovery_decodes_without_the_lost_frames` 测过之后再加
 fn ltr_trusted(codec: Codec, name: &str) -> bool {
     match codec {
-        Codec::H264 => true,
+        Codec::H264 => !is_amd_vendor(name),
         Codec::AV1 => name.contains("NVIDIA"),
         Codec::H265 | Codec::AV1High | Codec::Unknown(_) => false,
     }
@@ -1257,6 +1269,28 @@ mod tests {
         }
         let other = [0, 0, 0, 5, 0x41, 0x80, 0, 0, 0];
         assert_eq!(without_cbr_padding(Codec::H264, &other), other);
+    }
+
+    #[test]
+    fn amd_h264_does_not_use_ltr() {
+        for name in [
+            "AMD H.264 Hardware MFT Encoder",
+            "AMD Radeon H.264 Encoder",
+            "Advanced Micro Devices, Inc. H264 Encoder MFT",
+            "Radeon HW H264",
+        ] {
+            assert!(is_amd_vendor(name), "{name}");
+            assert!(!ltr_trusted(Codec::H264, name), "{name}");
+        }
+        // 别的厂商名字里碰巧有 amd 字样（如 amd64）不算 AMD，H.264 仍然信任 LTR
+        assert!(!is_amd_vendor("x264 amd64 software encoder"));
+        assert!(ltr_trusted(Codec::H264, "x264 amd64 software encoder"));
+        assert!(ltr_trusted(Codec::H264, "NVIDIA H.264 Encoder MFT"));
+        assert!(ltr_trusted(Codec::H264, "Intel(R) Quick Sync H.264 Encoder MFT"));
+        // AV1 的规则没变：仍然只信任 NVIDIA，AMD 的 AV1 也不用 LTR
+        assert!(ltr_trusted(Codec::AV1, "NVIDIA AV1 Encoder"));
+        assert!(!ltr_trusted(Codec::AV1, "AMD AV1 Encoder"));
+        assert!(!ltr_trusted(Codec::H265, "NVIDIA HEVC Encoder"));
     }
 
     /// 每块显卡（不含软件渲染）上带视频支持的设备。没有显卡的机器上为空

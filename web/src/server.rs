@@ -20,6 +20,8 @@ pub struct Choice {
     pub server: String,
     #[serde(default)]
     pub fingerprint: String,
+    #[serde(default)]
+    pub token: String,
 }
 
 /// 前端 `ServerConfig` 需要的形状（桌面版和网页版共用一套设置界面）
@@ -30,6 +32,7 @@ pub struct ServerConfig {
     pub relays: Vec<serde_json::Value>,
     pub server: String,
     pub fingerprint: String,
+    pub token: String,
     /// 没有固定指纹时，第一次连接记住的证书
     pub remembered: Option<String>,
     pub default_server: String,
@@ -56,19 +59,13 @@ impl ServerState {
     pub fn load(
         server: &str,
         fingerprint: &str,
+        token: &str,
         name: String,
         os: String,
         file: Option<PathBuf>,
         trust_file: Option<PathBuf>,
     ) -> Result<Self> {
-        let default_fp = parse_fingerprint(fingerprint)
-            .context("invalid AIRHAND_SERVER_FP")?
-            .map(|fp| format_fingerprint(&fp))
-            .unwrap_or_default();
-        let default_choice = Choice {
-            server: normalize_server(server),
-            fingerprint: default_fp,
-        };
+        let default_choice = Choice::parse(server, fingerprint, token).map_err(anyhow::Error::msg)?;
 
         let mut choice = default_choice.clone();
         if let Some(path) = &file {
@@ -76,7 +73,8 @@ impl ServerState {
                 Ok(text) => match serde_json::from_str::<Choice>(&text)
                     .map_err(anyhow::Error::from)
                     .and_then(|c| {
-                        Choice::parse(&c.server, &c.fingerprint).map_err(anyhow::Error::msg)
+                        Choice::parse(&c.server, &c.fingerprint, &c.token)
+                            .map_err(anyhow::Error::msg)
                     }) {
                     Ok(saved) => {
                         info!(path = %path.display(), server = %saved.server, "using the relay server saved from the web console");
@@ -117,6 +115,9 @@ impl ServerState {
             self.os.clone(),
         )
         .context("invalid relay server certificate fingerprint")?;
+        if !choice.token.is_empty() {
+            link = link.with_token(&choice.token);
+        }
         if !link.pinned() {
             match &self.trust_file {
                 Some(path) => {
@@ -156,6 +157,7 @@ impl ServerState {
             relays: Vec::new(),
             server: cur.choice.server.clone(),
             fingerprint: cur.choice.fingerprint.clone(),
+            token: cur.choice.token.clone(),
             remembered,
             default_server: self.default_choice.server.clone(),
             default_fingerprint: self.default_choice.fingerprint.clone(),
@@ -167,8 +169,9 @@ impl ServerState {
         &self,
         server: &str,
         fingerprint: &str,
+        token: &str,
     ) -> std::result::Result<ServerConfig, String> {
-        let choice = Choice::parse(server, fingerprint)?;
+        let choice = Choice::parse(server, fingerprint, token)?;
         let link = self.build_link(&choice).map_err(|e| format!("{e:#}"))?;
         if let Some(path) = &self.file {
             write_choice(path, &choice).map_err(|e| format!("保存服务器设置失败：{e:#}"))?;
@@ -184,16 +187,30 @@ impl ServerState {
 }
 
 impl Choice {
-    pub fn parse(server: &str, fingerprint: &str) -> std::result::Result<Self, String> {
+    pub fn parse(
+        server: &str,
+        fingerprint: &str,
+        token: &str,
+    ) -> std::result::Result<Self, String> {
         let server = normalize_server(server);
         check_server(&server).map_err(|e| format!("{e:#}"))?;
         let fingerprint = parse_fingerprint(fingerprint)
             .map_err(|e| format!("{e:#}"))?
             .map(|fp| format_fingerprint(&fp))
             .unwrap_or_default();
+        let token = token.trim();
+        let token = if token.is_empty() || token == airhand_link::net::default_access_token() {
+            String::new()
+        } else {
+            if !(4..=128).contains(&token.chars().count()) || token.chars().any(char::is_control) {
+                return Err("接入令牌要 4 到 128 个字符".to_string());
+            }
+            token.to_string()
+        };
         Ok(Self {
             server,
             fingerprint,
+            token,
         })
     }
 }
@@ -269,12 +286,14 @@ mod tests {
 
     #[test]
     fn address_and_fingerprint_validation() {
-        assert!(Choice::parse(" https://cdhwan.pw:6677/path ", "AA:bb").is_err());
-        let c = Choice::parse("cdhwan.pw:6677", &"AB".repeat(32)).unwrap();
+        assert!(Choice::parse(" https://cdhwan.pw:6677/path ", "AA:bb", "").is_err());
+        let c = Choice::parse("cdhwan.pw:6677", &"AB".repeat(32), " my-relay-token ").unwrap();
         assert_eq!(c.server, "cdhwan.pw:6677");
         assert_eq!(c.fingerprint, "ab".repeat(32));
-        assert!(Choice::parse("cdhwan.pw", "").is_err());
-        assert!(Choice::parse("cdhwan.pw:0", "").is_err());
+        assert_eq!(c.token, "my-relay-token");
+        assert!(Choice::parse("cdhwan.pw", "", "").is_err());
+        assert!(Choice::parse("cdhwan.pw:0", "", "").is_err());
+        assert!(Choice::parse("cdhwan.pw:6677", "", "abc").is_err());
     }
 
     #[test]
@@ -290,6 +309,7 @@ mod tests {
         let state = ServerState::load(
             "old.invalid:6677",
             "",
+            "",
             "web".into(),
             "linux".into(),
             Some(file.clone()),
@@ -298,12 +318,15 @@ mod tests {
         .unwrap();
         assert_eq!(state.config().server, "old.invalid:6677");
 
-        let updated = state.set("cdhwan.pw:6677", "").unwrap();
+        let updated = state.set("cdhwan.pw:6677", "", "my-relay-token").unwrap();
         assert_eq!(updated.server, "cdhwan.pw:6677");
+        assert_eq!(updated.token, "my-relay-token");
         assert_eq!(updated.default_server, "old.invalid:6677");
+        assert_eq!(state.current().token, "my-relay-token");
 
         let loaded = ServerState::load(
             "old.invalid:6677",
+            "",
             "",
             "web".into(),
             "linux".into(),
@@ -312,6 +335,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(loaded.config().server, "cdhwan.pw:6677");
+        assert_eq!(loaded.config().token, "my-relay-token");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

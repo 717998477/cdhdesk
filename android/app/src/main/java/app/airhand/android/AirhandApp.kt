@@ -295,7 +295,7 @@ class AirhandApp : Application() {
         if (old.updateChannel != now.updateChannel) updater.channelChanged()
         if (!old.checkUpdates && now.checkUpdates) updater.autoCheck()
         val trustReset = old.trustedFp.isNotEmpty() && now.trustedFp.isEmpty()
-        if (old.server != now.server || old.fingerprint != now.fingerprint || old.deviceName != now.deviceName || trustReset) {
+        if (old.server != now.server || old.fingerprint != now.fingerprint || old.token != now.token || old.deviceName != now.deviceName || trustReset) {
             endSession()
             _terminals.value.forEach { endTerminal(it) }
             controller.restart()

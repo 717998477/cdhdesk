@@ -501,12 +501,14 @@ private fun TvSettings(onBack: () -> Unit) {
     var server by remember { mutableStateOf(s.server) }
     var route by remember { mutableStateOf(s.route) }
     var fp by remember { mutableStateOf(s.fingerprint) }
+    var token by remember { mutableStateOf(s.token) }
     var name by remember { mutableStateOf(s.deviceName) }
     val currentLanguage by rememberAppLanguage()
     var language by remember(currentLanguage) { mutableStateOf(currentLanguage) }
     val defaultName = remember { SettingsStore.defaultDeviceName(app) }
     fun serverError(v: String) = if (validServer(v)) null else ctx.getString(R.string.server_address_invalid)
     fun fpError(v: String) = Native.checkFingerprint(v)?.let { ctx.getString(R.string.fingerprint_invalid) }
+    fun tokenError(v: String) = v.trim().takeIf { it.isNotEmpty() && it.length !in 4..128 }?.let { ctx.getString(R.string.token_invalid) }
     // 从首页的「发现新版本」进入时直接选中更新；后台检查稍后完成时不要抢焦点。
     val focusUpdate = remember { app.updater.enabled && app.updater.state.value is UpdateState.Available }
     val first = remember { FocusRequester() }
@@ -543,6 +545,13 @@ private fun TvSettings(onBack: () -> Unit) {
             validate = ::fpError,
         ) { fp = it }
         TvTextSetting(
+            title = stringResource(R.string.server_token),
+            value = token,
+            emptyText = stringResource(R.string.token_default),
+            supporting = stringResource(R.string.token_hint),
+            validate = ::tokenError,
+        ) { token = it }
+        TvTextSetting(
             title = stringResource(R.string.device_name),
             value = name,
             emptyText = defaultName,
@@ -569,7 +578,7 @@ private fun TvSettings(onBack: () -> Unit) {
                 stringResource(R.string.save),
                 modifier = Modifier.focusRequester(save),
                 accent = true,
-                enabled = serverError(server) == null && fpError(fp) == null,
+                enabled = serverError(server) == null && fpError(fp) == null && tokenError(token) == null,
                 wide = true,
             ) {
                 app.updateSettings {
@@ -579,6 +588,7 @@ private fun TvSettings(onBack: () -> Unit) {
                         server = server.trim(),
                         route = route,
                         fingerprint = fp.trim(),
+                        token = token.trim(),
                         deviceName = name.trim(),
                         trustedServer = if (reset) "" else it.trustedServer,
                         trustedFp = if (reset) "" else it.trustedFp,

@@ -265,6 +265,8 @@ export function AdminPanel() {
       setToken(r.token);
       setTokenEdit("");
       setTokenHint(t("admin.tokenSaved"));
+      // 网页控制台本身也换成了新令牌，重新加载让 WebSocket 用新令牌重连
+      window.setTimeout(() => window.location.reload(), 800);
     } catch (e) {
       setTokenHint(e instanceof Error ? e.message : String(e));
     } finally {

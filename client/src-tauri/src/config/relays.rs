@@ -19,15 +19,19 @@ pub struct Relay {
     pub name: String,
     pub server: String,
     pub fingerprint: String,
+    /// 自定义中继接入令牌；空字符串表示使用编译进程序的默认令牌
+    #[serde(default)]
+    pub token: String,
     #[serde(default)]
     pub remembered: Option<String>,
 }
 
 impl Relay {
     fn normalize(&mut self) -> Result<()> {
-        let choice = ServerChoice::new(&self.server, &self.fingerprint)?;
+        let choice = ServerChoice::new(&self.server, &self.fingerprint)?.with_token(&self.token)?;
         self.server = choice.server;
         self.fingerprint = choice.fingerprint;
+        self.token = choice.token;
         self.name = self.name.trim().to_owned();
         ensure!(self.server.len() <= 512, "server address too long");
         ensure!(
@@ -42,6 +46,7 @@ impl Relay {
         self.name == other.name
             && self.server == other.server
             && self.fingerprint == other.fingerprint
+            && self.token == other.token
     }
 }
 
@@ -68,6 +73,11 @@ fn read(doc: &DocumentMut) -> Vec<Relay> {
                     None => continue,
                 },
             },
+            token: table
+                .get("token")
+                .and_then(Item::as_str)
+                .unwrap_or("")
+                .into(),
             remembered: match table.get("remembered") {
                 None => None,
                 Some(item) => match item
@@ -143,6 +153,9 @@ fn put(doc: &mut DocumentMut, list: &[Relay]) {
         t["name"] = value(&r.name);
         t["server"] = value(&r.server);
         t["fingerprint"] = value(&r.fingerprint);
+        if !r.token.is_empty() {
+            t["token"] = value(&r.token);
+        }
         if let Some(fp) = &r.remembered {
             t["remembered"] = value(fp);
         }
@@ -218,6 +231,11 @@ pub fn link(
     let r = list.iter().find(|r| r.server == server)?;
     let (name, os) = crate::sysinfo::host_identity();
     let link = LinkConfig::new(server, &r.fingerprint, name, os).ok()?;
+    let link = if r.token.is_empty() {
+        link
+    } else {
+        link.with_token(&r.token)
+    };
     let remembered = parse_fingerprint(r.remembered.as_deref().unwrap_or("")).ok()?;
     Some(Arc::new(link.with_store(Arc::new(RelayTrust {
         memory: MemoryTrust::with(server, remembered),
@@ -258,12 +276,14 @@ server = "extra:4433"
                 name: " A ".into(),
                 server: " a:4433 ".into(),
                 fingerprint: "AB".repeat(32),
+                token: " relay-a-token ".into(),
                 remembered: None,
             },
             Relay {
                 name: "B".into(),
                 server: "b:4433".into(),
                 fingerprint: String::new(),
+                token: String::new(),
                 remembered: Some("ff".repeat(32)),
             },
         ];

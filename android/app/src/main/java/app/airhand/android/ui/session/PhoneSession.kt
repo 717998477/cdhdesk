@@ -902,15 +902,16 @@ private fun FilesPage(
     onlyPane: Boolean = false,
 ) {
     val key = session.lastFilesKey
-    // 双栏互传：左边手机、右边电脑，勾好了点箭头（两个方向都行）
+    // 双栏互传：左边手机、右边电脑（浅色文件管理页，自己画标题栏和返回）
     var pane by remember { mutableStateOf(onlyPane) }
-    SubPage(
-        if (pane) stringResource(R.string.files_pane) else stringResource(R.string.cat_files),
-        if (pane && !onlyPane) ({ pane = false }) else onBack,
-    ) {
-        when {
-            pane -> PaneTransfer(session)
-            else -> FilesMenu(session, key, onClose, onPane = { pane = true })
+    if (pane) {
+        PaneTransfer(
+            session,
+            onBack = if (!onlyPane) ({ pane = false }) else onBack,
+        )
+    } else {
+        SubPage(stringResource(R.string.cat_files), onBack) {
+            FilesMenu(session, key, onClose, onPane = { pane = true })
         }
     }
 }

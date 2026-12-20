@@ -52,7 +52,15 @@ import org.json.JSONObject
 import java.io.File
 
 /** 盘符 / 目录里的一项（界面用的） */
-internal data class DiskItem(val name: String, val dir: Boolean, val size: Long)
+internal data class DiskItem(
+    val name: String,
+    val dir: Boolean,
+    val size: Long,
+    val mtime: Long = 0,
+    val ctime: Long = 0,
+    val readonly: Boolean = false,
+    val hidden: Boolean = false,
+)
 
 /**
  * 浏览电脑上的文件（文件互传 →「浏览电脑文件」）：像文件管理器一样一层层看，
@@ -241,8 +249,14 @@ internal fun listDir(session: RemoteSession, path: List<String>): Pair<List<Disk
             val o = ok.getJSONObject(i)
             val name = o.optString("name")
             if (name.isBlank()) continue
-            val free = o.optLong("free")
-            out += DiskItem(name, true, free)
+            out += DiskItem(
+            name = name,
+            dir = true,
+            size = o.optLong("size"),
+            mtime = o.optLong("mtime"),
+            ctime = o.optLong("ctime"),
+            readonly = !o.optBoolean("write", true),
+        )
         }
         return out to false
     }
@@ -256,7 +270,15 @@ internal fun listDir(session: RemoteSession, path: List<String>): Pair<List<Disk
         val o = entries.getJSONObject(i)
         val name = o.optString("name")
         if (name.isBlank() || name == "." || name == "..") continue
-        out += DiskItem(name, o.optBoolean("dir"), o.optLong("size"))
+        out += DiskItem(
+            name = name,
+            dir = o.optBoolean("dir"),
+            size = o.optLong("size"),
+            mtime = o.optLong("mtime"),
+            ctime = o.optLong("ctime"),
+            readonly = o.optBoolean("readonly"),
+            hidden = o.optBoolean("hidden"),
+        )
     }
     return out to ok.optBoolean("more")
 }

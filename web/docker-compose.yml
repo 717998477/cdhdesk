@@ -29,6 +29,11 @@ services:
       # 中转服务器的证书指纹（docker compose logs airhand | grep fingerprint）。留空则第一次连上时记下服务器的证书
       # （data/server-trust.txt），之后证书变了就拒绝连接；服务器确实换了证书时删掉那个文件
       AIRHAND_SERVER_FP: ${AIRHAND_SERVER_FP:-}
+      # 中转服务器的接入令牌；留空使用镜像里编译进程序的默认令牌，也可以稍后在网页控制台的 设置 → 服务器 里修改
+      AIRHAND_SERVER_TOKEN: ${AIRHAND_SERVER_TOKEN:-}
+      # 中继后台管理端口（用于在网页"管理"页查看/修改接入令牌、释放控制码），例如 http://airhand-server:6679
+      AIRHAND_ADMIN_URL: ${AIRHAND_ADMIN_URL:-}
+      AIRHAND_ADMIN_TOKEN: ${AIRHAND_ADMIN_TOKEN:-}
       # 被控端托盘里"谁在控制"显示的名称
       AIRHAND_NAME: ${AIRHAND_NAME:-Airhand Web}
       # 访问密码（浏览器弹出登录框，用户名随意）。留空则任何能访问这个端口的人都能使用控制台

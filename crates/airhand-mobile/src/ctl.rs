@@ -39,6 +39,9 @@ pub struct LinkSettings {
     /// 设置里填的证书指纹；空字符串表示第一次连上时记下（见 `airhand_link::net`）
     #[serde(default)]
     pub fingerprint: String,
+    /// 设置里填的接入令牌；空字符串表示用程序内置的默认令牌
+    #[serde(default)]
+    pub token: String,
     /// 之前第一次连上服务器时记下的指纹（Kotlin 保存在设置里，见 [`TRUST_EVENT`]）
     #[serde(default)]
     pub trust: Option<Learned>,
@@ -108,13 +111,16 @@ impl LinkSettings {
             Some((server, fp)) => MemoryTrust::with(server, Some(fp)),
             None => MemoryTrust::default(),
         };
-        Ok(LinkConfig::new(
+        let mut cfg = LinkConfig::new(
             self.server.trim(),
             &self.fingerprint,
             self.name.clone(),
             self.os.clone(),
-        )?
-        .with_store(Arc::new(EventTrust { mem, events })))
+        )?;
+        if !self.token.trim().is_empty() {
+            cfg = cfg.with_token(self.token.trim());
+        }
+        Ok(cfg.with_store(Arc::new(EventTrust { mem, events })))
     }
 }
 
@@ -166,6 +172,25 @@ pub enum Cmd {
         path: String,
         src: String,
     },
+    /// 查看电脑上一项文件/目录的详情：回复 `{"ok": DiskEntry}`
+    DiskStat { sid: u32, path: String },
+    /// 重命名/移动电脑上的文件或目录：回复 `{"ok": DiskEntry}`（或 `{"ok": null}`）
+    DiskRename {
+        sid: u32,
+        from: String,
+        to: String,
+        #[serde(default)]
+        replace: bool,
+    },
+    /// 删除电脑上的文件或空目录：回复 `{"ok": DiskEntry}`（或 `{"ok": null}`）
+    DiskRemove {
+        sid: u32,
+        path: String,
+        #[serde(default)]
+        dir: bool,
+    },
+    /// 在电脑上新建目录：回复 `{"ok": DiskEntry}`（或 `{"ok": null}`）
+    DiskMkdir { sid: u32, path: String },
     /// 手机这头的复制：暂停 / 继续（`pause=true` 停）。插队的命令，不用等复制结束
     PaneStall { pause: bool },
     /// 取消手机这头的复制：正在飞的那几块收完就停，对面写到一半的文件删掉
@@ -352,6 +377,50 @@ impl Ctl {
             }
             Cmd::DiskGet { sid, path, dest } => return self.disk_get(sid, wire_path(path), dest),
             Cmd::DiskPut { sid, path, src } => return self.disk_put(sid, wire_path(path), src),
+            Cmd::DiskStat { sid, path } => {
+                return self.disk(
+                    sid,
+                    airhand_proto::disk::DiskMsg::Stat {
+                        req: 0,
+                        path: wire_path(path),
+                    },
+                );
+            }
+            Cmd::DiskRename {
+                sid,
+                from,
+                to,
+                replace,
+            } => {
+                return self.disk(
+                    sid,
+                    airhand_proto::disk::DiskMsg::Rename {
+                        req: 0,
+                        from: wire_path(from),
+                        to: wire_path(to),
+                        replace,
+                    },
+                );
+            }
+            Cmd::DiskRemove { sid, path, dir } => {
+                return self.disk(
+                    sid,
+                    airhand_proto::disk::DiskMsg::Remove {
+                        req: 0,
+                        path: wire_path(path),
+                        dir,
+                    },
+                );
+            }
+            Cmd::DiskMkdir { sid, path } => {
+                return self.disk(
+                    sid,
+                    airhand_proto::disk::DiskMsg::Mkdir {
+                        req: 0,
+                        path: wire_path(path),
+                    },
+                );
+            }
             Cmd::PaneStall { pause } => {
                 self.stop.set_paused(pause);
                 return json!({ "ok": null }).to_string();
@@ -403,6 +472,10 @@ impl Ctl {
             },
             Some(DiskMsg::StatReply { entry, error, .. }) => match error {
                 Some(e) => err(Problem::failed(format!("找不到：{e:?}"))),
+                None => json!({ "ok": entry }).to_string(),
+            },
+            Some(DiskMsg::Reply { entry, error, .. }) => match error {
+                Some(e) => err(Problem::failed(format!("操作失败：{e:?}"))),
                 None => json!({ "ok": entry }).to_string(),
             },
             Some(other) => err(Problem::failed(format!("对方答的不是要的：{other:?}"))),
@@ -765,6 +838,7 @@ mod tests {
         let cfg = LinkSettings {
             server: "127.0.0.1:4433".into(),
             fingerprint: "zz".into(),
+            token: String::new(),
             trust: None,
             name: String::new(),
             os: String::new(),
@@ -800,6 +874,13 @@ mod tests {
         let old: LinkSettings =
             serde_json::from_str(r#"{"server":"relay:4433","fingerprint":""}"#).unwrap();
         assert!(old.trust.is_none());
+        assert!(old.token.is_empty());
+        // 自定义接入令牌会随 LinkConfig 一起带给服务器
+        let custom: LinkSettings =
+            serde_json::from_str(r#"{"server":"relay:4433","fingerprint":"","token":" my-relay-token "}"#)
+                .unwrap();
+        assert_eq!(custom.token.trim(), "my-relay-token");
+        assert_eq!(custom.link(Arc::new(Queue::new(1))).unwrap().token, "my-relay-token");
     }
 
     #[test]
@@ -807,6 +888,7 @@ mod tests {
         let ctl = Ctl::start(&LinkSettings {
             server: "127.0.0.1:1".into(),
             fingerprint: String::new(),
+            token: String::new(),
             trust: None,
             name: "test".into(),
             os: "test".into(),

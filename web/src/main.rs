@@ -8,6 +8,7 @@
 //! * `AIRHAND_SERVER`          中转服务器地址 `host:port`，默认 `127.0.0.1:4433`
 //! * `AIRHAND_SERVER_FP`       中转服务器的证书指纹（服务器日志里打印的那个）；不设置则第一次连上时记下服务器的指纹，
 //!   之后只认它（见 [`trust`]）
+//! * `AIRHAND_SERVER_TOKEN`    中转服务器的接入令牌（默认用编译进程序的令牌；也可以在网页控制台的 设置 → 服务器 里改）
 //! * `AIRHAND_SERVER_TRUST`    没有设置 `AIRHAND_SERVER_FP` 时，记下的指纹存在这个文件里。默认放在 `AIRHAND_WEB_CERT`
 //!   所在的目录（`server-trust.txt`）；都没有设置时只记在内存里，重启后重新记
 //! * `AIRHAND_WEB_IDENTITY`    网页控制台的端到端加密身份存在这个文件里（见 [`identity`]）。默认放在 `AIRHAND_WEB_CERT`
@@ -63,6 +64,7 @@ async fn main() -> Result<()> {
 
     let server = env_or("AIRHAND_SERVER", "127.0.0.1:4433");
     let fingerprint = env("AIRHAND_SERVER_FP").unwrap_or_default();
+    let token = env("AIRHAND_SERVER_TOKEN").unwrap_or_default();
     let name = env_or("AIRHAND_NAME", "Airhand Web");
     let os = format!("{} (web console)", std::env::consts::OS);
     let trust_file = env("AIRHAND_SERVER_TRUST").map(PathBuf::from).or_else(|| {
@@ -102,6 +104,7 @@ async fn main() -> Result<()> {
     let relay = Arc::new(server::ServerState::load(
         &server,
         &fingerprint,
+        &token,
         name,
         os,
         server_file,

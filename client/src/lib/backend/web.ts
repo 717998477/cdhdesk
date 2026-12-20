@@ -76,7 +76,7 @@ class WebConsole extends ConsoleLink implements Backend {
     super(async () => consoleUrl());
     this.serverSettings = {
       get: () => relayRequest<ServerConfig>("GET"),
-      set: (server, fingerprint) => relayRequest<ServerConfig>("POST", { server, fingerprint }),
+      set: (server, fingerprint, token) => relayRequest<ServerConfig>("POST", { server, fingerprint, token }),
       setRelays: () => Promise.reject(
         { kind: "failed", detail: "the web console has only one relay server" } satisfies Problem,
       ),

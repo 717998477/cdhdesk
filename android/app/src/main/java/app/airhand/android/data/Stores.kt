@@ -90,6 +90,8 @@ data class Settings(
     val route: RoutePolicy = RoutePolicy.AUTO,
     /** 服务器证书指纹，空字符串表示第一次连上时记下服务器的证书（[trustedFp]），之后只认它 */
     val fingerprint: String = BuildConfig.DEFAULT_SERVER_FP,
+    /** 中转服务器接入令牌，空字符串表示使用程序内置的默认令牌 */
+    val token: String = "",
     /** 没有填指纹时，第一次连上服务器时记下的指纹（Rust 的 serverTrust 事件），和记下它时的服务器地址 */
     val trustedServer: String = "",
     val trustedFp: String = "",
@@ -177,6 +179,7 @@ data class Settings(
         .put("server", server)
         .put("route", route.wire)
         .put("fingerprint", fingerprint)
+        .put("token", token)
         .put("trustedServer", trustedServer)
         .put("trustedFp", trustedFp)
         .put("deviceName", deviceName)
@@ -237,6 +240,7 @@ data class Settings(
                 server = o.optString("server", d.server).ifBlank { d.server },
                 route = RoutePolicy.of(o.optStringOrNull("route")),
                 fingerprint = o.optString("fingerprint", d.fingerprint),
+                token = o.optString("token", ""),
                 trustedServer = o.optString("trustedServer", ""),
                 trustedFp = o.optString("trustedFp", ""),
                 deviceName = o.optString("deviceName", ""),

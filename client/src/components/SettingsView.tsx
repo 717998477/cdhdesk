@@ -1097,10 +1097,12 @@ function ServerForm({ original, onCancel, onSaved }: {
   const [removing, setRemoving] = useState(false);
   const [address, setAddress] = useState("");
   const [fingerprint, setFingerprint] = useState("");
+  const [token, setToken] = useState("");
   const busy = useStore((s) => s.savingServers);
   const [error, setError] = useState<Problem | null>(null);
   const addressId = useId();
   const fpId = useId();
+  const tokenId = useId();
   const nameId = useId();
 
   useEffect(() => {
@@ -1117,6 +1119,7 @@ function ServerForm({ original, onCancel, onSaved }: {
         setName(existing?.name ?? "");
         setAddress(original);
         setFingerprint(existing?.fingerprint ?? (original === c.server ? c.fingerprint : ""));
+        setToken(existing?.token ?? (original === c.server ? c.token : ""));
       },
       (e) => live && setError(toProblem(e)),
     );
@@ -1145,11 +1148,14 @@ function ServerForm({ original, onCancel, onSaved }: {
   const duplicate = [cfg, ...cfg.relays].some((r) => r.server !== original && r.server.toLowerCase() === server.toLowerCase());
   const addressOk = validServer(address) && !duplicate;
   const fp = normalizeFingerprint(fingerprint);
-  const changed = server !== original || fp !== previous?.fingerprint || name.trim() !== previous?.name;
-  const isDefault = server === cfg.defaultServer && fp === cfg.defaultFingerprint;
+  const tokenValue = token.trim();
+  const tokenChars = Array.from(tokenValue).length;
+  const tokenOk = tokenChars === 0 || (tokenChars >= 4 && tokenChars <= 128);
+  const changed = server !== original || fp !== previous?.fingerprint || tokenValue !== (previous?.token ?? "") || name.trim() !== previous?.name;
+  const isDefault = server === cfg.defaultServer && fp === cfg.defaultFingerprint && tokenValue === "";
   // 没有固定指纹、还是这个服务器时，给看第一次连接时记住的证书（可以和服务器日志对一下，一键固定）
   const remembered = !fp && server === original ? previous?.remembered : null;
-  const canSave = addressOk && fp !== null && changed && !busy;
+  const canSave = addressOk && fp !== null && tokenOk && changed && !busy;
 
   const save = async (remove = false) => {
     if (store.get().savingServers || (!remove && !canSave)) return;
@@ -1159,9 +1165,9 @@ function ServerForm({ original, onCancel, onSaved }: {
       if (remove) {
         onSaved(await settings.setRelays(cfg.relays.filter((r) => r.server !== original)));
       } else if (fp !== null && primary) {
-        onSaved(await settings.set(server, fp));
+        onSaved(await settings.set(server, fp, tokenValue));
       } else if (fp !== null) {
-        const entry: Relay = { server, name: name.trim(), fingerprint: fp };
+        const entry: Relay = { server, name: name.trim(), fingerprint: fp, token: tokenValue };
         const list = original ? cfg.relays.map((r) => r.server === original ? entry : r) : [...cfg.relays, entry];
         const select = !original || store.get().selectedServer === original;
         onSaved(await settings.setRelays(list), select ? server : undefined);
@@ -1261,6 +1267,33 @@ function ServerForm({ original, onCancel, onSaved }: {
         )}
       </div>
 
+      <div className="field">
+        <label className="field-label" htmlFor={tokenId}>
+          <span>
+            {t("server.token")} <span className="field-optional">{t("server.optional")}</span>
+          </span>
+        </label>
+        <input
+          id={tokenId}
+          name="token"
+          type="password"
+          maxLength={128}
+          aria-invalid={!tokenOk}
+          aria-describedby={`${tokenId}-hint`}
+          className={`text-input mono ${!tokenOk ? "invalid" : ""}`}
+          value={token}
+          placeholder={t("server.tokenPlaceholder")}
+          spellCheck={false}
+          autoComplete="new-password"
+          autoCapitalize="off"
+          disabled={busy}
+          onChange={(e) => setToken(e.target.value)}
+        />
+        <div id={`${tokenId}-hint`} className={tokenOk ? "field-hint" : "field-error"}>
+          {tokenOk ? t("server.tokenHint") : t("server.invalidToken")}
+        </div>
+      </div>
+
       {primary && <div className="field-hint">{t("server.applyHint")}</div>}
       {removing && <div className="alert warn" role="alert">{t("server.removeHint", { server: original })}</div>}
 
@@ -1281,6 +1314,7 @@ function ServerForm({ original, onCancel, onSaved }: {
             onClick={() => {
               setAddress(cfg.defaultServer);
               setFingerprint(cfg.defaultFingerprint);
+              setToken("");
             }}
           >
             {t("server.useDefault")}
