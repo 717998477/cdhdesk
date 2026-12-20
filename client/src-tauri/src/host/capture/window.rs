@@ -388,6 +388,8 @@ struct MonitorCapture {
     stat_new: u32,
     stat_none: u32,
     dedup: super::FrameDedup,
+    /// WGC 是否已经让系统把真实光标画进采集画面（扩展屏需要看到光标；普通远控由控制端自己画）
+    cursor: bool,
     _runtime: Runtime,
 }
 
@@ -488,6 +490,7 @@ impl MonitorCapture {
             stat_new: 0,
             stat_none: 0,
             dedup: super::FrameDedup::default(),
+            cursor: false,
             _runtime: runtime,
         })
     }
@@ -686,10 +689,16 @@ impl MonitorCapture {
 }
 
 impl Capturer for MonitorCapture {
-    fn next(&mut self, timeout: Duration, pool: &mut FramePool, _: bool) -> Result<CaptureUpdate> {
+    fn next(&mut self, timeout: Duration, pool: &mut FramePool, draw: bool) -> Result<CaptureUpdate> {
+        if self.cursor != draw {
+            self.cursor = draw;
+            // 系统光标由 WGC 直接画进画面，扩展屏才能看到真实鼠标位置
+            let _ = self.stream.session.SetIsCursorCaptureEnabled(draw);
+        }
         let frame = self.copy_next(timeout, pool)?;
         let activity = frame.is_some();
         let frame = self.dedup.filter(frame)?;
+        let drawn = if draw { frame.clone() } else { None };
         if frame.is_some() {
             self.stat_new += 1;
         } else {
@@ -710,6 +719,7 @@ impl Capturer for MonitorCapture {
         Ok(CaptureUpdate {
             activity,
             frame,
+            drawn,
             ..Default::default()
         })
     }

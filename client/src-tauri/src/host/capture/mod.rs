@@ -702,9 +702,6 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
     /// 之后照原来的一分钟重试桌面复制
     #[cfg(windows)]
     let mut restarted = false;
-    /// 上一次看过的累计取帧超时数（见 [dxgi::timeouts]）
-    #[cfg(windows)]
-    let mut last_timeouts = dxgi::timeouts();
     /// 上一次叫醒显示器的时刻（一整秒没有新画面时定时叫醒：熄屏/显示器关了电源时桌面复制只剩超时，
     /// GDI 复核也是静止的黑屏，上面那段不会叫）
     #[cfg(windows)]
@@ -725,17 +722,11 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
             // 先让线程回到输入桌面（会话被切走时旧句柄绑在旧桌面上），再重建复制句柄。
             #[cfg(windows)]
             {
-                // 合成停摆的实况是"每秒好几次取帧超时 + 零星一两帧新画面"，只看"这一秒零新帧"
-                // 永远等不到，所以超时也一起算
-                let timeouts = dxgi::timeouts();
-                let stuck_timeouts = timeouts.saturating_sub(last_timeouts);
-                last_timeouts = timeouts;
+                // 只有这一秒一个新画面都没有才算停滞。静止桌面上桌面复制等不到变化时本来就会反复超时，
+                // 但每秒仍有两三帧新画面（光标/时钟/合成刷新），把超时也算进去会在正常远控桌面时
+                // 每两秒误判一次停滞，反复叫醒显示器、重开采集/回退 WGC，导致电脑屏幕连闪好几下。
                 let wgc_alive = prefer_wgc && stat_active > 0;
-                if !basic_render
-                    && !wgc_alive
-                    && (stat_new == 0 || stuck_timeouts >= 3)
-                    && !prefer_gdi
-                {
+                if !basic_render && !wgc_alive && stat_new == 0 && !prefer_gdi {
                     starved += 1;
                 } else {
                     starved = 0;
@@ -961,7 +952,16 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
             shared.slot.clear_drawn();
         }
         match c.next(Duration::from_millis(100), &mut pool, draw) {
-            Ok(u) => {
+            Ok(mut u) => {
+                // 订阅者要"带光标的那一路画面"（扩展屏），但 WGC/GDI 采集器只产出普通画面，
+                // 不会填 drawn。以前这里不兜底，扩展屏回退 WGC 后编码管线一直等 drawn 序号、
+                // 一帧都拿不到，手机就一直黑屏，旋转屏幕触发重开回到桌面复制后才恢复。
+                // 没提供 drawn 的采集器把普通画面同时作为带光标画面发布，至少保证画面能出来。
+                if draw && u.drawn.is_none()
+                    && let Some(f) = u.frame.as_ref()
+                {
+                    u.drawn = Some(f.clone());
+                }
                 #[cfg(windows)]
                 if u.activity {
                     stat_active += 1;
