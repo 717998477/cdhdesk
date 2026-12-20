@@ -970,7 +970,7 @@ export default {
   "disks.reverseWrite": "允许对方写入",
   "disks.reverseWriteHint": "关掉就是只读：对方只能看，改不了。",
   "softwareThreads.title": "软件编码线程数",
-  "softwareThreads.hint": "只在没有可用硬件编码器的电脑上生效（例如无显卡虚拟机）：用 OpenH264 多线程做软件编码的线程数。自动 / 1 为单线程；核越多帧率越高，也更占 CPU，改完马上生效",
+  "softwareThreads.hint": "只在没有可用硬件编码器的电脑上生效（例如无显卡虚拟机）：用 OpenH264 多线程做软件编码的线程数。自动 / 1 为单线程；OpenH264 最多支持 4 个编码线程（多切片并行），核多时帧率更高、也更占 CPU，改完马上生效",
   "softwareThreads.auto": "自动",
   "disks.keep": "退出远程后保留挂着的磁盘",
   "disks.keepHint": "不开（默认）时，断开远程连接就把挂上来的远程盘自动卸掉；开了就一直留着，下次再连也还在。",

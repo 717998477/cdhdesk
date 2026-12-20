@@ -50,8 +50,38 @@ pub struct OpenH264Encoder {
 }
 
 impl OpenH264Encoder {
-    /// `threads`：内部编码线程数。0 = OpenH264 自动，1 = 单线程，>1 = 固定线程数。
+    /// OpenH264 的多线程编码按切片并行（iMultipleThreadIdc 只建线程池，默认单切片时线程全闲着），
+    /// 而且源码里 MAX_THREADS_NUM=4，设置再高也最多用 4 个线程。这里返回实际可用的线程/切片数，
+    /// 同时按分辨率保证切片数不超过 OpenH264 的 GOM 行分组校验能接受的最大值。
+    fn effective_threads(w: u32, h: u32, requested: u16) -> u16 {
+        let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1) as u16;
+        let wanted = if requested == 0 { cores } else { requested };
+        let wanted = wanted.clamp(1, 4);
+        if wanted <= 1 {
+            return 1;
+        }
+        // 与 OpenH264 SliceArgumentValidationFixedSliceMode / GomValidCheckSliceNum 一致：
+        // 每片至少占 iGomSize 个宏块（1080p 下为 4 行宏块 = 480 个），否则参数校验会失败。
+        let mb_w = w.div_ceil(16);
+        let mb_h = h.div_ceil(16);
+        let rows = if mb_w <= 15 || mb_w <= 30 {
+            2
+        } else if mb_w <= 60 {
+            4
+        } else {
+            4
+        };
+        let max_slices = (mb_w * mb_h) / (mb_w * rows);
+        wanted.min(max_slices.clamp(1, 4) as u16).max(1)
+    }
+
+    /// `threads`：内部编码线程数。0 = 自动（最多 4 个），1 = 单线程，>1 = 指定线程数（OpenH264 上限 4）。
     pub fn new(w: u32, h: u32, fps: u8, kbps: u32, threads: u16) -> Result<Self> {
+        let slices = Self::effective_threads(w, h, threads);
+        airhand_link::trace::line(
+            "enc",
+            format!("OpenH264 多线程：请求 {threads}（0=自动），实际 {slices} 线程 / {slices} 切片"),
+        );
         // 码率越高，允许的最低 QP 越低（画质上限越高）
         let min_qp = if kbps >= 15_000 {
             10
@@ -65,7 +95,8 @@ impl OpenH264Encoder {
             .rate_control_mode(RateControlMode::Bitrate)
             .bitrate(BitRate::from_bps(kbps.saturating_mul(1000)))
             .max_frame_rate(FrameRate::from_hz(fps as f32))
-            .num_threads(threads)
+            .num_threads(slices)
+            .slice_count(slices)
             .skip_frames(false)
             .complexity(Complexity::Low)
             .qp(QpRange::new(min_qp, 42))

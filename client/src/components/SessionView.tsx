@@ -859,9 +859,11 @@ export function SessionView({ s }: { s: RemoteSession }) {
 
       <div
         className={`stage ${dropping ? "dropping" : ""}`}
-        // 拖到画面上的文件（文件夹也行）：放进对方的剪贴板，在对方那里粘贴（见 files.ts）。桌面版的窗口里拖放由 Tauri 接管
+        // 拖到画面上的文件（文件夹也行）：放进对方的剪贴板，在对方那里粘贴（见 files.ts）。
+        // 桌面版窗口也关闭了 Tauri 的原生 drag-drop 处理器（disable_drag_drop_handler），
+        // 拖放会走 Web 的 HTML5 drop 事件；之前只在网页版开启，桌面端窗口收不到 drop，拖文件没反应。
         onDragOver={(e) => {
-          if (api.kind !== "web" || !live || !e.dataTransfer.types.includes("Files")) return;
+          if (!live || !e.dataTransfer.types.includes("Files")) return;
           e.preventDefault();
           if (!s.clipboardSync) {
             e.dataTransfer.dropEffect = "none";
@@ -874,7 +876,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
           if (e.currentTarget === e.target) setDropping(false);
         }}
         onDrop={(e) => {
-          if (api.kind !== "web" || !live) return;
+          if (!live) return;
           e.preventDefault();
           setDropping(false);
           if (!s.clipboardSync) return;

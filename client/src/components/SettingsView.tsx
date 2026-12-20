@@ -595,17 +595,23 @@ function HostPage({ host }: { host: HostState }) {
           {host.softwareThreads != null && (
             <Row title={t("softwareThreads.title")} desc={t("softwareThreads.hint")} stack>
               <div className="segmented wrap" role="group" aria-label={t("softwareThreads.title")}>
-                {[0, ...Array.from({ length: Math.min(Math.max(host.cpuCores ?? 1, 1), 16) }, (_, i) => i + 1)].map((n) => (
-                  <button
-                    key={n}
-                    type="button"
-                    className={host.softwareThreads === n ? "active" : ""}
-                    aria-pressed={host.softwareThreads === n}
-                    onClick={() => hostAction({ cmd: "setSoftwareThreads", threads: n })}
-                  >
-                    {n === 0 ? t("softwareThreads.auto") : `${n}`}
-                  </button>
-                ))}
+                {/* OpenH264 源码 MAX_THREADS_NUM=4，多切片并行最多用到 4 个线程，选 5/6 实际也是 4 */}
+                {[0, ...Array.from({ length: Math.min(Math.max(host.cpuCores ?? 1, 1), 4) }, (_, i) => i + 1)].map((n) => {
+                  const max = Math.min(Math.max(host.cpuCores ?? 1, 1), 4);
+                  const active = host.softwareThreads !== null
+                    && (host.softwareThreads === 0 ? n === 0 : n === Math.min(host.softwareThreads, max));
+                  return (
+                    <button
+                      key={n}
+                      type="button"
+                      className={active ? "active" : ""}
+                      aria-pressed={active}
+                      onClick={() => hostAction({ cmd: "setSoftwareThreads", threads: n })}
+                    >
+                      {n === 0 ? t("softwareThreads.auto") : `${n}`}
+                    </button>
+                  );
+                })}
               </div>
             </Row>
           )}
