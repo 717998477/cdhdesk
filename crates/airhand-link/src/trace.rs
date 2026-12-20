@@ -8,11 +8,13 @@
 
 use std::io::Write;
 use std::path::PathBuf;
+use std::io::{BufRead, BufReader};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 static ON: AtomicBool = AtomicBool::new(false);
 static SEEN: AtomicBool = AtomicBool::new(false);
+static INIT: AtomicBool = AtomicBool::new(false);
 static LOCK: Mutex<()> = Mutex::new(());
 static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
@@ -34,6 +36,17 @@ fn enabled() -> bool {
     ON.load(Ordering::Relaxed)
 }
 
+/// 已有日志的版本和当前进程不一样（或者没有版本头）：该滚走重开一份
+fn stale(p: &PathBuf, version: &str) -> bool {
+    let Ok(f) = std::fs::File::open(p) else {
+        return false;
+    };
+    let mut first = String::new();
+    let _ = BufReader::new(f).read_line(&mut first);
+    let want = format!("# airhand {version} ");
+    !first.starts_with(&want)
+}
+
 /// 记一行。`kind` 用来区分是哪一侧、哪一块（`video` / `rate` / `loss` / `lane` …）
 pub fn line(kind: &str, msg: impl AsRef<str>) {
     if !enabled() {
@@ -46,16 +59,22 @@ pub fn line(kind: &str, msg: impl AsRef<str>) {
     let ms = zero.elapsed().as_millis();
     let row = format!("[{ms}ms] {kind}: {}\n", msg.as_ref());
     let _g = LOCK.lock();
+    let version = env!("CARGO_PKG_VERSION");
+    if !INIT.swap(true, Ordering::Relaxed) && stale(&p, version) {
+        // 换版本以后旧日志滚成 .1，新日志从新版本的日志头开始，免得以为还在跑旧版
+        let _ = std::fs::remove_file(p.with_extension("log.1"));
+        let _ = std::fs::rename(&p, p.with_extension("log.1"));
+    }
     if let Ok(meta) = std::fs::metadata(&p)
         && meta.len() > 8 * 1024 * 1024
     {
+        let _ = std::fs::remove_file(p.with_extension("log.1"));
         let _ = std::fs::rename(&p, p.with_extension("log.1"));
     }
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) {
         if f.metadata().map(|m| m.len()).unwrap_or(0) == 0 {
             let head = format!(
-                "# airhand {} {} pid {} —— 左右两台各一份，看时间对齐\n",
-                env!("CARGO_PKG_VERSION"),
+                "# airhand {version} {} pid {} —— 左右两台各一份，看时间对齐\n",
                 std::env::consts::OS,
                 std::process::id()
             );
