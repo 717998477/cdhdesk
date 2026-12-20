@@ -50,7 +50,8 @@ pub struct OpenH264Encoder {
 }
 
 impl OpenH264Encoder {
-    pub fn new(w: u32, h: u32, fps: u8, kbps: u32) -> Result<Self> {
+    /// `threads`：内部编码线程数。0 = OpenH264 自动，1 = 单线程，>1 = 固定线程数。
+    pub fn new(w: u32, h: u32, fps: u8, kbps: u32, threads: u16) -> Result<Self> {
         // 码率越高，允许的最低 QP 越低（画质上限越高）
         let min_qp = if kbps >= 15_000 {
             10
@@ -64,6 +65,7 @@ impl OpenH264Encoder {
             .rate_control_mode(RateControlMode::Bitrate)
             .bitrate(BitRate::from_bps(kbps.saturating_mul(1000)))
             .max_frame_rate(FrameRate::from_hz(fps as f32))
+            .num_threads(threads)
             .skip_frames(false)
             .complexity(Complexity::Low)
             .qp(QpRange::new(min_qp, 42))

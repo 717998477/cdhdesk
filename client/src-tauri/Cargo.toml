@@ -1,7 +1,7 @@
 [package]
 name = "airhand"
 description = "Airhand remote desktop client (controller and host in one program)"
-version = "0.6.30"
+version = "0.6.31"
 edition = "2024"
 license = "MIT"
 default-run = "airhand"
@@ -42,7 +42,7 @@ arboard = { version = "3", features = ["image-data"], default-features = false }
 png = "0.18"
 # 编码：OpenH264（屏幕内容模式），YUV 转换与缩放均使用 SIMD
 bytes = "1"
-openh264 = "0.9"
+openh264 = "0.9.10"
 openh264-sys2 = "0.9"
 yuvutils-rs = "0.8"
 fast_image_resize = "6"

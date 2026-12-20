@@ -256,6 +256,9 @@ pub struct Settings {
     pub share_to_remote_only: Vec<String>,
     /// 退出远程后把挂着的盘留着（`keep_disks`，默认关：断开就把挂上来的盘符卸掉）
     pub keep_disks: bool,
+    /// 软件编码（OpenH264）的线程数（`software_threads`，0 = 自动，1 = 单线程，>1 = 固定线程数）。
+    /// 只有没有可用硬件编码器的机器（无显卡虚拟机、Windows To Go 等）才用得上。改了马上生效（见 `host::pipeline`）
+    pub software_threads: u16,
     /// 总是使用 Airhand 的虚拟显示器（`always_virtual`，Windows 被控端，见 `host::virtual_display`）。
     /// 开着时桌面上只留虚拟显示器（本机的显示器撤下桌面），没有会话时也留着。模板里没有它：在设置里切换时写入
     /// （[`save_always_virtual`]）
@@ -312,6 +315,7 @@ impl Default for Settings {
             share_to_remote_write: true,
             share_to_remote_only: Vec::new(),
             keep_disks: false,
+            software_threads: 0,
             always_virtual: false,
             virtual_sound: true,
             self_name: String::new(),
@@ -484,6 +488,9 @@ fn parse(text: &str) -> Result<Settings> {
     }
     if let Some(v) = doc.get("keep_disks").and_then(|v| v.as_bool()) {
         s.keep_disks = v;
+    }
+    if let Some(v) = doc.get("software_threads").and_then(Item::as_integer) {
+        s.software_threads = v.clamp(0, 64) as u16;
     }
     if let Some(v) = doc.get("share_to_remote_only").and_then(|v| v.as_array()) {
         s.share_to_remote_only = v
@@ -1823,6 +1830,26 @@ pub fn save_share_to_remote(enabled: bool, write: bool, only: &[String]) -> Resu
         );
         Ok(())
     })
+}
+
+pub fn save_software_threads(threads: u16) -> Result<()> {
+    let threads = threads.min(64);
+    edit(|doc| {
+        put_setting(
+            doc,
+            "software_threads",
+            toml_edit::value(i64::from(threads)),
+            software_threads_note,
+        );
+        Ok(())
+    })
+}
+
+fn software_threads_note() -> String {
+    tr!(
+        "# 软件编码（OpenH264，只在没有硬件编码器的机器上用到）的线程数：0 自动，1 单线程，2 以上是固定线程数。改了马上生效\n",
+        "# Threads for the software encoder (OpenH264, used only when no hardware encoder is available): 0 auto, 1 single-threaded, 2 or more fixed. Takes effect immediately\n"
+    )
 }
 
 pub fn save_keep_disks(on: bool) -> Result<()> {

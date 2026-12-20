@@ -318,6 +318,8 @@ pub struct Encoder {
     source: Option<u64>,
     /// 直接编码 GPU 上的画面（GPU 零拷贝）
     gpu: bool,
+    /// 软件编码（OpenH264）的内部线程数：0 自动，1 单线程，>1 固定线程数。只对软件编码器有意义
+    threads: u16,
 }
 
 impl Encoder {
@@ -332,6 +334,7 @@ impl Encoder {
         kbps: u32,
         allow_hw: bool,
         allow_gpu: bool,
+        threads: u16,
     ) -> Result<Self> {
         let started = std::time::Instant::now();
         let (src_w, src_h) = (frame.width, frame.height);
@@ -373,13 +376,15 @@ impl Encoder {
             Some(e) => e,
             None => {
                 let (w, h) = size(Codec::H264);
-                Box::new(software::OpenH264Encoder::new(w, h, s.fps, kbps).context("OpenH264")?)
+                Box::new(
+                    software::OpenH264Encoder::new(w, h, s.fps, kbps, threads).context("OpenH264")?,
+                )
             }
         };
         let gpu = gpu.is_some() && inner.takes_gpu();
         let i = inner.info();
         let took_ms = started.elapsed().as_millis() as u64;
-        info!(encoder = %i.name, hw = i.hardware, gpu, codec = ?i.codec, src_w, src_h, w = i.width, h = i.height, kbps, took_ms, "encoder created");
+        info!(encoder = %i.name, hw = i.hardware, gpu, codec = ?i.codec, src_w, src_h, w = i.width, h = i.height, kbps, threads, took_ms, "encoder created");
         Ok(Self {
             inner,
             resizers: (0..resize_threads()).map(|_| fir::Resizer::new()).collect(),
@@ -391,17 +396,20 @@ impl Encoder {
             codec: s.codec,
             source: frame.gpu.as_ref().map(GpuFrame::source),
             gpu,
+            threads,
         })
     }
 
     /// 画面的尺寸、来源或需要重建编码器的参数发生变化时返回 false。
-    pub fn compatible(&self, frame: &Frame, s: &QualitySettings) -> bool {
+    /// `threads` 只对软件编码（OpenH264）有意义：硬件编码器不因它重建。
+    pub fn compatible(&self, frame: &Frame, s: &QualitySettings, threads: u16) -> bool {
         self.src_w == frame.width
             && self.src_h == frame.height
             && self.source == frame.gpu.as_ref().map(GpuFrame::source)
             && self.fps == s.fps
             && self.max_short == s.max_short
             && self.codec == s.codec
+            && (self.inner.info().hardware || self.threads == threads)
     }
 
     pub fn info(&self) -> &EncoderInfo {
@@ -409,7 +417,7 @@ impl Encoder {
     }
 
     /// 为什么需要重建（[`Self::compatible`] 为 false 的那些差别的说明），只用于日志
-    pub fn rebuild_reason(&self, frame: &Frame, s: &QualitySettings) -> String {
+    pub fn rebuild_reason(&self, frame: &Frame, s: &QualitySettings, threads: u16) -> String {
         let (nw, nh) = target_size(frame.width, frame.height, s.max_short);
         let i = self.info();
         let mut parts = Vec::new();
@@ -424,6 +432,9 @@ impl Encoder {
         }
         if self.source != frame.gpu.as_ref().map(GpuFrame::source) {
             parts.push("采集源换了（重新打开了采集）".to_string());
+        }
+        if !self.inner.info().hardware && self.threads != threads {
+            parts.push(format!("软件编码线程 {}→{threads}", self.threads));
         }
         if parts.is_empty() {
             parts.push("未知".to_string());
@@ -570,7 +581,7 @@ mod tests {
             max_short: 0,
             ..Default::default()
         };
-        let mut enc = Encoder::new(&frame, &s, 3000, allow_hw, true).unwrap();
+        let mut enc = Encoder::new(&frame, &s, 3000, allow_hw, true, 0).unwrap();
         assert!(!enc.uses_gpu());
         if enc.info().codec != codec {
             return None;
@@ -630,19 +641,19 @@ mod tests {
             ..Default::default()
         };
         for allow_hw in [false, true] {
-            let mut enc = Encoder::new(&frame, &s, 4000, allow_hw, true).unwrap();
+            let mut enc = Encoder::new(&frame, &s, 4000, allow_hw, true, 0).unwrap();
             let info = enc.info();
             assert_eq!(info.codec, Codec::AV1High);
             assert!(!info.hardware && !enc.uses_gpu());
             assert_eq!((info.width, info.height), (480, 270));
             assert!(enc.encode(&frame, true).unwrap().unwrap().key);
-            assert!(enc.compatible(&frame, &s));
+            assert!(enc.compatible(&frame, &s, 0));
             for codec in [Codec::H264, Codec::AV1] {
-                assert!(!enc.compatible(&frame, &QualitySettings { codec, ..s }));
+                assert!(!enc.compatible(&frame, &QualitySettings { codec, ..s }, 0));
             }
         }
         s.codec = Codec::AV1;
-        let main = Encoder::new(&frame, &s, 4000, false, false).unwrap();
+        let main = Encoder::new(&frame, &s, 4000, false, false, 0).unwrap();
         assert_eq!(main.info().codec, Codec::H264, "never auto-select 4:4:4");
     }
 
@@ -655,7 +666,7 @@ mod tests {
             ..Default::default()
         };
         for allow_hw in [false, true] {
-            let mut enc = Encoder::new(&frame, &s, 3000, allow_hw, false).unwrap();
+            let mut enc = Encoder::new(&frame, &s, 3000, allow_hw, false, 0).unwrap();
             let info = enc.info();
             let size = match info.codec {
                 Codec::AV1 => (796, 448),

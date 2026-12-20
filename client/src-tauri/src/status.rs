@@ -215,6 +215,10 @@ pub struct HostView {
     pub user_install: bool,
     /// 共享磁盘（把本机的盘给控制端挂）：本机有哪些盘、哪些共享着
     pub disks: Option<DisksView>,
+    /// 软件编码（OpenH264，没有硬件编码器时用）的线程数：0 自动，1 单线程，>1 固定线程数
+    pub software_threads: u16,
+    /// 本机逻辑核心数（界面里给"软件编码线程数"列出可选项）
+    pub cpu_cores: u16,
     /// macOS：可以在设置或托盘菜单里卸载（是从 App 运行的）
     pub can_uninstall: bool,
 }
@@ -349,6 +353,10 @@ impl HostView {
             user_install: user_install(st),
             can_uninstall: can_uninstall(),
             disks: disks(),
+            software_threads: crate::config::settings_now().software_threads,
+            cpu_cores: std::thread::available_parallelism()
+                .map(|n| n.get().min(64) as u16)
+                .unwrap_or(1),
         }
     }
 }

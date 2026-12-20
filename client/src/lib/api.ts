@@ -259,6 +259,10 @@ export interface HostState {
   virtualSound: boolean | null;
   /** 虚拟声卡没能装上的原因（开着开关却没声音时显示） */
   virtualSoundProblem: string | null;
+  /** 软件编码（OpenH264，没有硬件编码器时用）的线程数：0 自动，1 单线程，>1 固定线程数；旧版服务未提供时为 null */
+  softwareThreads: number | null;
+  /** 本机逻辑核心数 */
+  cpuCores: number | null;
   remoteTerminal: boolean | null;
   /** 本机强制仅观看；旧版服务未提供此设置。 */
   viewOnly: boolean | null;
@@ -332,6 +336,7 @@ export type HostAction =
   | { cmd: "setPreventSleep"; on: boolean }
   | { cmd: "setAlwaysVirtual"; on: boolean }
   | { cmd: "setVirtualSound"; on: boolean }
+  | { cmd: "setSoftwareThreads"; threads: number }
   | { cmd: "setShareDisks"; on: boolean; write: boolean; only: string[] }
   | { cmd: "setShareToRemote"; on: boolean; write: boolean; only: string[] }
   | { cmd: "setKeepDisks"; on: boolean }

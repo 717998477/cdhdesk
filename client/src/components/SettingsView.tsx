@@ -565,7 +565,7 @@ function HostPage({ host }: { host: HostState }) {
       {host.disks && <DiskSharing disks={host.disks} />}
       {host.disks && <DiskReverse disks={host.disks} />}
 
-      {(host.viewOnly != null || host.lockOnEnd !== null || host.alwaysVirtual !== null || host.virtualSound !== null || host.remoteTerminal !== null || host.waylandMode || host.usbKeyboardMouse != null || host.virtualDisplayGpu != null || host.privacySettings || host.preventSleep !== null || awdl) && (
+      {(host.viewOnly != null || host.lockOnEnd !== null || host.alwaysVirtual !== null || host.softwareThreads != null || host.virtualSound !== null || host.remoteTerminal !== null || host.waylandMode || host.usbKeyboardMouse != null || host.virtualDisplayGpu != null || host.privacySettings || host.preventSleep !== null || awdl) && (
         <Group title={t("settings.remote")}>
           {host.viewOnly != null && <AccessToggle viewOnly={host.viewOnly} />}
           {host.lockOnEnd !== null && (
@@ -591,6 +591,23 @@ function HostPage({ host }: { host: HostState }) {
               checked={host.virtualSound}
               onChange={(on) => hostAction({ cmd: "setVirtualSound", on })}
             />
+          )}
+          {host.softwareThreads != null && (
+            <Row title={t("softwareThreads.title")} desc={t("softwareThreads.hint")} stack>
+              <div className="segmented wrap" role="group" aria-label={t("softwareThreads.title")}>
+                {[0, ...Array.from({ length: Math.min(Math.max(host.cpuCores ?? 1, 1), 16) }, (_, i) => i + 1)].map((n) => (
+                  <button
+                    key={n}
+                    type="button"
+                    className={host.softwareThreads === n ? "active" : ""}
+                    aria-pressed={host.softwareThreads === n}
+                    onClick={() => hostAction({ cmd: "setSoftwareThreads", threads: n })}
+                  >
+                    {n === 0 ? t("softwareThreads.auto") : `${n}`}
+                  </button>
+                ))}
+              </div>
+            </Row>
           )}
           {host.remoteTerminal !== null && (
             <ToggleRow

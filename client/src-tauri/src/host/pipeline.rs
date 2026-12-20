@@ -297,6 +297,10 @@ fn run(
         .set_target(settings.bitrate_kbps, settings.adaptive);
     let mut reported_error: Option<String> = None;
     let mut stats = Stats::new();
+    // 软件编码（OpenH264）线程数：配置里是全局设置（config.toml 的 software_threads，0 自动），
+    // 在控制台里改了以后最多一秒生效；改了只重建软件编码器
+    let mut sw_threads = crate::config::settings_now().software_threads;
+    let mut sw_checked = Instant::now();
     // 补画质：还要补几次、最早什么时候补
     let mut refine_left = 0u8;
     let mut refine_due = Instant::now();
@@ -312,6 +316,18 @@ fn run(
     let notice = |n: Notice| send(&HostMsg::Notice(Some(n)));
 
     while !ctrl.stop.load(Ordering::Acquire) {
+        if sw_checked.elapsed() >= Duration::from_secs(1) {
+            sw_checked = Instant::now();
+            let t = crate::config::settings_now().software_threads;
+            if t != sw_threads {
+                sw_threads = t;
+                if let Some(f) = &last_frame
+                    && enc.as_ref().is_some_and(|e| !e.compatible(f, &settings, sw_threads))
+                {
+                    ctrl.force_key.store(true, Ordering::Release);
+                }
+            }
+        }
         let v = ctrl.settings_ver.load(Ordering::Acquire);
         if v != ver {
             ver = v;
@@ -345,7 +361,7 @@ fn run(
                 // 需要重建编码器（例如换了编码格式）：用上一帧马上重建，画面静止时也立即生效，
                 // 控制端也能马上收到新的 HostMsg::Encoder（界面上显示的是实际在用的格式）
                 if let Some(f) = &last_frame
-                    && !e.compatible(f, &settings)
+                    && !e.compatible(f, &settings, sw_threads)
                 {
                     ctrl.force_key.store(true, Ordering::Release);
                 }
@@ -466,7 +482,7 @@ fn run(
         let mut force = ctrl.force_key.swap(false, Ordering::AcqRel);
         if !enc
             .as_ref()
-            .is_some_and(|e| e.compatible(&frame, &settings))
+            .is_some_and(|e| e.compatible(&frame, &settings, sw_threads))
         {
             // 重建编码器必然带来一帧关键帧，控制端要重排解码器——短促的"闪一下"常来自这里。
             // 把每次重建的原因写清楚，才能和闪屏时刻对上。
@@ -476,7 +492,7 @@ fn run(
                 settings.max_short,
             );
             let why = match enc.as_ref() {
-                Some(e) => e.rebuild_reason(&frame, &settings),
+                Some(e) => e.rebuild_reason(&frame, &settings, sw_threads),
                 None => "首次创建".to_string(),
             };
             airhand_link::trace::line(
@@ -490,6 +506,7 @@ fn run(
                 ctrl.flow.bitrate_kbps(),
                 hw_failures < 3,
                 gpu_failures < 2,
+                sw_threads,
             ) {
                 Ok(e) => {
                     let mut info = e.info().clone();

@@ -669,6 +669,10 @@ enum Action {
     SetKeepDisks {
         on: bool,
     },
+    /// 软件编码（OpenH264，没有硬件编码器时用）的线程数：0 自动，1 单线程，>1 固定线程数
+    SetSoftwareThreads {
+        threads: u16,
+    },
     /// 把我的盘挂到对方的电脑上（反向共享）
     SetShareToRemote {
         on: bool,
@@ -851,6 +855,17 @@ fn do_action(app: &AppHandle, action: Action) {
                         hub.send_modify(|_| {});
                     }
                     Err(e) => warn!("can't save the shared disks: {e:#}"),
+                }
+            });
+        }
+        Action::SetSoftwareThreads { threads } => {
+            let hub = state.hub.clone();
+            std::thread::spawn(move || {
+                if let Err(e) = config::save_software_threads(threads) {
+                    warn!("can't save software_threads: {e:#}");
+                } else {
+                    info!(threads, "software encoder threads changed");
+                    hub.send_modify(|_| {});
                 }
             });
         }
