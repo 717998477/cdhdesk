@@ -191,16 +191,20 @@ fn run() {
             size.map_or_else(Mode::default, |s| Mode {
                 width: s.width,
                 height: s.height,
-                hz: 60,
+                hz: super::VIRTUAL_HZ,
             })
         } else if settings.width != 0 {
             Mode {
                 width: settings.width,
                 height: settings.height,
-                hz: 60,
+                hz: super::VIRTUAL_HZ,
             }
         } else {
-            mode
+            // 虚拟显示器自己跑满 120 Hz，不跟着 60 Hz 的物理屏
+            Mode {
+                hz: super::VIRTUAL_HZ,
+                ..mode
+            }
         };
         let reload = wants.extend
             && size.is_some()

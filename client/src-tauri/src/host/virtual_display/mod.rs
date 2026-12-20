@@ -104,6 +104,11 @@ const EMPTY_SETTLE: Duration = Duration::from_secs(1);
 #[cfg(windows)]
 const REPORT_EXPIRY: Duration = Duration::from_secs(5);
 
+/// Windows 虚拟显示器的刷新率。远程桌面最高支持 120 帧，虚拟屏如果只有 60 Hz，
+/// DXGI 桌面复制每秒只会交付约 60 帧新画面，编码器再快也上不去。
+#[cfg(any(windows, test))]
+pub(super) const VIRTUAL_HZ: u32 = 120;
+
 /// 像素尺寸和刷新率。逐屏 DPI 由管理线程在模式切换后单独处理。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Mode {
@@ -117,7 +122,7 @@ impl Default for Mode {
         Self {
             width: 1920,
             height: 1080,
-            hz: 60,
+            hz: 120,
         }
     }
 }

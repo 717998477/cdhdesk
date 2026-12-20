@@ -209,6 +209,7 @@ pub(super) fn modes(mode: Mode, primary: Option<Mode>) -> impl Iterator<Item = (
 }
 
 /// 设置文件的内容：一个显示器，`mode` 排第一（首选），再加上几个常见的分辨率（都是 60 Hz）。
+/// `mode` 的刷新率（Windows 虚拟屏默认 120 Hz）排在最前，驱动启用时会把它作为首选模式。
 /// 不写全局的刷新率：驱动会把它们和每个分辨率组合一遍，和单独写的重复
 fn settings_xml(mode: Mode, gpu: &str, primary: Option<Mode>) -> String {
     let mut list: Vec<(u32, u32, Vec<u32>)> = Vec::new();

@@ -491,12 +491,7 @@ pub(super) fn primary_mode() -> Option<(Mode, Option<u16>)> {
         if (m.position.x, m.position.y) != (0, 0) {
             return None;
         }
-        let r = p.targetInfo.refreshRate;
-        let hz = if r.Denominator > 0 {
-            (r.Numerator as f64 / r.Denominator as f64).round() as u32
-        } else {
-            60
-        };
+        let hz = refresh_hz(p.targetInfo.refreshRate);
         Some((
             Mode {
                 width: m.width,
@@ -713,11 +708,33 @@ pub(super) fn current_mode() -> Result<(u32, u32, Option<u16>)> {
     Ok((mode.width, mode.height, dpi::current(&source)))
 }
 
-/// 桌面上的虚拟显示器换成 `mode`（大小不一样的话）。只改这一次（不存进注册表）：下次启用时驱动的首选就是它
-/// （见 `super::device::write_settings`），这里只是防 Windows 套用以前记着的分辨率。
+fn refresh_hz(r: DISPLAYCONFIG_RATIONAL) -> u32 {
+    if r.Denominator > 0 {
+        (r.Numerator as f64 / r.Denominator as f64).round() as u32
+    } else {
+        60
+    }
+}
+
+fn active_refresh(source: &DISPLAYCONFIG_PATH_SOURCE_INFO) -> Option<u32> {
+    let cfg = query(QDC_ONLY_ACTIVE_PATHS).ok()?;
+    cfg.paths
+        .iter()
+        .find(|p| {
+            active(p)
+                && p.sourceInfo.id == source.id
+                && luid_key(p.sourceInfo.adapterId) == luid_key(source.adapterId)
+        })
+        .map(|p| refresh_hz(p.targetInfo.refreshRate))
+}
+
+/// 桌面上的虚拟显示器换成 `mode`（大小或刷新率不一样的话）。只改这一次（不存进注册表）：下次启用时驱动的首选就是它
+/// （见 `super::device::write_settings`），这里只是防 Windows 套用以前记着的分辨率/刷新率。
 pub(super) fn apply_mode(mode: Mode) -> Result<()> {
     let (source, current) = independent_source()?;
-    if (current.width, current.height) == (mode.width, mode.height) {
+    let cur_hz = active_refresh(&source).unwrap_or(60);
+    let same_size = (current.width, current.height) == (mode.width, mode.height);
+    if same_size && cur_hz.abs_diff(mode.hz) <= 2 {
         return Ok(());
     }
     let name = source_name(source.adapterId, source.id)
@@ -733,22 +750,30 @@ pub(super) fn apply_mode(mode: Mode) -> Result<()> {
     };
     let name = HSTRING::from(name);
     let mut r = unsafe { ChangeDisplaySettingsExW(&name, Some(&dm), None, CDS_TYPE(0), None) };
-    if r != DISP_CHANGE_SUCCESSFUL {
-        // 驱动没有这个刷新率：只改大小
+    if r != DISP_CHANGE_SUCCESSFUL && !same_size {
+        // 驱动没有这个刷新率：至少先把大小改过去（只改刷新率时不能这么退回去）
         dm.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT;
         r = unsafe { ChangeDisplaySettingsExW(&name, Some(&dm), None, CDS_TYPE(0), None) };
     }
     ensure!(
         r == DISP_CHANGE_SUCCESSFUL,
-        "can't set the virtual display to {}x{} ({})",
+        "can't set the virtual display to {}x{}@{}Hz ({})",
         mode.width,
         mode.height,
+        mode.hz,
         r.0
     );
-    let (_, current) = independent_source()?;
+    let (next_source, current) = independent_source()?;
     ensure!(
         (current.width, current.height) == (mode.width, mode.height),
         "Windows did not apply the requested virtual display size"
+    );
+    let got_hz = active_refresh(&next_source).unwrap_or(0);
+    ensure!(
+        got_hz.abs_diff(mode.hz) <= 2,
+        "Windows did not apply the requested virtual display refresh rate ({} Hz, wanted {} Hz)",
+        got_hz,
+        mode.hz
     );
     Ok(())
 }
