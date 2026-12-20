@@ -1847,8 +1847,8 @@ pub fn save_software_threads(threads: u16) -> Result<()> {
 
 fn software_threads_note() -> String {
     tr!(
-        "# 软件编码（OpenH264，只在没有硬件编码器的机器上用到）的线程数：0 自动，1 单线程，2 以上是固定线程数。改了马上生效\n",
-        "# Threads for the software encoder (OpenH264, used only when no hardware encoder is available): 0 auto, 1 single-threaded, 2 or more fixed. Takes effect immediately\n"
+        "# 软件编码（x264 工作进程优先、OpenH264 兜底，只在没有硬件编码器的机器上用到）的线程数：0 自动，1 单线程，2 以上是固定线程数。改了马上生效\n",
+        "# Threads for the software encoder (x264 worker first, OpenH264 fallback; used only when no hardware encoder is available): 0 auto, 1 single-threaded, 2 or more fixed. Takes effect immediately\n"
     )
 }
 

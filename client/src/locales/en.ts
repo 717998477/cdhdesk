@@ -955,7 +955,7 @@ const en: Record<MsgKey, Msg> = {
   "disks.reverseWrite": "Let the other side write",
   "disks.reverseWriteHint": "Off means read-only: the other side can look but can't change anything.",
   "softwareThreads.title": "Software encoder threads",
-  "softwareThreads.hint": "Only applies when no hardware encoder is available (for example a GPU-less virtual machine): number of threads OpenH264 uses for multi-threaded software encoding. Auto or 1 is single-threaded; OpenH264 supports at most 4 encoding threads (multi-slice). More threads give a higher frame rate at the cost of more CPU. Takes effect immediately",
+  "softwareThreads.hint": "Only applies when no hardware encoder is available (for example a GPU-less virtual machine): number of threads for the software encoder (multi-threaded x264 worker, falling back to OpenH264). Auto or 1 is single-threaded; up to your CPU core count. More threads give a higher frame rate at the cost of more CPU. Takes effect immediately",
   "softwareThreads.auto": "Auto",
   "disks.keep": "Keep mounted disks after disconnecting",
   "disks.keepHint": "Off (default): the remote disks are unmounted as soon as you disconnect. On: they stay until you unmount them yourself.",

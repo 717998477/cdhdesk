@@ -27,6 +27,7 @@ mod mf;
 #[cfg(windows)]
 pub(super) use mf::probe_adapter;
 mod software;
+mod x264_worker;
 #[cfg(target_os = "macos")]
 mod vt;
 
@@ -376,9 +377,20 @@ impl Encoder {
             Some(e) => e,
             None => {
                 let (w, h) = size(Codec::H264);
-                Box::new(
-                    software::OpenH264Encoder::new(w, h, s.fps, kbps, threads).context("OpenH264")?,
-                )
+                match x264_worker::X264WorkerEncoder::new(w, h, s.fps, kbps, threads) {
+                    Ok(e) => Box::new(e),
+                    Err(e) => {
+                        tracing::warn!("x264 worker unavailable, falling back to OpenH264: {e:#}");
+                        airhand_link::trace::line(
+                            "enc",
+                            format!("x264 工作进程不可用，回退 OpenH264：{e:#}"),
+                        );
+                        Box::new(
+                            software::OpenH264Encoder::new(w, h, s.fps, kbps, threads)
+                                .context("OpenH264")?,
+                        )
+                    }
+                }
             }
         };
         let gpu = gpu.is_some() && inner.takes_gpu();

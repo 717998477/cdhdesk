@@ -14,6 +14,7 @@ on:
       - "web/**"
       - "crates/**"
       - "android/**"
+      - "third_party/**"
 
 permissions:
   contents: read
@@ -67,6 +68,30 @@ jobs:
         run: |
           if (choco install nasm -y --no-progress) { echo 'C:\Program Files\NASM' >> "$env:GITHUB_PATH" }
           else { echo "::warning::NASM is unavailable: OpenH264 is built without assembly" }
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: false
+          install: make mingw-w64-x86_64-gcc nasm
+
+      - name: Build x264 worker
+        shell: msys2 {0}
+        working-directory: third_party/x264
+        run: |
+          ./configure --host=x86_64-w64-mingw32 --cross-prefix=x86_64-w64-mingw32- \
+            --prefix="$PWD/../../.x264-win" --disable-cli --enable-static --disable-shared \
+            --disable-opencl --disable-ffms --disable-gpac --disable-lavf \
+            --disable-swscale --disable-avs --disable-lsmash --bit-depth=8
+          make -j4
+          make install
+          mkdir -p ../../client/src-tauri/binaries
+          x86_64-w64-mingw32-gcc -O2 ../x264-worker.c \
+            -I "$PWD/../../.x264-win/include" \
+            "$PWD/../../.x264-win/lib/libx264.a" \
+            -static -static-libgcc -lpthread -lws2_32 \
+            -o ../../client/src-tauri/binaries/x264-worker-x86_64-pc-windows-msvc.exe
+          ls -l ../../client/src-tauri/binaries/
 
       - name: Build
         working-directory: client
