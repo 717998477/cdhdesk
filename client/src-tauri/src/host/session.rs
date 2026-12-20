@@ -17,7 +17,7 @@
 //! （`Notice::Awdl`），它提示插网线或者打开这一项。
 
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use airhand_link::host::{
     Acks, Either, Flows, Incoming, MicSink, Outbox, Platform, Request, Senders, Start,
@@ -373,6 +373,8 @@ struct Desktop {
     extended_view: ExtendedView,
     /// 独立扩展屏是否已经就绪过一次：首次就绪时重建采集管线，避免早于虚拟显示器激活打开的采集一直黑屏/不刷新
     extension_ready: bool,
+    /// 独立扩展屏首次就绪后稍等片刻重启一次采集的时机（虚拟显示器刚激活时打开的 WGC 采集可能停在首帧）
+    extension_restart: Option<Instant>,
     /// 控制端在握手里带的重连状态。它和本机的自动防窥策略都要等到确认握手才执行。
     privacy_at_start: bool,
     /// Windows：确认握手后才能确定本轮是否已手动关闭防窥。
@@ -429,6 +431,13 @@ impl Mic {
 }
 
 /// 会话开始之后定时要做的事
+async fn extension_restart_due(at: Option<Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(tokio::time::Instant::from_std(at)).await,
+        None => std::future::pending().await,
+    }
+}
+
 enum Tick {
     Clipboard,
     /// 声音采集打不开（`Some`）/ 恢复了
@@ -436,6 +445,8 @@ enum Tick {
     HostMute(bool),
     Permissions,
     Displays,
+    /// 扩展屏首次就绪后的延迟采集重启
+    ExtensionRestart,
     #[cfg(target_os = "linux")]
     Wayland(wayland::Event),
     /// 麦克风的播放线程的状态变了（打开了设备、打不开、设备没了……）
@@ -519,6 +530,7 @@ impl Desktop {
             virtual_sent: None,
             extended_view: ExtendedView::default(),
             extension_ready: false,
+            extension_restart: None,
             privacy_at_start: false,
             wake_deferred: false,
             _awake: None,
@@ -605,14 +617,15 @@ impl Desktop {
             let next: Vec<_> = extension.into_iter().map(StreamView::display).collect();
             let just_ready = state == Some(ExtensionState::On) && !self.extension_ready;
             self.extension_ready = state == Some(ExtensionState::On);
-            if now != self.displays || next != self.view || (just_ready && !next.is_empty()) {
+            if just_ready && !next.is_empty() {
+                // 虚拟显示器刚激活时打开的采集（尤其 WGC）可能停在首帧；等它稳定后像切横竖屏那样重启一路采集
+                self.extension_restart = Some(Instant::now() + Duration::from_millis(1200));
+                info!(session_id = self.session_id, view = ?next, "extension display ready, capture will restart once settled");
+            } else if state != Some(ExtensionState::On) {
+                self.extension_restart = None;
+            }
+            if now != self.displays || next != self.view {
                 self.displays = now;
-                if just_ready && next == self.view {
-                    // 首次就绪：重启这一路采集（同控制端切横竖屏时的效果），
-                    // 防止采集早于虚拟显示器真正激活打开而一直抓不到更新。
-                    info!(session_id = self.session_id, view = ?next, "extension display ready, restarting capture");
-                    self.apply_view(Vec::new()).await;
-                }
                 self.apply_view(next).await;
                 self.out.send(&self.displays_msg())?;
             }
@@ -1331,6 +1344,7 @@ impl Platform for Desktop {
                     && let Some(size) = self.screens.orient_extension(landscape)
                 {
                     self.extension = Some(size);
+                    self.extension_restart = None;
                     self.send_display_status(Some(ExtensionState::Starting))?;
                     // 即便显示器编号不变也要停掉旧采集、释放输入。等新尺寸枚举到后再开。
                     self.apply_view(Vec::new()).await;
@@ -1382,6 +1396,7 @@ impl Platform for Desktop {
             muted = audio::mute::Lease::changed(&mut self.host_mute) => Tick::HostMute(muted),
             _ = self.permission_tick.tick() => Tick::Permissions,
             _ = self.display_tick.tick() => Tick::Displays,
+            _ = extension_restart_due(self.extension_restart) => Tick::ExtensionRestart,
             status = mic_changed(&mut self.mic.lease) => Tick::Mic(status),
             state = camera::changed(&mut self.camera) => Tick::Camera(state),
             // 只关心别的会话放开了麦克风：自己打开、放开的时候不在等
@@ -1493,6 +1508,16 @@ impl Platform for Desktop {
                     return Ok(None);
                 }
                 self.refresh_displays().await?;
+            }
+            Tick::ExtensionRestart => {
+                if self.extension_restart.take().is_some() && self.extension.is_some() {
+                    let view = self.view.clone();
+                    if !view.is_empty() {
+                        info!(session_id = self.session_id, ?view, "restarting extension capture after settle");
+                        self.apply_view(Vec::new()).await;
+                        self.apply_view(view).await;
+                    }
+                }
             }
             Tick::Mic(status) => self.send_mic(status)?,
             Tick::Camera(state) => {
