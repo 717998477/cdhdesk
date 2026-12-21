@@ -171,8 +171,16 @@ impl riv_hybrid::VideoEncoder for VideoBackend<'_> {
         let enc = match &mut *self.encoder {
             Some(enc) if (enc.info().width, enc.info().height) == (w, h) => enc,
             slot => slot.insert(
-                OpenH264Encoder::new(w, h, self.session.fps() as u8, kbps)
-                    .map_err(io::Error::other)?,
+                OpenH264Encoder::new(
+                    w,
+                    h,
+                    self.session.fps() as u8,
+                    kbps,
+                    crate::config::settings_now()
+                        .software_threads
+                        .min(u16::MAX as u32) as u16,
+                )
+                .map_err(io::Error::other)?,
             ),
         };
         enc.set_bitrate(kbps);

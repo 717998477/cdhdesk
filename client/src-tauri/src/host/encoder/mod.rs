@@ -320,6 +320,7 @@ fn codec_name(c: Codec) -> &'static str {
         Codec::H265 => "H.265",
         Codec::AV1 => "AV1",
         Codec::AV1High => "AV1 4:4:4",
+        Codec::Riv => "RIV",
         Codec::Unknown(_) => "未知",
     }
 }
