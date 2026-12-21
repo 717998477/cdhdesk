@@ -1,7 +1,7 @@
 //! 控制端：在 [`airhand_link::controller::ControllerService`] 外面包一层给手机界面（Kotlin / Swift）用的接口。
 //!
 //! * 服务事件（与服务器的连接状态、等待的被控端上线了）：JSON 字符串，[`Ctl::poll_event`] 取：
-//!   `{"type":"server","state":ServerState}`、`{"type":"hostOnline","code":123456}`（和网页控制台一样）；
+//!   `{"type":"server","state":ServerState}`、`{"type":"hostOnline","code":123456}`、`devicePresence` 快照（和网页控制台一样）；
 //! * 会话数据：每个会话一个队列，[`Ctl::poll_session`] 取。画面 / 光标 / 声音是媒体包
 //!   （`airhand_proto::media`，第一个字节是类型 1 / 2 / 3），会话事件是 JSON（第一个字节是 `{`）；
 //! * 命令：JSON（[`Cmd`]：`connect` 加上和桌面版、网页版一样的 [`Command`]），[`Ctl::call`] 执行。
@@ -21,7 +21,7 @@ use airhand_link::net::{MemoryTrust, Report, TrustStore, format_fingerprint, par
 use airhand_link::secure::{Identity, hex, unhex32};
 use airhand_link::{LinkConfig, Problem, ServerState};
 use airhand_proto::handshake::DeviceAction;
-use airhand_proto::signal::ResumeToken;
+use airhand_proto::signal::{ResumeToken, WatchedDevice};
 use airhand_proto::terminal::TermSize;
 use anyhow::Result;
 use serde::Deserialize;
@@ -133,6 +133,11 @@ fn wire_path(path: String) -> String {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "cmd", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Cmd {
+    /// 只替换列表，不等网络；快照由 `poll_event` 取。
+    WatchDevices {
+        generation: u32,
+        devices: Vec<WatchedDevice>,
+    },
     /// 连接被控端（阻塞到有结果），回复 `SessionInfo`。`code` 加上 [`ConnectOptions`] 的字段：重连凭证、
     /// 记下的对方公钥、配对码、开始时的画质和声音（和桌面版、网页版一样）
     Connect {
@@ -314,6 +319,22 @@ impl Ctl {
             Err(e) => return err(Problem::failed(format!("bad command: {e}"))),
         };
         let r = match cmd {
+            Cmd::WatchDevices {
+                generation,
+                devices,
+            } => {
+                let events = self.events.clone();
+                self.svc
+                    .watch_devices(generation, devices, move |snapshot| {
+                        events.push(
+                            json!({
+                                "type": "devicePresence", "generation": snapshot.generation,
+                                "online": snapshot.online, "offline": snapshot.offline,
+                            })
+                            .to_string(),
+                        );
+                    })
+            }
             Cmd::Connect { code, opts } => return self.connect(&code, opts),
             Cmd::DeviceAction {
                 code,
@@ -811,6 +832,21 @@ mod tests {
         // 第一次连：只有控制码
         let c: Cmd = serde_json::from_str(r#"{"cmd":"connect","code":"123456"}"#).unwrap();
         assert!(matches!(c, Cmd::Connect { opts, .. } if opts == ConnectOptions::default()));
+    }
+
+    #[test]
+    fn watching_devices_requires_full_tokens() {
+        let mut cmd = json!({
+            "cmd": "watchDevices", "generation": 9,
+            "devices": [{"code": 123456, "resume": vec![7; 16]}],
+        });
+        assert!(
+            matches!(serde_json::from_value::<Cmd>(cmd.clone()).unwrap(),
+            Cmd::WatchDevices { generation: 9, devices }
+            if devices == [WatchedDevice { code: 123456, resume: [7; 16] }])
+        );
+        cmd["devices"][0]["resume"] = json!(null);
+        assert!(serde_json::from_value::<Cmd>(cmd).is_err());
     }
 
     #[test]

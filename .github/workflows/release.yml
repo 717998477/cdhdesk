@@ -7,13 +7,16 @@
 # Android 的 versionCode 由版本号算出（0.4.0-rc.1 → 40001，0.4.0 → 40099，见 android/app/build.gradle.kts）。
 #
 # 自动更新：发布的客户端都编译进 AIRHAND_UPDATE_REPO = 这个仓库，从它的 Releases 检查更新：正式版通道只看标成 Latest 的，
-# 预发布版通道也看 Pre-release。客户端按下面的文件名找本平台的安装包，用 GitHub 记下的 SHA-256（没有时用 SHA256SUMS.txt）校验，
+# 预发布版通道也看 Pre-release。桌面和 Android 配置了更新公钥后只按签名清单校验；没配置时仅直连，用 GitHub 的摘要或 SHA256SUMS.txt。
 # 所以改文件名时要一起改客户端（client/src-tauri/src/update/、android/.../core/Update.kt、ios/Airhand/Core/Updater.swift）。
 # Android 的自动更新要求每次用同一个密钥签名（配置下面的 ANDROID_KEYSTORE_*），否则系统装不上。
 #
 # 需要在仓库 Settings → Secrets and variables → Actions 里配置：
 #   Variables（必需）：AIRHAND_SERVER     中转服务器地址，如 relay.example.com:4433
 #                      AIRHAND_SERVER_FP  服务器证书的 SHA-256 指纹（64 位十六进制）
+#   更新加速（两项一起配置，见 docs/building.zh-CN.md；不配置只支持直连）：
+#   Variable: AIRHAND_UPDATE_PUBLIC_KEY    P-256 公钥（SPKI，Base64）
+#   Secret:   AIRHAND_UPDATE_PRIVATE_KEY   对应的私钥（PEM，只给 Publish 的签名步骤）
 #   Secrets（可选，Android 发布签名；不配置时用一次性的调试密钥签名，装不上覆盖旧版本）：
 #                      ANDROID_KEYSTORE_BASE64    keystore 文件的 base64（base64 -w0 release.jks）
 #                      ANDROID_KEYSTORE_PASSWORD  keystore 密码
@@ -32,6 +35,7 @@
 #   airhand-server_V_linux-arm64.tar.gz
 #   airhand-server_V_windows-x64.zip
 #   SHA256SUMS.txt
+#   Airhand-update.json                 更新清单和签名（配置了更新密钥时）
 #
 # Docker 镜像（linux/amd64 + linux/arm64）推送到这个仓库的 GitHub Container Registry，显示在仓库首页右侧的 Packages 里：
 #   ghcr.io/<owner>/airhand-server       中转服务器（server/Dockerfile）
@@ -61,6 +65,7 @@ env:
   AIRHAND_SERVER_FP: ${{ vars.AIRHAND_SERVER_FP }}
   # 自动更新从这个仓库的 Releases 取新版本（见文件开头）
   AIRHAND_UPDATE_REPO: ${{ github.repository }}
+  AIRHAND_UPDATE_PUBLIC_KEY: ${{ vars.AIRHAND_UPDATE_PUBLIC_KEY }}
   CARGO_TERM_COLOR: always
   # macOS / iOS 用的 Xcode（xcode-27 机器上装着的版本之一），和开发时用的一致
   XCODE_VERSION: "27.2"
@@ -80,6 +85,11 @@ jobs:
       registry: ${{ steps.meta.outputs.registry }}
     steps:
       - uses: actions/checkout@v6
+
+      - name: Check update public key
+        run: |
+          node .github/scripts/sign-update.mjs check
+          node --test .github/scripts/sign-update.test.mjs
 
       - name: Parse tag, check variables
         id: meta
@@ -610,6 +620,10 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
       # 要发布的文件。不放进 Release 的：Docker 镜像的摘要（docker-digest-*）和 Docker 的构建记录（*.dockerbuild，
       # 上面已经关掉了上传，这里再兜一层）。开头的 ! 是取反：不匹配花括号里任何一个的才下载
       - uses: actions/download-artifact@v8
@@ -623,6 +637,11 @@ jobs:
           path: digests
           pattern: docker-digest-*
           merge-multiple: true
+
+      - name: Sign desktop and Android update manifest
+        env:
+          AIRHAND_UPDATE_PRIVATE_KEY: ${{ secrets.AIRHAND_UPDATE_PRIVATE_KEY }}
+        run: node .github/scripts/sign-update.mjs sign dist
 
       - name: Checksums
         working-directory: dist

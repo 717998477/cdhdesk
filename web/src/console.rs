@@ -78,6 +78,7 @@ async fn run(socket: WebSocket, app: Arc<App>, peer: SocketAddr) {
         // 网页控制台挂不了盘符（浏览器里没有这个能力）
         mount: None,
         video: None,
+        local_decode: None,
     };
     match console::serve(socket, setup).await {
         Ok(()) => info!(%peer, "console closed"),

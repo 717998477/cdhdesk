@@ -1,8 +1,76 @@
+import UIKit
 import XCTest
 @testable import Airhand
 
 /// 游戏按键里画面上的手柄：按钮、扳机、摇杆拼成整个手柄的样子；摇杆换种类；方案存取（和 Android 的 GameControlsTest 对应）
 final class GameTests: XCTestCase {
+    func testMouseIsIndependentOfGameLayoutAndOptionalInOldPreferences() throws {
+        let old = try JSONDecoder().decode(GamePref.self, from: Data(#"{"enabled":true}"#.utf8))
+        XCTAssertNil(old.mouse)
+        let pref = GamePref(enabled: false, mouse: VirtualMouse(enabled: true, x: 0.2, y: 1, size: 120, opacity: 55))
+        XCTAssertEqual(try JSONDecoder().decode(GamePref.self, from: JSONEncoder().encode(pref)), pref)
+    }
+
+    @MainActor
+    func testMouseButtonsShareGamePressesAndResetOnInterruption() {
+        let game = GameLayerView(frame: CGRect(x: 0, y: 0, width: 800, height: 400))
+        let mouse = game.mouse
+        game.output.haptics = false
+        var events: [JSON] = []
+        game.output.send = { events += $0 }
+        mouse.apply(VirtualMouse(enabled: true, x: 0, y: 0))
+        game.layoutIfNeeded()
+        XCTAssertTrue(game.hitTest(CGPoint(x: 35, y: 70), with: nil) === mouse)
+        XCTAssertNil(game.hitTest(CGPoint(x: 300, y: 200), with: nil))
+        let left = ObjectIdentifier(game), right = ObjectIdentifier(mouse)
+        mouse.begin(left, at: CGPoint(x: 35, y: 70))
+        mouse.begin(right, at: CGPoint(x: 155, y: 70))
+        mouse.move(left, to: CGPoint(x: 300, y: 200))
+        game.output.press("mouse:left")
+        mouse.end(left)
+        XCTAssertEqual(events.count, 2)
+        game.releaseAll()
+        mouse.end(right)
+        XCTAssertEqual(events.compactMap { $0.str("button") }, ["left", "right", "right", "left"])
+        XCTAssertEqual(events.map { $0.bool("down") }, [true, true, false, false])
+        mouse.apply(nil)
+        XCTAssertNil(game.hitTest(CGPoint(x: 35, y: 70), with: nil))
+    }
+
+    @MainActor
+    func testMouseWheelAndLocalDragNeverClick() {
+        let out = GameOutput()
+        let mouse = VirtualMouseView(output: out)
+        var events: [JSON] = []
+        var saved: [VirtualMouse] = []
+        out.send = { events += $0 }
+        mouse.moved = { saved.append($0) }
+        mouse.apply(VirtualMouse(enabled: true, x: 0, y: 0))
+        mouse.place(in: CGRect(x: 0, y: 0, width: 800, height: 400))
+        let id = ObjectIdentifier(mouse)
+        mouse.begin(id, at: CGPoint(x: 90, y: 64))
+        mouse.move(id, to: CGPoint(x: 15, y: 61))
+        XCTAssertTrue(events.isEmpty)
+        mouse.move(id, to: CGPoint(x: 15, y: 51.75))
+        mouse.move(id, to: CGPoint(x: 15, y: 40))
+        mouse.move(id, to: CGPoint(x: 15, y: 64))
+        mouse.end(id)
+        XCTAssertEqual(events.compactMap { $0.int("dy") }, [61, 59, -120])
+        mouse.begin(id, at: CGPoint(x: 90, y: 16))
+        mouse.move(id, to: CGPoint(x: 2000, y: 2000))
+        mouse.reset()
+        XCTAssertEqual(mouse.frame.origin, .zero)
+        XCTAssertTrue(saved.isEmpty)
+        mouse.begin(id, at: CGPoint(x: 90, y: 16))
+        mouse.move(id, to: CGPoint(x: 2000, y: 2000))
+        mouse.end(id)
+        XCTAssertEqual(saved, [VirtualMouse(enabled: true, x: 1, y: 1)])
+        mouse.place(in: CGRect(x: 30, y: 40, width: 300, height: 700))
+        XCTAssertEqual(mouse.frame.maxX, 330)
+        XCTAssertEqual(mouse.frame.maxY, 740)
+        XCTAssertEqual(events.count, 3)
+    }
+
     func testPadButtonsTriggersAndSticksMakeUpThePad() {
         let out = GameOutput()
         var states: [PadState] = []

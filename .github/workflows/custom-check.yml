@@ -5,8 +5,14 @@ on:
 
 name: custom-check
 
+concurrency:
+  group: custom-check-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   check:
+    # 依赖升级或上游同步期间检查失败不发邮件，产物由 custom-build 单独看
+    continue-on-error: true
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:

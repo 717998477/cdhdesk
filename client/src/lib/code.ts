@@ -9,7 +9,7 @@ const CODE_RADIX = CODE_ALPHABET.length;
 /** 用户输入的码表字符 → 服务器认的码值（不合法的字符跳过） */
 export function codeToNumber(input: string): number {
   let v = 0;
-  for (const ch of codeChars(input)) {
+  for (const ch of codeChars(input).slice(0, 6)) {
     const i = CODE_ALPHABET.indexOf(ch);
     v = v * CODE_RADIX + (i < 0 ? 0 : i);
   }
@@ -18,8 +18,5 @@ export function codeToNumber(input: string): number {
 
 /** 只保留码表里的字符（输入框里用）：数字、字母都一样用，大小写不敏感（只转大写，不做任何替换） */
 export function codeChars(text: string): string {
-  return text
-    .toUpperCase()
-    .replace(/[^0-9A-Z]/g, "")
-    .slice(0, 6);
+  return text.toUpperCase().replace(/[^0-9A-Z]/g, "");
 }

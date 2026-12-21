@@ -21,6 +21,7 @@ Airhand 是一个**高性能、低延迟**的远程桌面：画面用 GPU 硬件
 
 - **硬件编解码**：被控端用 GPU 硬件编码（Windows Media Foundation NVENC / Quick Sync / AMF、macOS VideoToolbox、Linux GStreamer VA-API / NVENC、Android MediaCodec），低延迟模式、无 B 帧；控制端用 GPU 解码（WebCodecs / MediaCodec）。实测 4K 屏输出 1080p 时，硬件 AV1 编码每帧约 7 ms（RTX 显卡）
 - **最好的格式**：按 AV1 > HEVC > H.264 自动选用双方都支持的、压缩率最高的格式；缩放和颜色转换用 SIMD，缓冲区全部复用
+- **[RIV 混合编码](https://github.com/sqlpxc/riv)**：用桌面或网页控制台连接 Windows / Linux 被控端时，可选 RIV。桌面优先无损传输，运动窗口可单独用 AV1、HEVC 或 H.264 编码，保留周围文字的清晰度
 - **延迟不堆积**：被控端限制在途字节（≈ 码率 ×（RTT + 50 ms）），网络慢时跳到最新一帧；码率每次确认都按量到的排队时延和带宽调整，几百毫秒内降下来，恢复后逐步回升
 - **直连**：两端双向打洞，支持 IPv4 / IPv6 双栈映射。可选自动、优先直连或仅中转。点工具栏的直连 / 中转查看两路延迟和选路原因，直连中断时自动回退
 - **QUIC + BBR**：BBR 拥塞控制在 Wi-Fi、跨境等丢包网络上比 Cubic 更稳；控制消息、声音、画面分开排队，鼠标和 Ping 不会排在大帧后面；中转服务器只转发字节，不解析画面

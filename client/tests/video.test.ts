@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 import { VideoPlayer } from "../src/lib/video.ts";
+import { installRiv } from "../src/lib/riv.ts";
 
 function playback(t: TestContext, initiallySilent = false) {
   t.mock.timers.enable({ apis: ["setTimeout"] });
@@ -11,25 +12,30 @@ function playback(t: TestContext, initiallySilent = false) {
     state = "configured";
     decodeQueueSize = 0; // 已经接收输入，不代表解出了画面
     callbacks: any;
+    submitted: number[] = [];
     silent = initiallySilent;
     constructor(callbacks: any) { this.callbacks = callbacks; decoders.push(this); }
     configure(config: VideoDecoderConfig) { this.config = config; }
     config?: VideoDecoderConfig;
     close() { this.state = "closed"; }
     decode({ timestamp }: EncodedVideoChunk) {
+      this.submitted.push(timestamp);
       if (!this.silent) this.callbacks.output({ timestamp, displayWidth: 64, displayHeight: 64, close() {} });
     }
   };
   (globalThis as any).EncodedVideoChunk = class { constructor(init: any) { Object.assign(this, init); } };
   const keys: number[] = [];
   const unsupported: number[] = [];
+  const failures: unknown[][] = [];
   const drawn = [0, 0];
+  const sizes: number[][] = [], draws: any[][] = [], enhanced: any[][] = [];
   const players = [0, 1].map((i) => new VideoPlayer({
     canvas: { width: 64, height: 64 } as any,
-    ctx: { drawImage() { drawn[i]++; } } as any,
+    ctx: { drawImage(...args: any[]) { drawn[i]++; draws.push(args); } } as any,
     sync: { onVideo: (_h: number, now: number) => now } as any,
-    requestKeyframe() { keys.push(i); }, unsupported() { unsupported.push(i); },
-    recovered() {}, resized() {},
+    requestKeyframe() { keys.push(i); }, unsupported(...args) { unsupported.push(i); failures.push(args); },
+    recovered() {}, resized(w, h) { sizes.push([i, w, h]); },
+    enhance(...args) { enhanced.push(args); return null; },
   }));
   const push = (stream: number, seq: number, key = false) => players[stream].push({
     stream, seq, key, codec: "av1", width: 64, height: 64, captureUs: 0,
@@ -39,8 +45,175 @@ function playback(t: TestContext, initiallySilent = false) {
     (globalThis as any).VideoDecoder = previous;
     (globalThis as any).EncodedVideoChunk = chunks;
   });
-  return { players, push, decoders, keys, unsupported, drawn };
+  return { players, push, decoders, keys, unsupported, failures, drawn, sizes, draws, enhanced };
 }
+
+// 原生 CanvasDecoder 的全屏 H.264 更新。这里模拟 WebCodecs 的输出时机，不解码 NAL。
+function pushRiv(player: VideoPlayer, seq: number, key = false, codec = 4) {
+  const data = new Uint8Array(25);
+  const h = new DataView(data.buffer);
+  h.setUint16(12, 64, true);
+  h.setUint16(14, 64, true);
+  h.setUint32(16, Number(key), true);
+  data.set([0, 0, 0, 1, key ? 0x65 : 0x41], 20);
+  const header = new Uint8Array(19);
+  header[14] = codec;
+  player.push({ stream: 0, seq, key, codec: "riv", width: 64, height: 64, captureUs: 0 },
+    key ? new Uint8Array([...header, ...data]) : data);
+}
+
+test("RIV：AV1/HEVC 视频层使用对应硬解，出错只降级视频层，旧回调不再绘制", (t) => {
+  installRiv("native");
+  const { players: [player], decoders, failures, drawn } = playback(t, true);
+  pushRiv(player, 1, true, 2);
+  assert.match(decoders[0].config.codec, /^av01\./);
+  assert.equal(decoders[0].config.hardwareAcceleration, "prefer-hardware");
+  t.mock.timers.tick(260);
+  assert.deepEqual(failures, [["riv", "av1"]]);
+  pushRiv(player, 2, true, 3);
+  assert.match(decoders[1].config.codec, /^hvc1\./);
+  decoders[0].callbacks.output({ close() {} });
+  decoders[1].callbacks.error(new Error("HEVC unavailable"));
+  assert.deepEqual(failures[1], ["riv", "h265"]);
+  pushRiv(player, 3, true);
+  assert.match(decoders[2].config.codec, /^avc1\./);
+  assert.equal(drawn[0], 0);
+});
+
+test("RIV：AV1 暴露的填充行在合成前裁掉", (t) => {
+  installRiv("native");
+  const { players: [player], decoders, failures, sizes } = playback(t, true);
+  const previous = globalThis.OffscreenCanvas;
+  Object.assign(globalThis, { OffscreenCanvas: class {
+    width = 64;
+    height = 64;
+    getContext() { return { canvas: this, drawImage() {} }; }
+  } });
+  t.after(() => { globalThis.OffscreenCanvas = previous; });
+  let closed = 0;
+  pushRiv(player, 1, true, 2);
+  decoders[0].callbacks.output({
+    timestamp: 1000, displayWidth: 64, displayHeight: 72, codedWidth: 64, codedHeight: 72,
+    visibleRect: { x: 0, y: 0, width: 64, height: 72 }, close() { closed++; },
+  });
+  t.mock.timers.tick(300);
+  assert.deepEqual(sizes, [[0, 64, 64]]);
+  assert.equal(closed, 1);
+  assert.deepEqual(failures, []);
+});
+
+test("RIV：硬解等下一帧时用原来的 IDR 重试软件解码，保留后续增量和静止首帧", async (t) => {
+  installRiv("native");
+  const { players: [player], decoders, keys, unsupported, drawn, push } = playback(t, true);
+  pushRiv(player, 1, true);
+  pushRiv(player, 2);
+  assert.equal(decoders[0].config.hardwareAcceleration, "no-preference");
+  t.mock.timers.tick(260);
+  assert.equal(decoders[0].state, "closed");
+  assert.equal(decoders[1].config.hardwareAcceleration, "prefer-software");
+  let closed = 0;
+  const first = () => ({ displayWidth: 64, displayHeight: 64, timestamp: 1000, close() { closed++; } });
+  decoders[0].callbacks.output(first());
+  assert.deepEqual([drawn[0], closed], [0, 1]);
+  decoders[1].silent = false;
+  decoders[1].callbacks.output(first());
+  await Promise.resolve();
+  assert.deepEqual([drawn[0], player.latest?.timestamp], [2, 2000]);
+  assert.deepEqual([keys, unsupported], [[], []]);
+  push(0, 3, true);
+  assert.equal(decoders[2].config.hardwareAcceleration, "no-preference");
+  pushRiv(player, 4, true);
+  t.mock.timers.tick(260);
+  assert.equal(decoders[4].config.hardwareAcceleration, "prefer-software");
+  assert.deepEqual(decoders[4].submitted, [4000], "没有下一帧也会重新提交首帧");
+});
+
+test("RIV：正常出图或重置会取消重试，首帧连续排满时不无限请求刷新", (t) => {
+  installRiv("native");
+  const { players: [player], decoders, keys, unsupported, failures, drawn } = playback(t, true);
+  pushRiv(player, 1, true);
+  decoders[0].callbacks.output({ displayWidth: 64, displayHeight: 64, timestamp: 1000, close() {} });
+  t.mock.timers.tick(500);
+  assert.deepEqual([drawn[0], decoders.length], [1, 1]);
+  pushRiv(player, 2, true);
+  player.reset();
+  t.mock.timers.tick(500);
+  assert.equal(decoders.length, 2);
+  for (const seq of [10, 20]) {
+    pushRiv(player, seq, true);
+    for (let i = 1; i <= 9; i++) pushRiv(player, seq + i);
+  }
+  assert.equal(decoders.at(-1).config.hardwareAcceleration, "prefer-software");
+  assert.deepEqual([keys, unsupported], [[0, 0], [0]]);
+  assert.deepEqual(failures, [["riv", "h264"]]);
+});
+
+test("AV1：按包头裁掉硬解暴露的右侧和底部填充，重画、增强和 USB 都取有效画面（#198）", (t) => {
+  const { players: [player], decoders, sizes, draws, enhanced, keys } = playback(t, true);
+  const previous = globalThis.OffscreenCanvas;
+  const crops: any[][] = [];
+  Object.assign(globalThis, { OffscreenCanvas: class {
+    width: number;
+    height: number;
+    constructor(w: number, h: number) { this.width = w; this.height = h; }
+    getContext() { return { canvas: this, drawImage: (...args: any[]) => crops.push(args) }; }
+  } });
+  t.after(() => { globalThis.OffscreenCanvas = previous; });
+  const push = (seq: number, width: number, height: number) => player.push({
+    seq, stream: 0, key: true, codec: "av1", width, height, captureUs: 0,
+  }, new Uint8Array(1));
+  let closed = 0;
+  const padded = (seq: number) => ({
+    timestamp: seq * 1000, codedWidth: 1920, codedHeight: 1088, displayWidth: 1920, displayHeight: 1088,
+    visibleRect: { x: 0, y: 0, width: 1920, height: 1088 }, close() { closed++; },
+  });
+  push(1, 1238, 696);
+  const first = padded(1);
+  decoders[0].callbacks.output(first);
+  const image = player.latest as OffscreenCanvas;
+  assert.deepEqual([image.width, image.height], [1238, 696]);
+  assert.deepEqual(crops, [[first, 0, 0]], "原尺寸贴到左上角，不把整张缓冲区缩进画布");
+  assert.deepEqual(draws[0], [image, 0, 0]);
+  assert.equal(closed, 1);
+  player.setLayout({ w: 619, h: 348 }, "medium");
+  assert.deepEqual(enhanced[0], [image, 619, 348, "medium"]);
+  assert.deepEqual(draws[1], [image, 0, 0, 619, 348]);
+  push(2, 1238, 696);
+  decoders[0].callbacks.output(padded(2));
+  assert.equal(player.latest, image, "同一解码器复用裁剪画布");
+  assert.equal(crops.length, 2);
+
+  push(3, 1920, 1080);
+  decoders[0].callbacks.output(padded(2)); // 旧解码器迟到的帧
+  decoders[1].callbacks.output(padded(3));
+  assert.equal(closed, 4);
+  assert.equal(crops.length, 3);
+  assert.deepEqual(sizes, [[0, 1238, 696], [0, 1920, 1080]]);
+  t.mock.timers.tick(3_000);
+  assert.deepEqual(keys, []);
+});
+
+test("解码器已裁剪、按比例显示、画面小于包头或不是普通 AV1 时保留原帧", (t) => {
+  const { players: [player], decoders } = playback(t, true);
+  const configure = (codec: "av1" | "h265") => player.push({
+    seq: 1, stream: 0, key: true, codec, width: 1238, height: 696, captureUs: 0,
+  }, new Uint8Array(1));
+  const original = (overrides = {}) => {
+    const frame = {
+      timestamp: 1000, codedWidth: 1920, codedHeight: 1088, displayWidth: 1920, displayHeight: 1088,
+      visibleRect: { x: 0, y: 0, width: 1920, height: 1088 }, close() {}, ...overrides,
+    };
+    decoders.at(-1).callbacks.output(frame);
+    assert.equal(player.latest, frame);
+  };
+  configure("av1");
+  original({ displayWidth: 1238, displayHeight: 696, visibleRect: { x: 0, y: 0, width: 1238, height: 696 } });
+  original({ visibleRect: { x: 8, y: 0, width: 1904, height: 1088 } });
+  original({ displayWidth: 1700 });
+  original({ codedHeight: 680, displayHeight: 680, visibleRect: { x: 0, y: 0, width: 1920, height: 680 } });
+  configure("h265");
+  original();
+});
 
 test("切换真彩重建解码器，拒绝降采样输出并能切回普通 AV1", (t) => {
   const { players, push, decoders, keys, unsupported, drawn } = playback(t, true);

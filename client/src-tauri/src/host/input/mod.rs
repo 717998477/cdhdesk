@@ -4,6 +4,8 @@
 //! （[`InjectorThread`]），`Injector` 在那个线程上创建、使用、释放。
 
 #[cfg(target_os = "linux")]
+pub(super) mod eis;
+#[cfg(target_os = "linux")]
 mod evdev;
 #[cfg(windows)]
 mod keymap;

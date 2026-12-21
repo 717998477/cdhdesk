@@ -20,7 +20,7 @@ import type { ThemePref } from "./theme";
 import type { VisibilityWindow } from "./visibility";
 import type { Wallpaper } from "./wallpaper";
 
-export type Codec = "h264" | "h265" | "av1" | "av1High";
+export type Codec = "h264" | "h265" | "av1" | "av1High" | "riv";
 
 /** 与 airhand_proto::session::QualitySettings 对应 */
 export interface QualitySettings {
@@ -37,6 +37,8 @@ export interface QualitySettings {
   drawCursor?: boolean;
   /** 仅本次视频订阅；旧被控端忽略，按同一条设置里的低帧率和低码率发送。 */
   videoPaused?: boolean;
+  /** RIV VideoSet，按会话动态生成，不保存。0 表示只接收无损桌面。 */
+  rivVideoMask?: number;
 }
 
 /**
@@ -405,6 +407,7 @@ export interface UpdateRelease {
 /** 为什么没能更新（update::UpdateProblem）。detail 是技术信息（英文） */
 export type UpdateProblem =
   | { kind: "network"; detail: string }
+  | { kind: "manifest" }
   | { kind: "corrupted" }
   | { kind: "declined" }
   | { kind: "noPermission" }
@@ -416,6 +419,8 @@ export type UpdateStatus = {
   enabled: boolean;
   current: string;
   channel: UpdateChannel;
+  /** null：未内置更新公钥；空串：直连；否则是加速源的 HTTPS 前缀。 */
+  proxy: string | null;
   autoCheck: boolean;
   /** 能自己装新版本；不能的话"更新"打开发布页面 */
   canInstall: boolean;
@@ -438,6 +443,7 @@ export interface Updates {
   /** 在浏览器里打开发布页面 */
   openPage(): Promise<void>;
   setChannel(channel: UpdateChannel): Promise<void>;
+  setProxy(proxy: string): Promise<void>;
   setAutoCheck(on: boolean): Promise<void>;
 }
 
@@ -478,6 +484,9 @@ export interface SavedDevice {
  * 带凭证的重连不会被服务器当成猜控制码而限速；对方不在线时回答 hostOffline，对方回来时通知 onHostOnline
  */
 export type ResumeToken = number[];
+
+/** 一条服务器连接上已确认的设备状态。没有条目表示未知，不是离线。 */
+export type DevicePresence = ReadonlyMap<string, boolean>;
 
 export interface SessionInfo {
   sid: number;
@@ -828,7 +837,7 @@ export type AppWindowAction =
 /** sid、画面通道和文件请求编号都只在这一条连接内唯一。 */
 export type SessionLink = Pick<Backend,
   "view" | "connect" | "command" | "offerFiles" | "remoteList" | "remoteRead" | "remoteClose"
-  | "serverStatus" | "onServerStatus" | "onHostOnline">;
+  | "serverStatus" | "onServerStatus" | "onHostOnline" | "watchDevices">;
 
 export interface SessionTarget {
   server: string;
@@ -932,6 +941,8 @@ export interface Backend {
   ): Promise<SessionInfo>;
   /** 在等的被控端（connect 返回过 hostOffline）重新上线了，参数是控制码（数字）。返回取消订阅的函数 */
   onHostOnline(cb: (code: number) => void): () => void;
+  /** 订阅当前服务器的设备列表，返回取消函数；与等待重连的会话无关。 */
+  watchDevices(server: string, saved: readonly SavedDevice[], update: (presence: DevicePresence) => void): () => void;
   /** 对会话的操作（画面的确认由 Worker 在收到画面时自己发） */
   command(c: Command): Promise<void>;
   /** 读取本机剪贴板文本（用于"作为按键输入"） */

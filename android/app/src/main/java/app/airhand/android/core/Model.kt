@@ -9,7 +9,9 @@ enum class Codec(val id: Int, val wire: String, val mime: String, val label: Str
     H264(0, "h264", "video/avc", "H.264"),
     H265(1, "h265", "video/hevc", "H.265 / HEVC"),
     AV1(2, "av1", "video/av01", "AV1"),
-    AV1_HIGH(3, "av1High", "video/av01", "AV1 4:4:4");
+    AV1_HIGH(3, "av1High", "video/av01", "AV1 4:4:4"),
+    // 仅识别协议编号。RIV 混合帧没有对应的 MediaCodec MIME，不能当作 H.264 解码。
+    RIV(4, "riv", "", "RIV");
 
     companion object {
         /** 不分大小写：之前的版本在设置里存的是 "H264" 这样的 */

@@ -165,11 +165,13 @@ pub enum ToAgent {
     SetPrivacySettings {
         change: crate::host::virtual_display::settings::Change,
     },
-    /// 托盘菜单、控制台里选的更新通道和要不要自动检查更新（见 `crate::update`）：写进 config.toml。
+    /// 控制台里的更新通道、加速源和自动检查（见 `crate::update`）：写进 config.toml。
     /// 检查和安装由托盘做，服务里的被控端只管记下来
     SetUpdate {
         channel: crate::update::Channel,
         check: bool,
+        #[serde(default)]
+        proxy: Option<String>,
     },
     /// 控制台里改的中转服务器设置：写进 config.toml，被控端马上用新的设置重新连接，
     /// 然后在 [`AgentStatus::server`] 里告诉托盘（托盘的控制台随之换过去）。被控端自己再检查一遍
@@ -526,9 +528,15 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) -> Option<FromAgen
             })
             .await;
         }
-        ToAgent::SetUpdate { channel, check } => {
-            let r = tokio::task::spawn_blocking(move || crate::config::save_update(channel, check))
-                .await;
+        ToAgent::SetUpdate {
+            channel,
+            check,
+            proxy,
+        } => {
+            let r = tokio::task::spawn_blocking(move || {
+                crate::config::save_update(channel, check, proxy.as_deref())
+            })
+            .await;
             match r {
                 Ok(Ok(())) => info!(channel = channel.code(), check, "update settings saved"),
                 Ok(Err(e)) => warn!("can't save the update settings: {e:#}"),

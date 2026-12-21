@@ -223,6 +223,10 @@ async fn connection(tcp: TcpStream, gate: Arc<Gate>, app: AppHandle) {
         video: crate::metal::output(&app),
         #[cfg(not(target_os = "macos"))]
         video: None,
+        local_decode: Some(console::LocalDecode {
+            codec: airhand_proto::session::Codec::Riv,
+            open: riv_decoder,
+        }),
     };
     let socket = ws
         .with(|m| future::ready(Ok::<_, tungstenite::Error>(to_tungstenite(m))))
@@ -262,6 +266,40 @@ fn ui_lag_probe(app: AppHandle) {
             });
         }
     });
+}
+
+/// RIV 原生解无损层。关键帧保留原会话头，让 WebView 和 Wasm 用同一字段选择视频解码器。
+pub(crate) fn riv_decoder() -> console::DecodeFrame {
+    use riv_hybrid::{CanvasDecoder, HEADER, Session, Size};
+    use std::io::ErrorKind;
+    let decoder = std::sync::Mutex::new(None::<CanvasDecoder>);
+    Arc::new(move |header, packet, out| {
+        let (w, h) = (usize::from(header.width), usize::from(header.height));
+        if w > 3840 || w * h > 3840 * 2160 {
+            return;
+        }
+        let start = out.len();
+        let result = Size::new(w, h).and_then(|size| {
+            let mut decoder = decoder.lock().unwrap();
+            if header.key {
+                let prefix = packet.get(..HEADER).ok_or(ErrorKind::UnexpectedEof)?;
+                let mut next = CanvasDecoder::new(Session::parse(prefix)?.video());
+                out.extend_from_slice(prefix);
+                next.decode_into(true, size, packet, out)?;
+                *decoder = Some(next);
+                Ok(())
+            } else {
+                decoder
+                    .as_mut()
+                    .ok_or(ErrorKind::InvalidData)?
+                    .decode_into(false, size, packet, out)
+            }
+        });
+        if let Err(err) = result {
+            out.truncate(start);
+            tracing::debug!(?err, "rejected RIV packet");
+        }
+    })
 }
 
 #[cfg(any(windows, target_os = "linux"))]
@@ -346,6 +384,43 @@ fn to_tungstenite(m: WsMessage) -> Message {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn riv_native_decoder_emits_a_patch_and_keeps_bad_records_out_of_the_webview() {
+        use airhand_proto::{media::VideoHeader, session::Codec};
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        // 与 client/tests/riv.test.ts 共用的两条记录：独立黑屏、需要视频窗口的增量。
+        let key = STANDARD
+            .decode(
+                "AAAAAAAAAAcBQAEAAB4EmnXZUAAAAAEAAAAAAQAAAAEDADSfOSUEox2zxgEAAAAEf6nbgQEAAABamkfB",
+            )
+            .unwrap();
+        let edit = STANDARD.decode("AAAAAwAAAAEGAMAAgACAAIAAAAACAQAAACgAAAACAQAE7+X+GQr4X4OC5cEhEQAADALA6VnQ9K+HxBGE+xPfyLQCNDZQtQ==").unwrap();
+        let mut h = VideoHeader {
+            codec: Codec::Riv,
+            width: 320,
+            height: 256,
+            key: true,
+            ..Default::default()
+        };
+        let decode = riv_decoder();
+        let mut out = vec![42];
+        decode(&h, &key, &mut out);
+        let offset = 1 + riv_hybrid::HEADER;
+        assert_eq!(
+            out.len(),
+            offset + riv_hybrid::CANVAS_HEADER + 320 * 256 * 4
+        );
+        assert_eq!(&out[1..offset], &key[..riv_hybrid::HEADER]);
+        assert_eq!(&out[offset..offset + 8], &[0, 0, 0, 0, 64, 1, 0, 1]);
+        assert_eq!(&out[out.len() - 4..], &[0, 0, 0, 255]);
+        out.truncate(1);
+        decode(&h, &key[..key.len() - 1], &mut out);
+        assert_eq!(out, [42]);
+        h.key = false;
+        decode(&h, &edit, &mut out);
+        assert_eq!(out, [42]);
+    }
 
     #[test]
     fn token_comparison() {

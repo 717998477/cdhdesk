@@ -1,4 +1,4 @@
-import { codeToNumber } from "./code";
+import { codeToNumber } from "./code.ts";
 // 远程会话：输入采集 + 光标同步 + 自动重连；画面和声音在控制台的 Worker 里解码、绘制（见 console.ts）。
 //
 // 性能要点：
@@ -70,6 +70,7 @@ import type { ShortcutMode } from "./keyboard-lock";
 import { gamepads, MAX_PADS, type GamepadTarget } from "./gamepad";
 import type { AvSyncStats } from "./avsync";
 import { bestCodec, codecUsable } from "./codec";
+import { rivVideoMask } from "./riv";
 import type { MediaView, NativeVideoStatus, VideoRect } from "./console";
 import { RECOVERS, type SessionNotice } from "./messages";
 import { CODEC_LABEL } from "./presets";
@@ -196,7 +197,7 @@ export class RemoteSession implements GamepadTarget {
   maxStreams = 1;
   /** 同时看对方所有的显示器（用户开关，默认只看一个） */
   allDisplays = false;
-  hostCodecs: Codec[] = ["h264"];
+  hostCodecs?: Codec[];
   /** 对方报告的平台（hello 之前为 null，这时按 hostOs 猜） */
   hostPlatform: Platform | null = null;
   /** 对方支持的系统操作（手机的返回、主页……）；电脑为空 */
@@ -317,6 +318,8 @@ export class RemoteSession implements GamepadTarget {
   metalFps: number | null = null;
   /** 最后向被控端请求的编码。与用户的偏好、被控端实际选中的编码都可能不同。 */
   private requestedCodec?: Codec;
+  private requestedRivMask?: number;
+  private rivDecoders: Codec[] = [];
   /** 每一路画面的 canvas（第 i 项是第 i 路，要看哪一路之前建好、交给 Worker） */
   private readonly canvases: HTMLCanvasElement[] = [];
   /** 每一路画面的 canvas 在哪个窗口里（第 i 项是第 i 路；null = 主窗口，见 placeCanvases） */
@@ -466,7 +469,11 @@ export class RemoteSession implements GamepadTarget {
         }
       },
       cursor: (pkt) => this.onCursor(pkt),
-      undecodable: (codec) => this.onUndecodable(codec),
+      undecodable: (codec, rivVideo) => this.onUndecodable(codec, rivVideo),
+      rivDecoders: (codecs) => {
+        this.rivDecoders = codecs;
+        if (this.settings.codec === "riv") this.refreshCodec();
+      },
       recovered: () => this.videoRecovered(),
       stats: (decodeMs, sync) => {
         if (!this.nativeRect) this.decodeMs = decodeMs;
@@ -604,6 +611,7 @@ export class RemoteSession implements GamepadTarget {
     // 不用先建一个默认的再重建（重连时知道对方有哪些显示器；第一次连时不知道，对方先看主显示器）
     const sent = this.effectiveSettings();
     this.requestedCodec = sent.codec;
+    this.requestedRivMask = sent.rivVideoMask;
     const audio = this.audioEnabled && this.foreground;
     const view = this.extension ? [] : this.wantedView();
     this.placeCanvases(view.map((v) => v.display));
@@ -1053,7 +1061,7 @@ export class RemoteSession implements GamepadTarget {
   }
 
   private videoRecovered() {
-    if (this.notice?.kind === "h264Undecodable") { this.notice = null; this.emit(); }
+    if (this.notice?.kind === "noCommonCodec") { this.notice = null; this.emit(); }
   }
 
   /**
@@ -1061,11 +1069,13 @@ export class RemoteSession implements GamepadTarget {
    * H.264 改用 AVC 格式重试；其它格式从可用列表里去掉，并让被控端按优先级改用下一个能用的格式。
    * 关键帧 Worker 已经要了。
    */
-  private onUndecodable(codec: Codec) {
+  private onUndecodable(codec: Codec, rivVideo?: Codec) {
     if (this.nativePrepared) return; // 接管前 WebCodecs 的迟到回调
-    if (codec === "h264") {
-      this.notice = { kind: "h264Undecodable" };
-      this.emit();
+    if (codec === "riv" && rivVideo) {
+      // 仅撤回本次 RIV 的视频能力。全部撤回时仍保留无损层。
+      if (this.requestedCodec !== "riv" || !this.rivDecoders.includes(rivVideo)) return;
+      this.rivDecoders = this.rivDecoders.filter((c) => c !== rivVideo);
+      this.refreshCodec();
       return;
     }
     const { webDecoders, nativeDecoders } = store.get();
@@ -1073,6 +1083,11 @@ export class RemoteSession implements GamepadTarget {
     if (webDecoders.includes(codec)) store.setWebDecoders(web);
     if (this.settings.codec === codec && !nativeDecoders.includes(codec)) {
       const to = bestCodec(web, this.hostCodecs);
+      if (!to) {
+        this.notice = { kind: "noCommonCodec" };
+        this.emit();
+        return;
+      }
       console.warn(`can't decode ${codec} here, switching to ${to}`);
       this.notice = { kind: "codecFallback", codec: CODEC_LABEL[codec], to: CODEC_LABEL[to] };
       this.updateSettings({ ...this.settings, codec: to });
@@ -1990,11 +2005,16 @@ export class RemoteSession implements GamepadTarget {
   private fitCodec() {
     const decoders = this.application ? store.get().webDecoders : store.get().decoders;
     if (codecUsable(this.settings.codec, decoders, this.hostCodecs)) {
-      // 已保存的真彩偏好等对方明确声明支持后才发送。
-      if (this.settings.codec === "av1High") this.refreshCodec();
+      // 已保存的手动编码偏好等对方明确声明支持后才发送。
+      if (this.settings.codec === "av1High" || this.settings.codec === "riv") this.refreshCodec();
       return;
     }
-    this.updateSettings({ ...this.settings, codec: bestCodec(decoders, this.hostCodecs) });
+    const codec = bestCodec(decoders, this.hostCodecs);
+    if (codec) this.updateSettings({ ...this.settings, codec });
+    else {
+      this.notice = { kind: "noCommonCodec" };
+      this.emit();
+    }
   }
 
   /**
@@ -2005,10 +2025,14 @@ export class RemoteSession implements GamepadTarget {
   private effectiveSettings(): QualitySettings {
     const s = { ...this.settings };
     // 握手、初始化和回退期间仍由 Worker 负责画面。只有收到 prepared 后才请求原生专属格式。
-    const { nativeDecoders, webDecoders } = store.get();
-    if ((s.codec === "av1High" && !codecUsable(s.codec, webDecoders, this.hostCodecs)) ||
-        (!this.nativePrepared && nativeDecoders.includes(s.codec) && !webDecoders.includes(s.codec))) {
-      s.codec = bestCodec(webDecoders, this.hostCodecs);
+    const { webDecoders } = store.get();
+    if (((s.codec === "av1High" || s.codec === "riv") && !codecUsable(s.codec, webDecoders, this.hostCodecs)) ||
+        (!this.nativePrepared && !webDecoders.includes(s.codec))) {
+      s.codec = bestCodec(webDecoders, this.hostCodecs) ?? s.codec;
+    }
+    delete s.rivVideoMask;
+    if (s.codec === "riv") {
+      s.rivVideoMask = rivVideoMask(this.rivDecoders.filter((c) => webDecoders.includes(c)));
     }
     // 游戏模式：让对方把光标画进画面里（本机指针锁定着、不显示，看到的就是对方真实的光标）。它跟着鼠标模式走，
     // 不算画质：保存的画质里就算带着也不用
@@ -2028,11 +2052,13 @@ export class RemoteSession implements GamepadTarget {
     if (this.sid === null) return;
     const settings = this.effectiveSettings();
     this.requestedCodec = settings.codec;
+    this.requestedRivMask = settings.rivVideoMask;
     this.command({ cmd: "settings", sid: this.sid, settings });
   }
 
   private refreshCodec() {
-    if (this.effectiveSettings().codec !== this.requestedCodec) this.pushSettings();
+    const s = this.effectiveSettings();
+    if (s.codec !== this.requestedCodec || s.rivVideoMask !== this.requestedRivMask) this.pushSettings();
   }
 
   /** 只看对方的第 index 个显示器（它在单独的窗口里的话先放回来） */
@@ -2616,6 +2642,6 @@ function sameView(a: StreamView[], b: StreamView[]): boolean {
 
 function sameQuality(a: QualitySettings, b: QualitySettings): boolean {
   return a.fps === b.fps && a.bitrateKbps === b.bitrateKbps && a.maxShort === b.maxShort
-    && a.adaptive === b.adaptive && a.codec === b.codec
+    && a.adaptive === b.adaptive && a.codec === b.codec && a.rivVideoMask === b.rivVideoMask
     && !!a.drawCursor === !!b.drawCursor && !!a.videoPaused === !!b.videoPaused;
 }

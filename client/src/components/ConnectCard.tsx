@@ -207,7 +207,7 @@ export function ConnectCard() {
     setFeedback(null);
     const options = { pairing: pairing || null };
     if (terminal) void openTerminal(code, options);
-    else void openSession(code, presetSettings(preset, codec), { ...options, mode });
+    else if (codec) void openSession(code, presetSettings(preset, codec), { ...options, mode });
   };
 
   return (
@@ -272,7 +272,7 @@ export function ConnectCard() {
                 paste(e.clipboardData.getData("text"), selectionStart ?? 0, selectionEnd ?? code.length);
               }}
               onChange={(e) => {
-                const next = codeDigits(e.currentTarget.value);
+                const next = codeDigits(e.currentTarget.value).slice(0, 6);
                 if (next !== code || feedback) changeCode(next);
               }} />
             {code ? (
@@ -329,7 +329,7 @@ export function ConnectCard() {
           <div className="field quality-field">
             <div className="field-label">
               <span id="quality-title">{t("connect.quality")}</span>
-              <span className="codec-hint">{t("connect.prefer", { codec: CODEC_LABEL[codec] })}</span>
+              {codec && <span className="codec-hint">{t("connect.prefer", { codec: CODEC_LABEL[codec] })}</span>}
             </div>
             <LiquidChoices className="presets" count={PRESETS.length} index={PRESETS.findIndex((p) => p.id === preset)}
               disabled={busy} aria-labelledby="quality-title">
@@ -348,7 +348,7 @@ export function ConnectCard() {
         )}
 
         <div className="card-actions">
-          <button type="submit" className="connect-button" aria-busy={busy} disabled={busy || saving || !online}>
+          <button type="submit" className="connect-button" aria-busy={busy} disabled={busy || saving || !online || (!terminal && !codec)}>
             {busy && <span className="spinner" />}
             <span>{t(busy ? "connect.busy" : terminal ? "connect.openTerminal" : application ? "apps.choose" : "connect.go")}</span>
             {!busy && <IconArrowRight size={20} strokeWidth={2} />}

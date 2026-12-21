@@ -28,7 +28,7 @@ export const AUDIO_FRAME = 960;
 export const AUDIO_CHANNELS = 2;
 
 /** 头里的编码格式编号 → 格式（编号和 Rust 的 Codec 一样） */
-const CODECS: Codec[] = ["h264", "h265", "av1", "av1High"];
+const CODECS: Codec[] = ["h264", "h265", "av1", "av1High", "riv"];
 
 export interface VideoHeader {
   seq: number;

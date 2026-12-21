@@ -32,7 +32,7 @@ use crate::host::capture::{
 fn subtype(c: Codec) -> GUID {
     match c {
         // 不认识的格式不会走到这里：Encoder::new 只用认识的格式
-        Codec::H264 | Codec::Unknown(_) => MFVideoFormat_H264,
+        Codec::H264 | Codec::Riv | Codec::Unknown(_) => MFVideoFormat_H264,
         Codec::H265 => MFVideoFormat_HEVC,
         Codec::AV1 | Codec::AV1High => MFVideoFormat_AV1,
     }
@@ -77,7 +77,10 @@ fn enum_hardware(codec: Codec) -> Vec<IMFActivate> {
 fn enum_mfts(codec: Codec, luid: Option<u64>) -> Result<Vec<IMFActivate>> {
     use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 
-    ensure!(codec != Codec::AV1High, "MFT input is NV12, not 4:4:4");
+    ensure!(
+        !matches!(codec, Codec::AV1High | Codec::Riv),
+        "MFT input is NV12"
+    );
     ensure_init()?;
     let flags = MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER;
     let output = MFT_REGISTER_TYPE_INFO {
@@ -290,7 +293,7 @@ fn ltr_trusted(codec: Codec, name: &str) -> bool {
     match codec {
         Codec::H264 => !is_amd_vendor(name),
         Codec::AV1 => name.contains("NVIDIA"),
-        Codec::H265 | Codec::AV1High | Codec::Unknown(_) => false,
+        Codec::H265 | Codec::AV1High | Codec::Riv | Codec::Unknown(_) => false,
     }
 }
 
@@ -317,21 +320,26 @@ const GPU_TARGETS: usize = 3;
 /// GPU 零拷贝：采集的纹理（BGRA，没有旋转过）在同一个设备上用视频处理器缩放、旋转、转成 NV12（BT.709 有限范围，
 /// 和内存那条路一样），直接交给编码器。
 pub(crate) struct GpuInput {
-    /// 只处理这一路采集的画面（见 [`GpuFrame::source`]）
-    source: u64,
     manager: IMFDXGIDeviceManager,
-    video_device: ID3D11VideoDevice,
-    video_ctx: ID3D11VideoContext,
-    proc_enum: ID3D11VideoProcessorEnumerator,
-    processor: ID3D11VideoProcessor,
+    blit: VideoBlit,
     targets: Vec<(ID3D11Texture2D, ID3D11VideoProcessorOutputView)>,
     next: usize,
 }
 
-impl GpuInput {
+/// 同一条 D3D11 缩放、旋转路径。MFT 要 NV12；RIV 在分析桌面前必须保留 BGRA。
+pub(super) struct VideoBlit {
+    /// 只处理这一路采集的画面（见 [`GpuFrame::source`]）
+    source: u64,
+    video_device: ID3D11VideoDevice,
+    video_ctx: ID3D11VideoContext,
+    proc_enum: ID3D11VideoProcessorEnumerator,
+    processor: ID3D11VideoProcessor,
+}
+
+impl VideoBlit {
     /// 处理 `g` 这样的画面（同一路采集、同样的尺寸和旋转方向），输出 `w`×`h`。
     /// 显卡的视频处理器不支持需要的格式、旋转时出错
-    pub(crate) fn new(g: &GpuFrame, w: u32, h: u32, fps: u8) -> Result<Self> {
+    pub(super) fn new(g: &GpuFrame, w: u32, h: u32, fps: u8, format: DXGI_FORMAT) -> Result<Self> {
         let d3d: &D3dSource = g.d3d();
         let (in_w, in_h) = g.texture_size();
         let degrees = g.rotation_degrees();
@@ -360,9 +368,9 @@ impl GpuInput {
             if input & D3D11_VIDEO_PROCESSOR_FORMAT_SUPPORT_INPUT.0 as u32 == 0 {
                 bail!("the video processor can't read BGRA");
             }
-            let output = proc_enum.CheckVideoProcessorFormat(DXGI_FORMAT_NV12)?;
+            let output = proc_enum.CheckVideoProcessorFormat(format)?;
             if output & D3D11_VIDEO_PROCESSOR_FORMAT_SUPPORT_OUTPUT.0 as u32 == 0 {
-                bail!("the video processor can't write NV12");
+                bail!("the video processor can't write {format:?}");
             }
             if degrees != 0 {
                 let mut caps = D3D11_VIDEO_PROCESSOR_CAPS::default();
@@ -423,7 +431,8 @@ impl GpuInput {
                 };
                 video_ctx.VideoProcessorSetStreamRotation(vp, 0, true, r);
             }
-            // 桌面是全范围的 sRGB；输出 BT.709 有限范围（和内存那条路、控制端的解码器一致）
+            // 缩放 BGRA 时保留全范围 RGB；转 NV12 时输出 BT.709 有限范围。
+            let rgb = format == DXGI_FORMAT_B8G8R8A8_UNORM;
             match video_ctx.cast::<ID3D11VideoContext1>() {
                 Ok(c1) => {
                     c1.VideoProcessorSetStreamColorSpace1(
@@ -433,7 +442,11 @@ impl GpuInput {
                     );
                     c1.VideoProcessorSetOutputColorSpace1(
                         vp,
-                        DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709,
+                        if rgb {
+                            DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709
+                        } else {
+                            DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709
+                        },
                     );
                 }
                 Err(_) => {
@@ -443,55 +456,50 @@ impl GpuInput {
                         _bitfield: (1 << 2) | (1 << 4),
                     };
                     video_ctx.VideoProcessorSetStreamColorSpace(vp, 0, &rgb_full);
-                    video_ctx.VideoProcessorSetOutputColorSpace(vp, &bt709_limited);
+                    video_ctx.VideoProcessorSetOutputColorSpace(
+                        vp,
+                        if rgb { &rgb_full } else { &bt709_limited },
+                    );
                 }
             }
 
-            let mut targets = Vec::with_capacity(GPU_TARGETS);
-            for _ in 0..GPU_TARGETS {
-                let tex = nv12_texture(d3d.device(), w, h)?;
-                let desc = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
-                    ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
-                    Anonymous: D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0 {
-                        Texture2D: D3D11_TEX2D_VPOV { MipSlice: 0 },
-                    },
-                };
-                let mut view = None;
-                video_device
-                    .CreateVideoProcessorOutputView(&tex, &proc_enum, &desc, Some(&mut view))
-                    .context("CreateVideoProcessorOutputView")?;
-                let view = view.ok_or_else(|| anyhow!("the output view is null"))?;
-                targets.push((tex, view));
-            }
-
-            let mut token = 0u32;
-            let mut manager = None;
-            MFCreateDXGIDeviceManager(&mut token, &mut manager)
-                .context("MFCreateDXGIDeviceManager")?;
-            let manager = manager.ok_or_else(|| anyhow!("the device manager is null"))?;
-            manager
-                .ResetDevice(d3d.device(), token)
-                .context("IMFDXGIDeviceManager::ResetDevice")?;
             Ok(Self {
                 source: g.source(),
-                manager,
                 video_device,
                 video_ctx,
                 proc_enum,
                 processor,
-                targets,
-                next: 0,
             })
         }
     }
 
-    /// 把 `g` 缩放、转换进下一个 NV12 纹理（只是排进显卡的命令队列，编码器在同一个设备上按顺序执行）
-    pub(crate) fn convert(&mut self, g: &GpuFrame) -> Result<ID3D11Texture2D> {
+    pub(super) fn output_view(
+        &self,
+        tex: &ID3D11Texture2D,
+    ) -> Result<ID3D11VideoProcessorOutputView> {
+        let desc = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
+            ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
+            Anonymous: D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0 {
+                Texture2D: D3D11_TEX2D_VPOV { MipSlice: 0 },
+            },
+        };
+        let mut view = None;
+        unsafe {
+            self.video_device
+                .CreateVideoProcessorOutputView(tex, &self.proc_enum, &desc, Some(&mut view))
+                .context("CreateVideoProcessorOutputView")?;
+        }
+        view.ok_or_else(|| anyhow!("the output view is null"))
+    }
+
+    pub(super) fn render(
+        &self,
+        g: &GpuFrame,
+        out_view: &ID3D11VideoProcessorOutputView,
+    ) -> Result<()> {
         if g.source() != self.source {
             bail!("the frame comes from another capture device");
         }
-        let (tex, out_view) = &self.targets[self.next];
-        self.next = (self.next + 1) % self.targets.len();
         let desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
             FourCC: 0,
             ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
@@ -527,6 +535,42 @@ impl GpuInput {
             ManuallyDrop::drop(&mut stream.pInputSurface);
             r.context("VideoProcessorBlt")?;
         }
+        Ok(())
+    }
+}
+
+impl GpuInput {
+    pub(crate) fn new(g: &GpuFrame, w: u32, h: u32, fps: u8) -> Result<Self> {
+        let blit = VideoBlit::new(g, w, h, fps, DXGI_FORMAT_NV12)?;
+        let mut targets = Vec::with_capacity(GPU_TARGETS);
+        for _ in 0..GPU_TARGETS {
+            let tex = nv12_texture(g.d3d().device(), w, h)?;
+            let view = blit.output_view(&tex)?;
+            targets.push((tex, view));
+        }
+        unsafe {
+            let mut token = 0u32;
+            let mut manager = None;
+            MFCreateDXGIDeviceManager(&mut token, &mut manager)
+                .context("MFCreateDXGIDeviceManager")?;
+            let manager = manager.ok_or_else(|| anyhow!("the device manager is null"))?;
+            manager
+                .ResetDevice(g.d3d().device(), token)
+                .context("IMFDXGIDeviceManager::ResetDevice")?;
+            Ok(Self {
+                manager,
+                blit,
+                targets,
+                next: 0,
+            })
+        }
+    }
+
+    /// 把 `g` 缩放、转换进下一个 NV12 纹理（只是排进显卡的命令队列，编码器在同一个设备上按顺序执行）
+    pub(crate) fn convert(&mut self, g: &GpuFrame) -> Result<ID3D11Texture2D> {
+        let (tex, out_view) = &self.targets[self.next];
+        self.next = (self.next + 1) % self.targets.len();
+        self.blit.render(g, out_view)?;
         Ok(tex.clone())
     }
 }
@@ -765,7 +809,7 @@ impl MfEncoder {
                 Codec::H265 => {
                     out.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH265VProfile_Main_420_8.0 as u32)?
                 }
-                Codec::AV1 | Codec::AV1High | Codec::Unknown(_) => {}
+                Codec::AV1 | Codec::AV1High | Codec::Riv | Codec::Unknown(_) => {}
             }
             transform
                 .SetOutputType(0, &out, 0)
@@ -1121,7 +1165,7 @@ impl MfEncoder {
                 Codec::H265 => {
                     clean || annexb_nal_types(&data, true).any(|t| (16..=21).contains(&t))
                 }
-                Codec::AV1 | Codec::AV1High | Codec::Unknown(_) => clean,
+                Codec::AV1 | Codec::AV1High | Codec::Riv | Codec::Unknown(_) => clean,
             };
             // 部分编码器只把参数集放在媒体类型里，关键帧前补上，保证控制端可以从任意关键帧开始解码
             if key && !self.seq_header.is_empty() {
@@ -1129,7 +1173,7 @@ impl MfEncoder {
                     Codec::H264 => annexb_nal_types(&data, false).any(|t| t == 7),
                     Codec::H265 => annexb_nal_types(&data, true).any(|t| t == 33),
                     // AV1 编码器会在关键帧中自带 Sequence Header OBU
-                    Codec::AV1 | Codec::AV1High | Codec::Unknown(_) => true,
+                    Codec::AV1 | Codec::AV1High | Codec::Riv | Codec::Unknown(_) => true,
                 };
                 if !has_ps {
                     let mut v = Vec::with_capacity(self.seq_header.len() + data.len());

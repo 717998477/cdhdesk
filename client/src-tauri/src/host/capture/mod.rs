@@ -265,6 +265,9 @@ impl FramePool {
         reuse: impl Fn(&GpuFrame) -> bool,
     ) -> Arc<Frame> {
         let free = |f: &Arc<Frame>| Arc::strong_count(f) == 1 && Arc::weak_count(f) == 0;
+        // 取到唯一的 Frame 后还要复查纹理租约：RIV 的参考图不一定持有外层 Arc<Frame>。
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        let reuse = |g: &GpuFrame| !g.leased() && reuse(g);
         let reusable = |f: &Arc<Frame>| f.gpu.as_ref().is_some_and(&reuse);
         let found = self
             .frames

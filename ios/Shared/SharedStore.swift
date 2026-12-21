@@ -47,6 +47,8 @@ enum SharedStore {
 
     // ── 文件名 ──
     static let settingsFile = "settings.json"
+    /// 广播扩展首次连接主服务器时记下的证书，不能由扩展回写整份设置。
+    static let hostTrustFile = "host-trust.json"
     static let identityFile = "identity.json"
     /// 本机做被控端时分配到的控制码和取回它用的密钥
     static let hostCodeFile = "host.json"
@@ -66,6 +68,9 @@ struct AppSettings: Codable, Equatable {
     /// 第一次连上服务器时记下的证书指纹（指纹留空时）
     var trustServer: String? = nil
     var trustFp: String? = nil
+    var relays: [Relay] = []
+    /// 远程页选中的额外服务器；空表示主服务器。
+    var selectedServer = ""
     var deviceName: String = ""
     var preset: String = Preset.default.rawValue
     /// 用户选的编码格式（空 = 自动）
@@ -96,11 +101,14 @@ struct AppSettings: Codable, Equatable {
         // 每一项都有默认值：以后加了新的设置，旧文件照样读得出
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = AppSettings()
-        server = (try? c.decode(String.self, forKey: .server)) ?? d.server
+        server = ((try? c.decode(String.self, forKey: .server)) ?? d.server).trimmingCharacters(in: .whitespacesAndNewlines)
         route = (try? c.decode(RoutePolicy.self, forKey: .route)) ?? d.route
         fingerprint = (try? c.decode(String.self, forKey: .fingerprint)) ?? d.fingerprint
         trustServer = try? c.decode(String.self, forKey: .trustServer)
         trustFp = try? c.decode(String.self, forKey: .trustFp)
+        relays = Relay.validated((try? c.decode([Relay].self, forKey: .relays)) ?? [], primary: server)
+        let selected = try? c.decode(String.self, forKey: .selectedServer)
+        selectedServer = relays.first { $0.server == selected }?.server ?? ""
         deviceName = (try? c.decode(String.self, forKey: .deviceName)) ?? d.deviceName
         preset = (try? c.decode(String.self, forKey: .preset)) ?? d.preset
         codec = (try? c.decode(String.self, forKey: .codec)) ?? d.codec
@@ -120,15 +128,17 @@ struct AppSettings: Codable, Equatable {
         preferExtension = (try? c.decode(Bool.self, forKey: .preferExtension)) ?? d.preferExtension
     }
 
-    static func load() -> AppSettings { SharedStore.read(SharedStore.settingsFile, as: AppSettings.self) ?? AppSettings() }
+    static func load() -> AppSettings {
+        var s = SharedStore.read(SharedStore.settingsFile, as: AppSettings.self) ?? AppSettings()
+        s.readHostTrust()
+        return s
+    }
     func save() { SharedStore.write(SharedStore.settingsFile, self) }
 
-    /// 第一次连上服务器时记下的指纹（交给 Rust）
-    var trustJson: Any {
-        if let s = trustServer, let f = trustFp, fingerprint.trimmingCharacters(in: .whitespaces).isEmpty {
-            return ["server": s, "fp": f]
-        }
-        return NSNull()
+    mutating func readHostTrust() {
+        guard fingerprint.isEmpty, primaryRelay.remembered == nil,
+              let t = SharedStore.readRaw(SharedStore.hostTrustFile), t.str("server") == server, let fp = t.str("fp") else { return }
+        learnTrust(server, fp: fp)
     }
 }
 

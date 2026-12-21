@@ -402,8 +402,38 @@ enum class GameTemplate(@StringRes val title: Int, @StringRes val desc: Int) {
     fun build(id: String, name: String) = GameLayout(id, name, controls())
 }
 
-/** 某台设备上开没开游戏按键、用哪个方案（按控制码记） */
-data class DeviceGame(val on: Boolean = false, val layout: String? = null)
+/** 独立于游戏方案的虚拟鼠标。x、y 是可移动距离的比例（0 贴左/上，1 贴右/下），转屏后仍然在屏内。 */
+data class VirtualMouse(
+    val enabled: Boolean = false,
+    val x: Float = 0.94f,
+    val y: Float = 0.88f,
+    val size: Int = 100,
+    val opacity: Int = 75,
+) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("enabled", enabled).put("x", x.toDouble()).put("y", y.toDouble())
+        .put("size", size).put("opacity", opacity)
+
+    companion object {
+        val SIZE = 80..140
+        val OPACITY = 20..100
+
+        fun parse(o: JSONObject?): VirtualMouse {
+            val defaults = VirtualMouse()
+            if (o == null) return defaults
+            return VirtualMouse(
+                enabled = o.optBoolean("enabled"),
+                x = o.float("x", defaults.x).coerceIn(0f, 1f),
+                y = o.float("y", defaults.y).coerceIn(0f, 1f),
+                size = o.optInt("size", defaults.size).coerceIn(SIZE),
+                opacity = o.optInt("opacity", defaults.opacity).coerceIn(OPACITY),
+            )
+        }
+    }
+}
+
+/** 每台设备分别记住游戏按键的开关、方案和虚拟鼠标 */
+data class DeviceGame(val on: Boolean = false, val layout: String? = null, val mouse: VirtualMouse = VirtualMouse())
 
 data class GameData(val layouts: List<GameLayout>, val devices: Map<String, DeviceGame> = emptyMap()) {
     /** 这台设备用的方案：选过的；没选过或者删掉了就用第一个 */
@@ -411,13 +441,17 @@ data class GameData(val layouts: List<GameLayout>, val devices: Map<String, Devi
         devices[code]?.layout?.let { id -> layouts.firstOrNull { it.id == id } } ?: layouts.firstOrNull()
 
     fun isOn(code: String): Boolean = devices[code]?.on == true
+    fun mouseFor(code: String): VirtualMouse = devices[code]?.mouse ?: VirtualMouse()
 
     fun toJson(): JSONObject = JSONObject()
         .put("layouts", JSONArray(layouts.map { it.toJson() }))
         // 数组：保留先后（最近用过的在后面，超过上限时丢掉最前面的）
         .put(
             "devices",
-            JSONArray(devices.map { (code, d) -> JSONObject().put("code", code).put("on", d.on).put("layout", d.layout ?: JSONObject.NULL) }),
+            JSONArray(devices.map { (code, d) ->
+                JSONObject().put("code", code).put("on", d.on).put("layout", d.layout ?: JSONObject.NULL)
+                    .put("mouse", d.mouse.toJson())
+            }),
         )
 
     companion object {
@@ -431,7 +465,7 @@ data class GameData(val layouts: List<GameLayout>, val devices: Map<String, Devi
             for (i in 0 until ds.length()) {
                 val d = ds.optJSONObject(i) ?: continue
                 val code = d.optString("code").takeIf { it.isNotBlank() } ?: continue
-                devices[code] = DeviceGame(d.optBoolean("on"), d.optStringOrNull("layout"))
+                devices[code] = DeviceGame(d.optBoolean("on"), d.optStringOrNull("layout"), VirtualMouse.parse(d.optJSONObject("mouse")))
             }
             return GameData(
                 layouts = (0 until ls.length()).mapNotNull { i -> ls.optJSONObject(i)?.let(GameLayout::parse) }.distinctBy { it.id },
@@ -442,11 +476,17 @@ data class GameData(val layouts: List<GameLayout>, val devices: Map<String, Devi
 }
 
 /** 游戏按键的方案（`game.json`）。第一次用时有射击、技能、方向键三套，可以改、删、新建 */
-class GameStore(private val context: Context) {
+class GameStore(private val context: Context, primary: String) {
     private val file = File(context.filesDir, "game.json")
     private val _flow = MutableStateFlow(load())
     val flow: StateFlow<GameData> = _flow.asStateFlow()
     val value: GameData get() = _flow.value
+
+    init {
+        update { data ->
+            data.copy(devices = data.devices.mapKeys { (key, _) -> if ('/' in key) key else deviceKey(primary, key) })
+        }
+    }
 
     private fun load(): GameData =
         JsonFile.read(file)?.let { runCatching { GameData.parse(JSONObject(it)) }.getOrNull() }
@@ -485,9 +525,9 @@ class GameStore(private val context: Context) {
     }
 
     /** 记下这台设备开没开、用哪个方案（`null` 表示不变） */
-    fun setDevice(code: String, on: Boolean? = null, layout: String? = null) = update { d ->
+    fun setDevice(code: String, on: Boolean? = null, layout: String? = null, mouse: VirtualMouse? = null) = update { d ->
         val old = d.devices[code] ?: DeviceGame()
-        val now = DeviceGame(on ?: old.on, layout ?: old.layout)
+        val now = DeviceGame(on ?: old.on, layout ?: old.layout, mouse ?: old.mouse)
         val devices = LinkedHashMap(d.devices)
         devices.remove(code)
         devices[code] = now

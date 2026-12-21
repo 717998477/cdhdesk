@@ -278,7 +278,15 @@ export default {
   "update.channelHint.prerelease": "也更新到正在测试的版本（-rc）：新功能来得早，可能不稳定。换回正式版不会降级，等更新的正式版出来再更新",
   "update.auto": "自动检查更新",
   "update.autoHint": "启动后和每 6 小时检查一次。发现新版本只提示，点了“更新”才下载安装",
-  "update.problem.network": "连不上 GitHub（{detail}）",
+  "update.proxy": "更新加速",
+  "update.direct": "GitHub 直连",
+  "update.custom": "自定义",
+  "update.proxyHint": "启用后，检查和下载都经过第三方，对方能看到 IP、版本和平台。Airhand 会验证发布者签名和安装包。",
+  "update.prefix": "HTTPS 地址前缀",
+  "update.prefixHint": "加速源须支持 GitHub API 和发布文件，Airhand 会在前缀后拼接完整的 GitHub 地址。",
+  "update.invalidProxy": "请输入有效的 HTTPS 前缀，不能含账号、密码、查询参数或片段。",
+  "update.problem.network": "无法访问更新源（{detail}）",
+  "update.problem.manifest": "缺少更新清单或签名校验失败，已停止更新。请切换更新源或稍后重试",
   "update.problem.corrupted": "下载的文件校验不对，没有安装",
   "update.problem.declined": "没有得到允许（需要管理员权限）",
   "update.problem.noPermission": "没有权限替换 CDHDesk，请用管理员账户更新，或者从发布页面手动下载",
@@ -366,6 +374,8 @@ export default {
   "devices.title": "我的设备",
   "devices.actions": "{name} 的更多操作",
   "devices.recent": "最近连接",
+  "devices.online": "在线",
+  "devices.offline": "离线",
   "devices.none": "还没有连接记录",
   "devices.hintWeb": "记录仅在当前页面保留，刷新后清空",
   "devices.saveFailed": "未能保存设备或偏好。重新打开控制台后，请检查自动防窥和被控端静音设置。",
@@ -401,6 +411,7 @@ export default {
   "codec.hint.h265": "同画质省 30~40% 带宽",
   "codec.hint.av1": "同画质省 40~50% 带宽",
   "codec.hint.av1High": "AV1 High 软件编码，每个像素保留独立色度，适合彩色小字和细线。需要更多 CPU 和带宽",
+  "codec.hint.riv": "桌面优先无损。运动区域或全屏可用 AV1、HEVC 或 H.264。没有共同视频格式时仅传无损桌面，可能占用更多带宽",
 
   // 多屏总览
   "grid.summary": "共 {n} 台设备 · 点击画面进入控制",
@@ -745,6 +756,7 @@ export default {
   "gamepad.note": "手柄只给正在查看的连接；Xbox、PlayStation、Switch Pro 等手柄的按键都按 Xbox 的位置对应",
 
   // 快捷键
+  "combo.ctrlAltDel": "Ctrl + Alt + Del（需远端 USB HID）",
   "combo.winStart": "Win 开始菜单",
   "combo.altTab": "Alt + Tab 切换窗口",
   "combo.winD": "Win + D 显示桌面",
@@ -785,7 +797,7 @@ export default {
   "notice.windowsToGo":
     "对方电脑的 Windows 被标记成了 Windows To Go，系统不让程序用显卡编码，画面只能软件编码：帧率低、占 CPU。它不是从 U 盘或移动硬盘启动的话（这个标记多半是装机工具、克隆系统留下的），在那台电脑上把注册表 HKLM\\SYSTEM\\CurrentControlSet\\Control 里的 PortableOperatingSystem 改成 0，然后重启",
   // 本机产生的提示
-  "notice.h264Undecodable": "本机无法解码 H.264 画面",
+  "notice.noCommonCodec": "双方没有可用的共同画面格式",
   "notice.codecFallback": "本机无法解码 {codec} 画面，已改用 {to}",
   "notice.noOpus": "本机无法解码或播放远程声音",
   "notice.iosViewOnly": "对方是 iPhone / iPad：iOS 不允许别的应用操作它，只能看不能操作",
@@ -809,7 +821,7 @@ export default {
   "web.insecure.body": "浏览器只在安全的页面（HTTPS 或 localhost）上提供视频解码等功能。这个端口同样支持 HTTPS：",
   "web.insecure.cert": "使用的是自签名证书，浏览器第一次会提示连接不安全，选择继续访问即可。",
   "web.unsupported.title": "不支持这个浏览器",
-  "web.unsupported.body": "控制台需要 WebCodecs 视频解码，请使用较新版本的 Chrome、Edge、Safari 或 Firefox。",
+  "web.unsupported.body": "控制台需要 OffscreenCanvas，以及 WebCodecs 视频解码或 WebAssembly 无损桌面解码支持。请使用较新版本的浏览器。",
 
   // 问题（类型，见 Rust 的 problem.rs）：与中转服务器的连接
   "problem.serverUnreachable": "无法连接服务器：{detail}",

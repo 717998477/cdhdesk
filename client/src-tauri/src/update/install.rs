@@ -19,12 +19,14 @@ use std::time::Duration;
 use sha2::{Digest, Sha256};
 use tracing::{debug, warn};
 
-use super::{Asset, Channel, GhRelease, UpdateProblem, sum_of};
+use super::{
+    ASSET_SUFFIX, Asset, Channel, GhRelease, Release, UpdateProblem, manifest, pick, sum_of,
+};
 
 /// 下载目录的前缀（见 [`download_root`]）
 pub(super) const DIR_PREFIX: &str = "airhand-update-";
 /// 安装包不会有这么大：超过了就不是它
-const MAX_SIZE: u64 = 512 << 20;
+pub(super) const MAX_SIZE: u64 = 512 << 20;
 
 /// 这一份 Airhand 怎么装新版本
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -127,9 +129,9 @@ fn describe(e: ureq::Error) -> String {
     match e {
         // 不登录的 API 每个 IP 每小时 60 次
         ureq::Error::StatusCode(c @ (403 | 429)) => {
-            format!("GitHub refused the request (HTTP {c}, rate limited?), try again later")
+            format!("request refused (HTTP {c}, rate limited?), try again later")
         }
-        ureq::Error::StatusCode(c) => format!("GitHub answered HTTP {c}"),
+        ureq::Error::StatusCode(c) => format!("HTTP {c}"),
         e => e.to_string(),
     }
 }
@@ -139,20 +141,23 @@ pub(super) fn releases(
     agent: &ureq::Agent,
     repo: &str,
     channel: Channel,
+    proxy: &str,
 ) -> Result<Vec<GhRelease>, String> {
     let url = match channel {
         Channel::Stable => format!("https://api.github.com/repos/{repo}/releases/latest"),
         Channel::Prerelease => format!("https://api.github.com/repos/{repo}/releases?per_page=30"),
     };
     let resp = agent
-        .get(&url)
+        .get(format!("{proxy}{url}"))
         .header("Accept", "application/vnd.github+json")
         .header("X-GitHub-Api-Version", "2022-11-28")
         .call();
     let mut resp = match resp {
         Ok(r) => r,
         // 还没有正式版
-        Err(ureq::Error::StatusCode(404)) if channel == Channel::Stable => return Ok(Vec::new()),
+        Err(ureq::Error::StatusCode(404)) if channel == Channel::Stable && proxy.is_empty() => {
+            return Ok(Vec::new());
+        }
         Err(e) => return Err(describe(e)),
     };
     let text = resp
@@ -166,6 +171,52 @@ pub(super) fn releases(
         Channel::Prerelease => serde_json::from_str::<Vec<GhRelease>>(&text),
     };
     parsed.map_err(|e| format!("unexpected answer from GitHub: {e}"))
+}
+
+/// 只有没编入公钥、且直连时才使用旧的 GitHub 摘要校验。签名清单缺失或不匹配绝不回退。
+pub(super) fn check(
+    agent: &ureq::Agent,
+    repo: &str,
+    channel: Channel,
+    current: &semver::Version,
+    proxy: &str,
+    key: Option<&str>,
+) -> Result<Option<Release>, UpdateProblem> {
+    if !proxy.is_empty()
+        && (key.is_none() || super::normalize_proxy(proxy).as_deref() != Some(proxy))
+    {
+        return Err(UpdateProblem::Manifest);
+    }
+    let list = releases(agent, repo, channel, proxy)
+        .map_err(|detail| UpdateProblem::Network { detail })?;
+    let Some(candidate) = pick(list, channel, current, repo, ASSET_SUFFIX) else {
+        return Ok(None);
+    };
+    let Some(key) = key else {
+        return Ok(Some(candidate));
+    };
+    let url = format!(
+        "{proxy}https://github.com/{repo}/releases/download/v{}/Airhand-update.json",
+        candidate.version
+    );
+    let net = |e| match e {
+        ureq::Error::StatusCode(404) => UpdateProblem::Manifest,
+        _ => UpdateProblem::Network {
+            detail: describe(e),
+        },
+    };
+    let text = agent
+        .get(url)
+        .call()
+        .map_err(net)?
+        .body_mut()
+        .with_config()
+        .limit(64 << 10)
+        .read_to_string()
+        .map_err(net)?;
+    manifest::verify(&text, key, repo, &candidate, ASSET_SUFFIX, proxy)
+        .map(Some)
+        .ok_or(UpdateProblem::Manifest)
 }
 
 /// 下载目录在哪里：临时目录；Linux 上是只有本用户能进的 `XDG_RUNTIME_DIR`（`/tmp` 里别的用户可能抢先建同名的东西）

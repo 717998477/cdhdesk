@@ -18,6 +18,7 @@ use glib::Variant;
 use glib::variant::{Handle, ObjectPath};
 use tokio::sync::mpsc;
 
+use super::input::eis;
 use crate::config::wayland::{self, Grant, Mode};
 
 #[cfg(test)]
@@ -147,6 +148,7 @@ fn serve(
 pub struct Stream {
     pub node: u32,
     pub serial: Option<u64>,
+    mapping_id: Option<String>,
     position: Option<(i32, i32)>,
     logical: Option<(u32, u32)>,
     pixels: Mutex<Option<(u32, u32)>>,
@@ -162,6 +164,11 @@ impl Stream {
         Self {
             node,
             serial: props.get("pipewire-serial").and_then(Variant::get),
+            mapping_id: props
+                .get("mapping_id")
+                .and_then(Variant::str)
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned),
             position: props.get("position").and_then(Variant::get),
             logical,
             pixels: Mutex::default(),
@@ -187,6 +194,7 @@ pub struct Session {
     pub streams: Vec<Stream>,
     pub devices: u32,
     pub embedded: bool,
+    pub(super) eis: Option<eis::Channel>,
 }
 
 impl Session {
@@ -227,17 +235,69 @@ impl Session {
             gio::UnixFDList::NONE,
             gio::Cancellable::NONE,
         )?;
-        let (Handle(index),) = reply.get().context("invalid PipeWire handle")?;
-        ensure!(index >= 0 && index < fds.length(), "missing PipeWire fd");
-        // g_unix_fd_list_get 返回独立的副本，调用方拥有。
-        Ok(unsafe { OwnedFd::from_raw_fd(fds.get(index)?) })
+        portal_fd(reply, fds).context("invalid PipeWire remote")
+    }
+
+    /// ConnectToEIS 只允许调用一次；成功后整个会话（包括键盘）都不能再用 Notify*。
+    /// 只在明确不支持时保留旧路径。超时、拒绝、坏 fd 或握手失败都不能重试输入。
+    async fn connect_eis(&mut self, version: u32) -> Result<Option<eis::Driver>> {
+        if version < 2 || self.devices & POINTER == 0 {
+            return Ok(None);
+        }
+        // 即使只共享一块屏幕，EIS 也可能给出多个区域，且设备可以暂停、替换。
+        // 没有可靠映射时在连接前保留按流定位的旧路径，不根据当前设备数猜测。
+        let Some(ids) = self
+            .streams
+            .iter()
+            .map(|s| s.mapping_id.clone())
+            .collect::<Option<Vec<_>>>()
+        else {
+            return Ok(None);
+        };
+        if ids.iter().enumerate().any(|(i, id)| ids[..i].contains(id)) {
+            return Ok(None);
+        }
+        let request =
+            gio::DBusMessage::new_method_call(Some(BUS), PATH, Some(DESKTOP), "ConnectToEIS");
+        request.set_body(&(&self.handle, Dict::new()).to_variant());
+        let reply = self
+            .bus
+            .send_message_with_reply_future(&request, gio::DBusSendMessageFlags::NONE, 3000)
+            .await?;
+        if let Some(name) = reply.error_name() {
+            match name.as_str() {
+                "org.freedesktop.DBus.Error.UnknownMethod"
+                | "org.freedesktop.DBus.Error.NotSupported"
+                | "org.freedesktop.portal.Error.NotSupported"
+                | "org.freedesktop.portal.Error.NotImplemented" => return Ok(None),
+                _ => bail!("ConnectToEIS: {name}"),
+            }
+        }
+        let fd = portal_fd(
+            reply.body().context("missing EIS reply")?,
+            reply.unix_fd_list().context("missing EIS socket")?,
+        )?;
+        let (input, driver) = eis::Driver::connect(fd, self.devices, ids).await?;
+        self.eis = Some(input);
+        Ok(Some(driver))
     }
 
     /// 只在注入线程上等返回，避免长文本向总线无限排队。
     pub fn notify(&self, method: &str, params: Variant) -> Result<()> {
+        ensure!(
+            self.eis.is_none() && self.devices != 0,
+            "Notify* unavailable"
+        );
         call(&self.bus, DESKTOP, method, params)?;
         Ok(())
     }
+}
+
+fn portal_fd(reply: Variant, fds: gio::UnixFDList) -> Result<OwnedFd> {
+    let (Handle(index),) = reply.get().context("invalid portal handle")?;
+    ensure!(index >= 0 && index < fds.length(), "missing portal fd");
+    // g_unix_fd_list_get 返回独立的副本，调用方拥有。
+    Ok(unsafe { OwnedFd::from_raw_fd(fds.get(index)?) })
 }
 
 fn call(bus: &DBusConnection, interface: &str, method: &str, params: Variant) -> Result<Variant> {
@@ -364,21 +424,37 @@ async fn run(
         _ = tx.closed() => Ok(()),
         _ = end.recv() => { let _ = tx.send(Event::Closed); Ok(()) },
         r = share(&bus, closed, view_only, remember) => match r {
-            Ok(Some((session, grant))) => {
+            Ok(Some(Started { session, grant, eis })) => {
                 let handle = session.handle.clone();
                 let _ = tx.send(Event::Started(Share::Portal(Arc::new(session))));
-                tokio::select! {
-                    _ = end.recv() => {
-                        let _ = tx.send(Event::Closed);
-                        // 本机停止共享、门户退出：下一次需要重新批准。
-                        if let Some(grant) = grant && grant.replace(None).is_err() {
-                            tracing::warn!("can't forget the Wayland grant");
+                let stopped = tokio::select! {
+                    biased;
+                    _ = end.recv() => true,
+                    _ = tx.closed() => false,
+                    result = async {
+                        match eis {
+                            Some(driver) => driver.run().await,
+                            None => std::future::pending().await,
+                        }
+                    } => {
+                        match result {
+                            Ok(()) => false,
+                            Err(e) => {
+                                tracing::warn!("Wayland EIS connection closed: {e:#}");
+                                true
+                            }
                         }
                     }
-                    _ = tx.closed() => {
-                        let _ = bus.call_sync(Some(BUS), &handle, SESSION, "Close", None, None,
-                            DBusCallFlags::NONE, 1000, gio::Cancellable::NONE);
+                };
+                if stopped {
+                    let _ = tx.send(Event::Closed);
+                    // 本机停止共享、门户或输入连接退出：下一次需要重新批准。
+                    if let Some(grant) = grant && grant.replace(None).is_err() {
+                        tracing::warn!("can't forget the Wayland grant");
                     }
+                } else {
+                    let _ = bus.call_sync(Some(BUS), &handle, SESSION, "Close", None, None,
+                        DBusCallFlags::NONE, 1000, gio::Cancellable::NONE);
                 }
                 Ok(())
             }
@@ -412,12 +488,18 @@ fn persistence_options(
     }
 }
 
+struct Started {
+    session: Session,
+    grant: Option<Grant>,
+    eis: Option<eis::Driver>,
+}
+
 async fn share(
     bus: &DBusConnection,
     closed: mpsc::UnboundedSender<()>,
     view_only: bool,
     remember: Option<[u8; 32]>,
-) -> Result<Option<(Session, Option<Grant>)>> {
+) -> Result<Option<Started>> {
     let devices = if view_only {
         0 // 只打开 ScreenCast，不请求键鼠权限。
     } else {
@@ -448,8 +530,9 @@ async fn share(
             let _ = closed.send(());
         },
     );
+    let version = property(bus, interface, "version").unwrap_or(0);
     let grant = if let Some(key) = remember
-        && persistence_supported(interface, property(bus, interface, "version").unwrap_or(0))
+        && persistence_supported(interface, version)
     {
         Grant::take(&key, view_only, devices != 0).unwrap_or_else(|_| {
             tracing::warn!("can't load the Wayland grant; requesting a fresh one-time share");
@@ -503,11 +586,12 @@ async fn share(
         !streams.is_empty() && streams.len() <= 256,
         "invalid number of PipeWire streams"
     );
-    let session = Session {
+    let mut session = Session {
         id: super::capture::next_source(),
         bus: bus.clone(),
         handle,
         embedded,
+        eis: None,
         devices: devices
             & result
                 .get("devices")
@@ -518,6 +602,14 @@ async fn share(
             .map(|(node, props)| Stream::new(node, props))
             .collect(),
     };
+    let eis = match session.connect_eis(version).await {
+        Ok(eis) => eis,
+        Err(e) => {
+            tracing::warn!("Wayland EIS unavailable, sharing screen only: {e:#}");
+            session.devices = 0;
+            None
+        }
+    };
     if let Some(grant) = &grant
         && let Some(token) = result.get("restore_token").and_then(Variant::str)
         && grant.replace(Some(token)).is_err()
@@ -527,10 +619,15 @@ async fn share(
     tracing::info!(
         screens = session.streams.len(),
         devices = session.devices,
+        eis = eis.is_some(),
         embedded,
         "Wayland desktop shared"
     );
-    Ok(Some((session, grant)))
+    Ok(Some(Started {
+        session,
+        grant,
+        eis,
+    }))
 }
 
 #[cfg(test)]

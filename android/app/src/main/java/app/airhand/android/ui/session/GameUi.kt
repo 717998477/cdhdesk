@@ -96,6 +96,7 @@ import app.airhand.android.data.PadStick
 import app.airhand.android.data.SavedShortcut
 import app.airhand.android.ui.ConfirmDialog
 import app.airhand.android.ui.EditTextDialog
+import app.airhand.android.ui.ToggleRow
 import kotlin.math.ln
 import kotlin.math.pow
 import kotlin.math.roundToInt
@@ -142,6 +143,11 @@ fun GamePage(code: String, onEdit: (GameLayout) -> Unit, onClose: () -> Unit) {
         }
         Spacer(Modifier.width(16.dp))
         Switch(checked = on && current != null, enabled = current != null, onCheckedChange = { games.setDevice(code, on = it, layout = current?.id) })
+    }
+    // 游戏页只放快捷开关，给方案列表留出空间；大小和不透明度在「鼠标与触控」里调。
+    val mouse = data.mouseFor(code)
+    ToggleRow(stringResource(R.string.virtual_mouse), checked = mouse.enabled, horizontalPadding = 24.dp) {
+        games.setDevice(code, mouse = mouse.copy(enabled = it))
     }
 
     Text(

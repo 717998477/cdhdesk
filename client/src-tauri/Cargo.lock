@@ -54,7 +54,7 @@ dependencies = [
 
 [[package]]
 name = "airhand"
-version = "0.6.46"
+version = "0.6.47"
 dependencies = [
  "airhand-dock",
  "airhand-link",
@@ -97,6 +97,10 @@ dependencies = [
  "png",
  "quinn",
  "rand 0.9.5",
+ "reis",
+ "ring",
+ "riv-gpu",
+ "riv-hybrid",
  "rustix",
  "semver",
  "serde",
@@ -137,7 +141,7 @@ dependencies = [
 
 [[package]]
 name = "airhand-link"
-version = "0.6.46"
+version = "0.6.47"
 dependencies = [
  "airhand-proto",
  "anyhow",
@@ -164,7 +168,7 @@ dependencies = [
 
 [[package]]
 name = "airhand-proto"
-version = "0.6.46"
+version = "0.6.47"
 dependencies = [
  "minicbor",
  "serde",
@@ -785,6 +789,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "crossbeam-deque"
+version = "0.8.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "622f3fc73690be383c7214310406f28a90e6edeadc3cea882f9d71e495b9711a"
+dependencies = [
+ "crossbeam-epoch",
+ "crossbeam-utils",
+]
+
+[[package]]
+name = "crossbeam-epoch"
+version = "0.9.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc74980687109a3b14c72fd458107bf0baa1da1a1a805e178d15501ba9b86d9d"
+dependencies = [
+ "crossbeam-utils",
+]
+
+[[package]]
 name = "crossbeam-utils"
 version = "0.8.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1166,6 +1189,26 @@ name = "embed_plist"
 version = "1.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4ef6b89e5b37196644d8796de5268852ff179b44e96276cf4290264843743bb7"
+
+[[package]]
+name = "enumflags2"
+version = "0.7.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1027f7680c853e056ebcec683615fb6fbbc07dbaa13b4d5d9442b146ded4ecef"
+dependencies = [
+ "enumflags2_derive",
+]
+
+[[package]]
+name = "enumflags2_derive"
+version = "0.7.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "67c78a4d8fdf9953a5c9d458f9efe940fd97a0cab0941c075a813ac594733827"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
 
 [[package]]
 name = "equivalent"
@@ -3809,6 +3852,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "20675572f6f24e9e76ef639bc5552774ed45f1c30e2951e1e99c59888861c539"
 
 [[package]]
+name = "rayon-core"
+version = "1.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "22e18b0f0062d30d4230b2e85ff77fdfe4326feb054b9783a3460d8435c8ab91"
+dependencies = [
+ "crossbeam-deque",
+ "crossbeam-utils",
+]
+
+[[package]]
 name = "rcgen"
 version = "0.14.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3890,6 +3943,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
+name = "reis"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4b967ec6489a42067a20724f11987bb96178ea796873cbe1afd25fb93ee6f85f"
+dependencies = [
+ "enumflags2",
+ "log",
+ "rustix",
+]
+
+[[package]]
 name = "reqwest"
 version = "0.13.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3935,6 +3999,38 @@ dependencies = [
  "libc",
  "untrusted",
  "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "riv-core"
+version = "0.1.2"
+source = "git+https://github.com/sqlpxc/riv?tag=v0.1.2#4616dbd5a88e6757ab8cb65ccb46cfa6117724e5"
+dependencies = [
+ "crc32fast",
+ "flate2",
+ "rayon-core",
+]
+
+[[package]]
+name = "riv-gpu"
+version = "0.1.2"
+source = "git+https://github.com/sqlpxc/riv?tag=v0.1.2#4616dbd5a88e6757ab8cb65ccb46cfa6117724e5"
+dependencies = [
+ "anyhow",
+ "libloading 0.8.9",
+ "riv-hybrid",
+ "rusty_nvenc",
+ "windows",
+]
+
+[[package]]
+name = "riv-hybrid"
+version = "0.1.2"
+source = "git+https://github.com/sqlpxc/riv?tag=v0.1.2#4616dbd5a88e6757ab8cb65ccb46cfa6117724e5"
+dependencies = [
+ "crc32fast",
+ "rayon-core",
+ "riv-core",
 ]
 
 [[package]]
@@ -4054,6 +4150,12 @@ name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
+
+[[package]]
+name = "rusty_nvenc"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a98f4354d89d64eb0892afee32bc06edf1945b6ef1ca0a0e846c3eef457902b8"
 
 [[package]]
 name = "safe_arch"

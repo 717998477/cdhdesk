@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
@@ -46,11 +47,13 @@ import androidx.compose.material.icons.outlined.Update
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHostState
@@ -63,6 +66,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -96,9 +100,15 @@ import app.airhand.android.core.UpdateProblem
 import app.airhand.android.core.UpdateState
 import app.airhand.android.data.AppLanguage
 import app.airhand.android.core.RoutePolicy
+import app.airhand.android.data.Relay
 import app.airhand.android.data.Settings
 import app.airhand.android.data.TouchMode
 import app.airhand.android.data.WheelMode
+import app.airhand.android.data.relay
+import app.airhand.android.data.selectedRelay
+import app.airhand.android.data.servers
+import app.airhand.android.data.withRelay
+import app.airhand.android.data.withoutRelay
 import app.airhand.android.host.HostService
 import app.airhand.android.host.HostState
 import app.airhand.android.ui.ChoiceDialog
@@ -108,6 +118,7 @@ import app.airhand.android.ui.Messages
 import app.airhand.android.ui.PROJECT_URL
 import app.airhand.android.ui.QualityControls
 import app.airhand.android.ui.SectionTitle
+import app.airhand.android.ui.UpdateProxyDialog
 import app.airhand.android.ui.languageName
 import app.airhand.android.ui.openProjectPage
 import app.airhand.android.ui.rememberAppLanguage
@@ -115,6 +126,7 @@ import app.airhand.android.ui.session.Gestures
 import app.airhand.android.ui.snapPercent
 import app.airhand.android.ui.theme.Brand
 import app.airhand.android.ui.theme.Mono
+import app.airhand.android.ui.updateProxyName
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -134,7 +146,7 @@ internal fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState, catego
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val s by app.settings.flow.collectAsState()
-    val server by app.controller.server.collectAsState()
+    val server by key(app.controller) { app.controller.server.collectAsState() }
     val devices by app.devices.flow.collectAsState()
     val host by HostState.flow.collectAsState()
     val paired = app.pairing.flow.collectAsState().value?.paired?.size ?: 0
@@ -142,6 +154,7 @@ internal fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState, catego
     val update by app.updater.state.collectAsState()
     var language by rememberAppLanguage()
     var dialog by remember { mutableStateOf<String?>(null) }
+    var editingServer by rememberSaveable { mutableStateOf<String?>(null) }
     val scroll = rememberSaveable(category, saver = androidx.compose.foundation.ScrollState.Saver) {
         androidx.compose.foundation.ScrollState(0)
     }
@@ -237,27 +250,36 @@ internal fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState, catego
                 }
                 SettingsCategory.NETWORK_DEVICE -> {
                     SectionTitle(stringResource(R.string.settings_server))
-                    Item(Icons.Outlined.Dns, stringResource(R.string.server_address), s.server) { dialog = "server" }
-                    val learned = s.learnedFp
-                    Item(
-                        Icons.Outlined.VerifiedUser,
-                        stringResource(R.string.server_fingerprint),
-                        when {
-                            s.fingerprint.isNotBlank() -> s.fingerprint
-                            learned != null -> stringResource(R.string.fingerprint_learned, learned.take(16))
-                            else -> stringResource(R.string.fingerprint_none)
-                        },
-                    ) { dialog = "fingerprint" }
+                    for (relay in s.servers) {
+                        val selected = relay == s.selectedRelay
+                        val label = if (relay.server == s.server) stringResource(R.string.server_primary) else relay.label
+                        val detail = listOfNotNull(
+                            relay.server.takeUnless { it == label },
+                            if (selected) Messages.server(ctx, server) else null,
+                            when {
+                                relay.fingerprint.isNotBlank() -> "${stringResource(R.string.server_fingerprint)} · ${relay.fingerprint.take(16)}…"
+                                relay.remembered != null -> stringResource(R.string.fingerprint_learned, "${relay.remembered.take(16)}…")
+                                else -> stringResource(R.string.fingerprint_none)
+                            },
+                        ).joinToString("\n")
+                        Item(Icons.Outlined.Dns, label, detail) { editingServer = relay.server }
+                    }
+                    if (s.relays.size < Relay.MAX_EXTRA) {
+                        TextButton(onClick = { editingServer = "" }, modifier = Modifier.padding(horizontal = 16.dp)) {
+                            Icon(Icons.Outlined.Add, null)
+                            Text(stringResource(R.string.server_add))
+                        }
+                    }
                     Item(
                         Icons.Outlined.Key,
                         stringResource(R.string.server_token),
                         if (s.token.isNotBlank()) "••••••••" else stringResource(R.string.token_default),
                     ) { dialog = "token" }
                     Text(
-                        Messages.server(ctx, server),
+                        stringResource(R.string.server_multi_hint),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 72.dp, end = 20.dp, bottom = 4.dp),
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
                     )
 
                     Item(Icons.Outlined.Speed, stringResource(R.string.route_preference), stringResource(Messages.routeName(s.route))) { dialog = "route" }
@@ -298,7 +320,7 @@ internal fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState, catego
                     Item(Icons.Outlined.Info, stringResource(R.string.version), stringResource(R.string.version_value, BuildConfig.VERSION_NAME, Native.protocolVersion()))
                     Item(Icons.Outlined.Link, "GitHub", PROJECT_URL) { openProjectPage(ctx) }
                     if (app.updater.enabled) {
-                        UpdateItems(update, s.updateChannel, s.checkUpdates, onChannel = { dialog = "updateChannel" }) { v ->
+                        UpdateItems(update, s, onChannel = { dialog = "updateChannel" }, onProxy = { dialog = "updateProxy" }) { v ->
                             app.updateSettings { it.copy(checkUpdates = v) }
                         }
                     }
@@ -319,6 +341,9 @@ internal fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState, catego
         }
     }
 
+    editingServer?.let { address ->
+        ServerDialog(s, address.takeIf { it.isNotEmpty() }, onDismiss = { editingServer = null })
+    }
     when (dialog) {
         "route" -> ChoiceDialog(
             title = stringResource(R.string.route_preference),
@@ -348,33 +373,6 @@ internal fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState, catego
                     app.language = it
                     language = it
                 }
-            },
-        )
-        "server" -> EditTextDialog(
-            title = stringResource(R.string.server_address),
-            initial = s.server,
-            placeholder = "relay.example.com:4433",
-            supporting = stringResource(R.string.server_address_hint),
-            keyboardType = KeyboardType.Uri,
-            validate = { v -> if (validServer(v)) null else ctx.getString(R.string.server_address_invalid) },
-            onDismiss = { dialog = null },
-            onSave = { v ->
-                dialog = null
-                app.updateSettings { it.copy(server = v.trim()) }
-            },
-        )
-        "fingerprint" -> EditTextDialog(
-            title = stringResource(R.string.server_fingerprint),
-            initial = s.fingerprint,
-            placeholder = "3A:5F:…",
-            supporting = stringResource(R.string.fingerprint_hint),
-            singleLine = false,
-            validate = { v -> Native.checkFingerprint(v)?.let { ctx.getString(R.string.fingerprint_invalid) } },
-            onDismiss = { dialog = null },
-            onSave = { v ->
-                dialog = null
-                // 第一次连接时记下的指纹也不要了：填了指纹就用填的，清空了就下次连接时重新记
-                app.updateSettings { it.copy(fingerprint = v.trim(), trustedServer = "", trustedFp = "") }
             },
         )
         "token" -> EditTextDialog(
@@ -489,6 +487,7 @@ internal fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState, catego
                 app.updateSettings { it.copy(touchScrollSpeed = p) }
             },
         )
+        "updateProxy" -> UpdateProxyDialog(s.updateProxy) { dialog = null }
         "updateChannel" -> ChoiceDialog(
             title = stringResource(R.string.update_channel),
             options = UpdateChannel.entries,
@@ -616,9 +615,9 @@ private fun CrashLogDialog(onDismiss: () -> Unit, onCopy: (String) -> Unit, onSh
 @Composable
 private fun UpdateItems(
     state: UpdateState,
-    channel: UpdateChannel,
-    auto: Boolean,
+    settings: Settings,
     onChannel: () -> Unit,
+    onProxy: () -> Unit,
     onAuto: (Boolean) -> Unit,
 ) {
     val ctx = LocalContext.current
@@ -646,8 +645,12 @@ private fun UpdateItems(
     if (release != null) {
         Item(Icons.Outlined.Description, stringResource(R.string.update_notes), stringResource(R.string.update_notes_desc)) { updater.openPage(ctx) }
     }
-    Item(Icons.Outlined.NewReleases, stringResource(R.string.update_channel), updateChannelName(channel), onClick = onChannel)
-    Toggle(Icons.Outlined.Update, stringResource(R.string.update_auto), stringResource(R.string.update_auto_desc), auto, onAuto)
+    val editable = state !is UpdateState.Downloading && state !is UpdateState.Installing
+    Item(Icons.Outlined.NewReleases, stringResource(R.string.update_channel), updateChannelName(settings.updateChannel), enabled = editable, onClick = onChannel)
+    if (updater.supportsProxy) {
+        Item(Icons.Outlined.Speed, stringResource(R.string.update_proxy), updateProxyName(settings.updateProxy), enabled = editable, onClick = onProxy)
+    }
+    Toggle(Icons.Outlined.Update, stringResource(R.string.update_auto), stringResource(R.string.update_auto_desc), settings.checkUpdates, onAuto)
     val note = when {
         !updater.canInstall -> R.string.update_debug_note
         release != null -> R.string.update_restart_note
@@ -674,16 +677,90 @@ fun updateChannelName(c: UpdateChannel): String = stringResource(
 /** 预览只显示开头这么多（长文本放进 Text 里会卡），复制、分享的是全部 */
 private const val CRASH_PREVIEW_CHARS = 8_000
 
-/** `host:port`，端口 1–65535（IPv6 写成 `[::1]:4433`） */
-fun validServer(v: String): Boolean {
-    val s = v.trim()
-    val i = s.lastIndexOf(':')
-    if (i <= 0 || i == s.length - 1) return false
-    val host = s.substring(0, i)
-    val port = s.substring(i + 1).toIntOrNull() ?: return false
-    if (port !in 1..65535) return false
-    if (host.any { it.isWhitespace() }) return false
-    return host.startsWith("[") == host.endsWith("]") && (host.startsWith("[") || !host.contains(':'))
+fun validServer(v: String) = Relay.validAddress(v)
+
+@Composable
+private fun ServerDialog(settings: Settings, original: String?, onDismiss: () -> Unit) {
+    val app = AirhandApp.instance
+    val old = original?.let { settings.relay(it) }
+    val primary = original == settings.server
+    var address by rememberSaveable { mutableStateOf(original.orEmpty()) }
+    var name by rememberSaveable { mutableStateOf(old?.name.orEmpty()) }
+    var fp by rememberSaveable { mutableStateOf(old?.fingerprint.orEmpty()) }
+    var forget by rememberSaveable { mutableStateOf(false) }
+    var removing by rememberSaveable { mutableStateOf(false) }
+    val addressError = when {
+        !validServer(address) -> R.string.server_address_invalid
+        settings.servers.any { it.server != original && it.server.equals(address.trim(), true) } -> R.string.server_duplicate
+        else -> null
+    }
+    val badFp = Relay.normalizeFp(fp) == null
+    val inUse = original != null && (app.serverInUse(original) || primary && HostState.value.running)
+    val onlyRename = old != null && name.trim() != old.name && address == original && fp == old.fingerprint && !forget
+    if (removing && original != null && !primary) {
+        ConfirmDialog(
+            title = stringResource(R.string.server_remove),
+            text = stringResource(R.string.server_remove_text, original),
+            confirm = stringResource(R.string.server_remove),
+            destructive = true,
+            onDismiss = { removing = false },
+            onConfirm = {
+                if (!app.serverInUse(original)) app.updateSettings { it.withoutRelay(original) }
+                onDismiss()
+            },
+        )
+        return
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(when {
+            primary -> R.string.server_primary
+            old == null -> R.string.server_add
+            else -> R.string.server_edit
+        })) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (inUse) Text(stringResource(R.string.server_in_use), color = MaterialTheme.colorScheme.primary)
+                if (!primary) OutlinedTextField(
+                    name, { name = it.filterNot(Char::isISOControl).take(Relay.MAX_NAME) },
+                    label = { Text(stringResource(R.string.server_name)) }, singleLine = true,
+                )
+                OutlinedTextField(
+                    address, { address = it }, label = { Text(stringResource(R.string.server_address)) },
+                    placeholder = { Text("relay.example.com:4433") }, singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                    readOnly = inUse, isError = addressError != null && address.isNotEmpty(),
+                    supportingText = { Text(stringResource(addressError?.takeIf { address.isNotEmpty() } ?: R.string.server_address_hint)) },
+                )
+                OutlinedTextField(
+                    fp, { fp = it }, label = { Text(stringResource(R.string.server_fingerprint)) },
+                    readOnly = inUse, isError = badFp, maxLines = 4,
+                    supportingText = { Text(stringResource(if (badFp) R.string.fingerprint_invalid else R.string.fingerprint_hint)) },
+                )
+                if (old?.remembered != null && address.trim().equals(original, true) && fp.isBlank()) {
+                    Text(stringResource(R.string.fingerprint_learned, old.remembered), style = MaterialTheme.typography.bodySmall)
+                    Row(Modifier.toggleable(forget, enabled = !inUse, role = Role.Checkbox) { forget = it },
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(forget, onCheckedChange = null, enabled = !inUse)
+                        Text(stringResource(R.string.server_forget), Modifier.padding(10.dp))
+                    }
+                }
+                if (old != null && !primary) TextButton(onClick = { removing = true }, enabled = !inUse) {
+                    Text(stringResource(R.string.server_remove), color = if (inUse) Color.Unspecified else MaterialTheme.colorScheme.error)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = addressError == null && !badFp && (!inUse || onlyRename),
+                onClick = {
+                    app.updateSettings { it.withRelay(original, address, fp, name, forget) }
+                    onDismiss()
+                },
+            ) { Text(stringResource(R.string.save)) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
+    )
 }
 
 @Composable

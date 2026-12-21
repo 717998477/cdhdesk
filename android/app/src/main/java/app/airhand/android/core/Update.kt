@@ -12,14 +12,17 @@ import android.util.Log
 import app.airhand.android.AirhandApp
 import app.airhand.android.BuildConfig
 import app.airhand.android.data.SettingsStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -37,7 +40,8 @@ import java.security.MessageDigest
  *   自己构建、没有设置的不检查更新（发布的 APK 里编译进去的是发布者的中转服务器）；
  * * 通道：正式版（默认）只看正式发布的版本；预发布版也看 Pre-release（-rc.N），哪个新用哪个。只往新版本升级；
  * * 打开了"自动检查更新"（默认打开）时，打开 Airhand 时检查（最多 6 小时一次）；设置里也可以马上检查；
- * * 找到了只提示，用户点了"更新"才下载。APK 按 GitHub 给每个文件记下的 SHA-256（没有的话按 SHA256SUMS.txt）校验，
+ * * 编入公钥时用签名清单校验，检查和下载都可走加速源。否则只直连，用 GitHub 的 SHA-256 或 SHA256SUMS.txt。
+ * * 找到了只提示，用户点了"更新"才下载、校验 APK，
  *   然后用 PackageInstaller 交给系统：系统会问用户（第一次还要允许 Airhand"安装未知应用"），装好之后 Airhand 被关掉，
  *   再打开就是新版本。新的 APK 必须和装着的是同一个签名，否则系统装不上（只能先卸载）；
  * * 调试版（包名多了 .debug）不能用发布的 APK 更新：只打开发布页面。
@@ -109,7 +113,7 @@ data class UpdateRelease(
     val assetName: String,
     val url: String,
     val size: Long,
-    /** GitHub 记下的 SHA-256（64 位小写十六进制）。没有时用 [sums] */
+    /** 签名清单里的 SHA-256。没有编入公钥时用 GitHub 的摘要或 [sums] */
     val sha256: String?,
     /** 同一个发布里的 SHA256SUMS.txt */
     val sums: String?,
@@ -119,6 +123,9 @@ data class UpdateRelease(
 sealed interface UpdateProblem {
     /** 连不上 GitHub（detail：技术信息，英文） */
     data class Network(val detail: String) : UpdateProblem
+
+    /** 缺少更新清单、签名无效或内容不匹配。 */
+    data object Manifest : UpdateProblem
 
     /** 下载的文件和发布时记下的校验值对不上 */
     data object Corrupted : UpdateProblem
@@ -204,6 +211,27 @@ object UpdateCheck {
 
     /** `owner/repo` */
     fun validRepo(repo: String) = Regex("""[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+""").matches(repo)
+
+    /** API 仅用来发现候选版本。没有公钥只能直连；有公钥时即使直连也绝不回退到未签名的摘要。 */
+    internal fun check(
+        repo: String,
+        channel: UpdateChannel,
+        current: AppVersion,
+        proxy: String,
+        key: String,
+        fetch: (url: String, api: Boolean) -> String,
+    ): UpdateRelease? {
+        if (proxy.isNotEmpty() && (key.isEmpty() || UpdateProxy.normalize(proxy) != proxy)) throw InvalidManifest()
+        val api = "${proxy}https://api.github.com/repos/$repo/releases"
+        val releases = when (channel) {
+            UpdateChannel.STABLE -> JSONArray().put(JSONObject(fetch("$api/latest", true)))
+            UpdateChannel.PRERELEASE -> JSONArray(fetch("$api?per_page=30", true))
+        }
+        val candidate = pick(releases, channel, current, repo) ?: return null
+        if (key.isEmpty()) return candidate
+        val manifest = "${proxy}https://github.com/$repo/releases/download/v${candidate.version}/Airhand-update.json"
+        return UpdateManifest.verify(fetch(manifest, false), key, repo, candidate, proxy)
+    }
 }
 
 /**
@@ -237,6 +265,8 @@ class Updater(context: Context, private val settings: SettingsStore) {
     /** 这个构建有更新源 */
     val enabled: Boolean get() = REPO != null
 
+    val supportsProxy: Boolean get() = BuildConfig.UPDATE_PUBLIC_KEY.isNotEmpty()
+
     /** 能自己装新版本：发布版（调试版的包名多了 .debug，发布的 APK 是另一个应用） */
     val canInstall: Boolean get() = app.packageName == RELEASE_PACKAGE
 
@@ -266,23 +296,27 @@ class Updater(context: Context, private val settings: SettingsStore) {
         val repo = REPO ?: return
         if (_state.value.busy) return
         val before = _state.value
-        val channel = settings.value.updateChannel
+        val config = settings.value
+        val channel = config.updateChannel
+        val proxy = if (supportsProxy) config.updateProxy else ""
         lastWasAuto = auto
         _state.value = UpdateState.Checking
-        job = scope.launch {
+        // 状态切换和设置修改都在主线程上，切换来源取消检查后，旧请求的结果（包括错误）不会再发布。
+        job = scope.launch(Dispatchers.Main.immediate) {
             try {
-                val found = UpdateCheck.pick(releases(repo, channel), channel, CURRENT, repo)
+                val found = withContext(Dispatchers.IO) { findUpdate(repo, channel, proxy) }
                 Log.i(TAG, if (found != null) "version ${found.version} is available" else "Airhand is up to date (${channel.id})")
-                // 检查期间换了通道：按新的通道再查一次
-                if (settings.value.updateChannel != channel) {
-                    _state.value = before
-                    check(manual, auto)
-                    return@launch
-                }
                 _state.value = if (found != null) UpdateState.Available(found) else UpdateState.UpToDate
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
+                ensureActive()
                 // 网络错误（IOException）、GitHub 的回答不对（JSONException）……都不能让应用崩溃
                 Log.w(TAG, "checking for updates failed: $e")
+                if (e is InvalidManifest) {
+                    _state.value = UpdateState.Failed(UpdateProblem.Manifest, null)
+                    return@launch
+                }
                 val detail = if (e is IOException) describe(e) else "unexpected answer from GitHub"
                 val keep = !manual && (before is UpdateState.Available || before == UpdateState.UpToDate)
                 _state.value = if (keep) before else UpdateState.Failed(UpdateProblem.Network(detail), null)
@@ -290,10 +324,13 @@ class Updater(context: Context, private val settings: SettingsStore) {
         }
     }
 
-    /** 换了通道（设置已经改了）：检查过的话按新的通道再查一次 */
-    fun channelChanged() {
-        if (_state.value.busy) return
-        if (_state.value != UpdateState.Idle || settings.value.checkUpdates) check(manual = false)
+    /** 切换通道或加速源后，不保留旧的候选版本或失败重试地址。 */
+    fun sourceChanged() {
+        val old = _state.value
+        if (old is UpdateState.Downloading || old is UpdateState.Installing) return
+        if (old is UpdateState.Checking) job?.cancel()
+        _state.value = UpdateState.Idle
+        if (old != UpdateState.Idle || settings.value.checkUpdates) check()
     }
 
     /** 下载、安装找到的新版本。不能自己装（调试版）、签名对不上时打开发布页面 */
@@ -347,14 +384,31 @@ class Updater(context: Context, private val settings: SettingsStore) {
     // ───────────── 网络 ─────────────
 
     private fun open(url: String, accept: String? = null): HttpURLConnection {
-        val c = URL(url).openConnection() as HttpURLConnection
-        c.connectTimeout = 20_000
-        // 一分钟收不到数据算断了（下载不限总时长）
-        c.readTimeout = 60_000
-        c.instanceFollowRedirects = true
-        c.setRequestProperty("User-Agent", "Airhand/${BuildConfig.VERSION_NAME} (android)")
-        accept?.let { c.setRequestProperty("Accept", it) }
-        return c
+        // GitHub 的发布文件会跳转到 CDN。也检查加速源返回的每一跳，旧版 Android 上同样不允许降级到 HTTP。
+        var target = URL(url)
+        repeat(8) {
+            if (target.protocol != "https" || target.userInfo != null) throw IOException("expected an HTTPS update URL")
+            val c = target.openConnection() as HttpURLConnection
+            c.connectTimeout = 20_000
+            c.readTimeout = 60_000
+            c.instanceFollowRedirects = false
+            c.setRequestProperty("User-Agent", "Airhand/${BuildConfig.VERSION_NAME} (android)")
+            accept?.let { c.setRequestProperty("Accept", it) }
+            try {
+                when (c.responseCode) {
+                    301, 302, 303, 307, 308 -> {
+                        val next = c.getHeaderField("Location") ?: throw IOException("missing redirect URL")
+                        target = URL(target, next)
+                    }
+                    else -> return c
+                }
+            } catch (e: Exception) {
+                c.disconnect()
+                throw e
+            }
+            c.disconnect()
+        }
+        throw IOException("too many redirects")
     }
 
     private fun HttpURLConnection.text(limit: Int): String {
@@ -367,21 +421,18 @@ class Updater(context: Context, private val settings: SettingsStore) {
         }
     }
 
-    /** 这个通道上的发布：正式版问 GitHub 标成"最新"的那一个，预发布版要最近的 30 个 */
-    private fun releases(repo: String, channel: UpdateChannel): JSONArray {
-        val api = "https://api.github.com/repos/$repo/releases"
-        val c = open(if (channel == UpdateChannel.STABLE) "$api/latest" else "$api?per_page=30", "application/vnd.github+json")
-        try {
-            return when (channel) {
-                UpdateChannel.STABLE -> JSONArray().put(JSONObject(c.text(8 shl 20)))
-                UpdateChannel.PRERELEASE -> JSONArray(c.text(8 shl 20))
+    private fun findUpdate(repo: String, channel: UpdateChannel, proxy: String): UpdateRelease? {
+        return UpdateCheck.check(repo, channel, CURRENT, proxy, BuildConfig.UPDATE_PUBLIC_KEY) { url, api ->
+            val c = open(url, if (api) "application/vnd.github+json" else null)
+            try {
+                c.text(if (api) 8 shl 20 else 64 shl 10)
+            } catch (e: HttpError) {
+                if (e.code != 404) throw e
+                if (!api) throw InvalidManifest()
+                if (channel == UpdateChannel.STABLE && proxy.isEmpty()) "{}" else throw e
+            } finally {
+                c.disconnect()
             }
-        } catch (e: HttpError) {
-            // 还没有正式版
-            if (channel == UpdateChannel.STABLE && e.code == 404) return JSONArray()
-            throw e
-        } finally {
-            c.disconnect()
         }
     }
 
@@ -498,7 +549,7 @@ class Updater(context: Context, private val settings: SettingsStore) {
     }
 
     private class HttpError(val code: Int) : IOException(
-        if (code == 403 || code == 429) "GitHub refused the request (HTTP $code, rate limited?), try again later" else "GitHub answered HTTP $code",
+        if (code == 403 || code == 429) "request refused (HTTP $code, rate limited?), try again later" else "HTTP $code",
     )
 
     private class Corrupt : IOException("checksum mismatch")
@@ -519,7 +570,7 @@ class Updater(context: Context, private val settings: SettingsStore) {
         private const val AUTO_EVERY_MS = 6 * 3600 * 1000L
 
         /** APK 不会有这么大：超过了就不是它 */
-        private const val MAX_SIZE = 512L shl 20
+        internal const val MAX_SIZE = 512L shl 20
 
         /** 更新源：构建时的 AIRHAND_UPDATE_REPO，没有设置（或者格式不对）时为 null：不检查更新 */
         val REPO: String? = BuildConfig.UPDATE_REPO.trim().takeIf { UpdateCheck.validRepo(it) }

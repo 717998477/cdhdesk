@@ -106,7 +106,7 @@ test("Rust 的 Problem / NoticeView 在两种语言里都有词条", async () =>
 /** 桌面版的自动更新：Rust 的每一种 UpdateProblem 在两种语言里都有词条（技术信息原样附上） */
 test("Rust 的 UpdateProblem 在两种语言里都有词条", async () => {
   const kinds = await rustVariants("../src-tauri/src/update/mod.rs", "UpdateProblem");
-  assert.deepEqual(kinds, ["network", "corrupted", "declined", "noPermission", "install"]);
+  assert.deepEqual(kinds, ["network", "manifest", "corrupted", "declined", "noPermission", "install"]);
   const before = getLang();
   try {
     for (const lang of ["zh", "en"] as const) {

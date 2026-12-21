@@ -30,6 +30,7 @@ import app.airhand.android.core.Problem
 import app.airhand.android.core.ServerState
 import app.airhand.android.core.Trace
 import app.airhand.android.data.HostCode
+import app.airhand.android.data.primaryRelay
 import app.airhand.android.data.Pairing
 import app.airhand.android.ui.MainActivity
 import kotlinx.coroutines.CoroutineScope
@@ -118,7 +119,7 @@ class HostService : Service() {
             .put("server", s.server)
             .put("fingerprint", s.fingerprint)
             .put("token", s.token)
-            .put("trust", s.trustJson())
+            .put("trust", s.primaryRelay.trustJson())
             .put("name", app.settings.deviceName())
             .put("os", ControllerClient.osName())
             .put("version", BuildConfig.VERSION_NAME)

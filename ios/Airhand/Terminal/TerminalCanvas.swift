@@ -54,6 +54,12 @@ final class TerminalCanvas: UIView {
         let pan = UIPanGestureRecognizer(target: self, action: #selector(panned(_:)))
         pan.maximumNumberOfTouches = 1
         addGestureRecognizer(pan)
+        // UIKit supplies momentum for indirect scrolling. Don't run the touch fling a second time.
+        let wheel = UIPanGestureRecognizer(target: self, action: #selector(wheeled(_:)))
+        wheel.allowedScrollTypesMask = .all
+        wheel.allowedTouchTypes = []
+        wheel.cancelsTouchesInView = false
+        addGestureRecognizer(wheel)
         addGestureRecognizer(UIPinchGestureRecognizer(target: self, action: #selector(pinched(_:))))
         configure()
     }
@@ -63,6 +69,7 @@ final class TerminalCanvas: UIView {
     func configure() {
         guard screen != session.active.screen || fontSize != session.fontSize else { return }
         stopFling()
+        wheelRest = 0
         screen = session.active.screen
         fontSize = session.fontSize
         let size = CGFloat(fontSize)
@@ -245,6 +252,7 @@ final class TerminalCanvas: UIView {
 
     private var startFont: CGFloat = 0
     private var rest: CGFloat = 0
+    private var wheelRest: CGFloat = 0
     private var fling: CADisplayLink?
     private var velocity: CGFloat = 0
 
@@ -271,7 +279,24 @@ final class TerminalCanvas: UIView {
         let n = Int(rest / ch)
         guard n != 0 else { return }
         rest -= CGFloat(n) * ch
+        scrollLines(n, point)
+    }
+
+    private func scrollLines(_ n: Int, _ point: CGPoint) {
         session.scroll(n, x: Int((point.x - 4) / cw), y: Int((point.y + shift - 2) / ch))
+    }
+
+    @objc private func wheeled(_ g: UIPanGestureRecognizer) {
+        guard screen == session.active.screen, g.state == .began || g.state == .changed || g.state == .ended else { return }
+        if g.state == .began { stopFling() }
+        let dy = g.translation(in: self).y
+        g.setTranslation(.zero, in: self)
+        if wheelRest * dy < 0 { wheelRest = 0 }
+        wheelRest += dy
+        let n = Int(wheelRest / ch)
+        guard n != 0 else { return }
+        wheelRest -= CGFloat(n) * ch
+        scrollLines(n, g.location(in: self))
     }
 
     @objc private func panned(_ g: UIPanGestureRecognizer) {

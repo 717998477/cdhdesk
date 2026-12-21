@@ -14,7 +14,9 @@ export type Unsupported = "insecure" | "noWebCodecs";
 export function webUnsupported(): Unsupported | null {
   if (api.kind !== "web") return null;
   if (!window.isSecureContext) return "insecure";
-  if (typeof VideoDecoder === "undefined" || typeof OffscreenCanvas === "undefined") return "noWebCodecs";
+  // 没有 WebCodecs 时，Wasm 仍能解 RIV 纯无损桌面。
+  if (typeof OffscreenCanvas === "undefined" ||
+      (typeof VideoDecoder === "undefined" && typeof WebAssembly === "undefined")) return "noWebCodecs";
   return null;
 }
 

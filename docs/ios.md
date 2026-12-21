@@ -14,6 +14,10 @@ The UI follows the system language (Chinese / English), dark theme.
 
 ## Remote
 
+**Multiple servers**: configure the primary server under **Settings → Server**, then tap **Add server** and enter `host:port` and optionally a label and certificate fingerprint. Switch servers above the connection modes on **Remote**. Airhand remembers your selection and keeps devices and certificates separate, even when two servers use the same control code. Open sessions and reconnects keep their original server. **Share** always uses the primary server.
+
+Tap a server in Settings to edit it or remove an additional server. Close its sessions before changing the address or fingerprint or removing it. Stop sharing before editing the primary server. Removing a server clears its certificate record; saved devices reappear when you add the same address again.
+
 - Choose a connection type, then enter or paste a **6-digit control code**. The sixth digit starts the connection. Tap **Cancel** to stop it. If the field already contains a complete code, changing the mode won't retry it; tap **Connect** to try again. The remote screen opens once connected. Errors appear below the field.
 - **Pairing code**: the first connection to a device asks for the 6-digit pairing code it shows; afterwards it remembers this iPhone / iPad. If its identity changed (reinstalled, or impersonated) you pair again
 - **My devices**: devices you connect to are saved automatically. Tap a name to open **Control** (view only for iPhones and iPads). The mode above applies to codes you type or paste. Tap the terminal icon next to a computer for a shell. Tap **… More** or long-press the name for View only, Open terminal or Extend display, depending on the host OS. You can also rename a device, copy its code or remove it (with undo). If a device is offline, you can wait or cancel.
@@ -32,7 +36,7 @@ Pick a category at the side and a page at the top. View-only sessions show only 
 
 - **Quick**: check connection details and the safety code, open the keyboard, toggle sound, rotate (iPhone), switch between trackpad and touch, fit the screen after zooming, send files, and configure a virtual display or privacy mode. **Home** keeps the session connected; tap its card to return. **Disconnect** ends the session without another prompt.
 - **Media**: choose a preset and codec under Quality. Audio includes playback, host speaker mute, A/V sync and microphone forwarding. Displays switches monitors when available.
-- **Input**: Pointer has mouse lock and local cursor settings. Keyboard lists shortcuts or phone system actions and lets you enable **Double-tap edge line for keyboard** (off by default). Clipboard sends or types copied text.
+- **Input**: Pointer has virtual mouse, mouse lock and local cursor settings. Keyboard lists shortcuts or phone system actions and lets you enable **Double-tap edge line for keyboard** (off by default). Clipboard sends or types copied text.
 - **Game**: configure game controls and gamepads for computers. For phones, **Keys** replaces Game and lets you toggle the navigation keys.
 - **Help**: see gestures for the current input mode.
 
@@ -72,6 +76,14 @@ After zooming in, Airhand asks the remote for a sharper picture once your finger
 - A quick trip to another app keeps the session; after a longer time in the background iOS suspends the app and the session reconnects when you return (with its resume token — no pairing code needed). On the home page the picture drops to 5 fps; the card at the top returns to it
 
 **[Windows virtual display settings](usage.md#windows-virtual-display-settings)**: in the session menu, choose **Quick → Virtual display settings**. For isolation and headless desktops, follow the iPhone or iPad’s orientation, choose a preset or enter a size. Adjust Windows scale separately. Choose the size before enabling isolation when possible. The privacy screen does not switch monitors.
+
+### Virtual mouse
+
+When controlling a computer, turn on **Input → Pointer → Virtual mouse**. **Game → Game controls** has the same switch. You don't need to enable game controls or create a layout.
+
+- Tap the left or right button to click at the pointer. To drag, hold the left button and move the pointer with another finger outside the panel. Release the button to drop.
+- Swipe up or down on the center wheel to scroll in that direction. Drag the top bar to move just the panel.
+- Adjust size and opacity in **Pointer**. The switch, position, size and opacity are saved per computer. The panel is hidden in view-only sessions and when controlling a phone.
 
 ### Game controls
 

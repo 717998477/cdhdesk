@@ -1,13 +1,14 @@
 {
   "name": "airhand-client",
   "private": true,
-  "version": "0.6.46",
+  "version": "0.6.47",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
+    "riv:web": "node scripts/build-riv-web.mjs",
     "typecheck": "tsc --noEmit",
-    "test": "npm run typecheck && node --test tests/*.test.ts",
+    "test": "npm run typecheck && npm run riv:web && node --test tests/*.test.ts",
     "tauri": "tauri"
   },
   "dependencies": {
@@ -24,6 +25,7 @@
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.2.0",
     "@vitejs/plugin-react": "^6.1.2",
+    "fflate": "^0.8.4",
     "typescript": "^7.0.2",
     "vite": "^8.3.5"
   }

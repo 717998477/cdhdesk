@@ -63,7 +63,7 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
 
   const apply = (patch: Partial<QualitySettings>) => s.updateSettings({ ...s.settings, ...patch });
   const codecOk = (c: Codec) => codecUsable(c, decoders, s.hostCodecs);
-  // 面板内用短名称，四个选项排在同一行；工具栏仍显示完整编码格式。
+  // 面板内用短名称；工具栏仍显示完整编码格式。
   const codecNames = { ...CODEC_LABEL, h265: "H.265", av1High: t("quality.trueColor") };
   // 高亮对方实际在用的格式（与工具栏一致）：请求的格式对方建不起来时会回退到 H.264
   const activeCodec = s.encoder?.codec ?? cur.codec;

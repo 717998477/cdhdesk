@@ -15,7 +15,7 @@ struct AirhandApp: App {
                 .tint(Theme.accent)
         }
         .onChange(of: phase) { _, p in
-            app.controller.setForeground(p == .active)
+            app.setForeground(p == .active)
             app.session?.setBackground(p == .background)
             if p == .active {
                 app.hostLive = HostLive.load()

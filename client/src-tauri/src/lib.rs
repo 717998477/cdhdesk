@@ -537,39 +537,29 @@ fn save_language(state: &AppState, lang: Lang) {
     });
 }
 
-/// 换更新通道 / 打开、关掉自动检查更新（托盘菜单、控制台），马上生效，记进 config.toml
-fn set_update_prefs(app: &AppHandle, channel: Option<update::Channel>, auto_check: Option<bool>) {
-    let state = app.state::<AppState>();
-    if let Some(u) = state.updater.get() {
-        if let Some(c) = channel {
-            u.set_channel(c);
-        }
-        if let Some(on) = auto_check {
-            u.set_auto_check(on);
-        }
-        let (channel, check) = {
-            let st = state.hub.borrow();
-            (st.update.channel, st.update.auto_check)
-        };
-        save_update_prefs(&state, channel, check);
-    }
-    // 勾选项被点击时系统会自动翻转勾选状态：按现在的设置重建菜单
-    state.hub.send_modify(|_| {});
-}
-
 /// 把更新的设置记进 config.toml。Windows 安装版：配置文件由服务里的被控端维护，经命名管道交给它写
-fn save_update_prefs(state: &AppState, channel: update::Channel, check: bool) {
+fn save_update_prefs(state: &AppState) {
+    let (channel, check, proxy) = {
+        let st = state.hub.borrow();
+        (
+            st.update.channel,
+            st.update.auto_check,
+            st.update.proxy.clone(),
+        )
+    };
     #[cfg(windows)]
     if state.service_mode {
         if let Some(Hosting::Service(link)) = &state.services.lock().unwrap().host {
-            link.send(winsvc::ipc::ToAgent::SetUpdate { channel, check });
+            link.send(winsvc::ipc::ToAgent::SetUpdate {
+                channel,
+                check,
+                proxy,
+            });
         }
         return;
     }
-    #[cfg(not(windows))]
-    let _ = state;
     std::thread::spawn(move || {
-        if let Err(e) = config::save_update(channel, check) {
+        if let Err(e) = config::save_update(channel, check, proxy.as_deref()) {
             warn!("can't save the update settings: {e:#}");
         }
     });
@@ -1607,13 +1597,31 @@ fn update_open_page(state: tauri::State<'_, AppState>) {
 }
 
 #[tauri::command]
-fn update_set_channel(app: AppHandle, channel: update::Channel) {
-    set_update_prefs(&app, Some(channel), None);
+fn update_set_channel(state: tauri::State<'_, AppState>, channel: update::Channel) {
+    if let Some(u) = state.updater.get() {
+        u.set_source(Some(channel), None);
+        save_update_prefs(&state);
+    }
 }
 
 #[tauri::command]
-fn update_set_auto_check(app: AppHandle, on: bool) {
-    set_update_prefs(&app, None, Some(on));
+fn update_set_proxy(state: tauri::State<'_, AppState>, proxy: String) -> Result<(), ()> {
+    let prefix = update::normalize_proxy(&proxy).ok_or(())?;
+    let u = state.updater.get().ok_or(())?;
+    if state.hub.borrow().update.proxy.is_none() {
+        return Err(());
+    }
+    u.set_source(None, Some(prefix));
+    save_update_prefs(&state);
+    Ok(())
+}
+
+#[tauri::command]
+fn update_set_auto_check(state: tauri::State<'_, AppState>, on: bool) {
+    if let Some(u) = state.updater.get() {
+        u.set_auto_check(on);
+        save_update_prefs(&state);
+    }
 }
 
 // ───────────────────────────── 入口 ─────────────────────────────
@@ -1931,6 +1939,7 @@ pub fn run() {
             update_install,
             update_open_page,
             update_set_channel,
+            update_set_proxy,
             update_set_auto_check,
         ])
         .setup(move |app| {

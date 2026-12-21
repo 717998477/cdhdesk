@@ -96,7 +96,13 @@ impl InjectorThread {
     pub fn wayland(session: crate::host::wayland::Share) -> Self {
         use crate::host::wayland::Share;
         match session {
-            Share::Portal(s) => Self::spawn(move || super::wayland::WaylandInjector::new(s)),
+            Share::Portal(s) => match &s.eis {
+                Some(channel) => {
+                    let input = channel.injector();
+                    Self::spawn(move || input)
+                }
+                None => Self::spawn(move || super::wayland::WaylandInjector::new(s)),
+            },
             Share::Wlr(s) => Self::spawn(move || super::wlr::Input::new(&s)),
         }
     }

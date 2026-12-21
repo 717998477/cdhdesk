@@ -17,6 +17,10 @@ struct ShareView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
+                    if !app.settings.relays.isEmpty {
+                        Label("\(L.t("server_primary")) · \(app.settings.server)", systemImage: "server.rack")
+                            .font(.subheadline).foregroundStyle(Theme.sub)
+                    }
                     if let live {
                         sharing(live)
                     } else {

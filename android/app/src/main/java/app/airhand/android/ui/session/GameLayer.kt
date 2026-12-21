@@ -8,6 +8,8 @@ import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.view.View
+import androidx.core.graphics.withTranslation
+import app.airhand.android.R
 import app.airhand.android.data.GameBind
 import app.airhand.android.data.GameControl
 import app.airhand.android.data.GameKey
@@ -48,15 +50,71 @@ class GameLayer(context: Context, private val view: RemoteView) : View(context) 
             drawEditor(canvas, ed)
             return
         }
-        val l = view.game.layout ?: return
         val geo = view.game.geo
         if (!geo.ready) return
-        for (c in l.controls) {
-            when (c) {
-                is GameKey -> drawKey(canvas, c, l.opacity, pressed = view.game.isDown(c.id))
-                is GameStick -> drawStick(canvas, c, l.opacity, view.game.stickState(c.id))
+        view.game.layout?.let { l ->
+            for (c in l.controls) {
+                when (c) {
+                    is GameKey -> drawKey(canvas, c, l.opacity, pressed = view.game.isDown(c.id))
+                    is GameStick -> drawStick(canvas, c, l.opacity, view.game.stickState(c.id))
+                }
             }
         }
+        view.game.mouseFrame?.let { drawMouse(canvas, it) }
+    }
+
+    /** 以 180×96 为基准，拖动条、左键、滚轮、右键和 MouseFrame 的热区一一对应。 */
+    private fun drawMouse(canvas: Canvas, frame: MouseFrame) = canvas.withTranslation(frame.left, frame.top) {
+        val a = frame.mouse.opacity / 100f
+        val k = frame.width / 180f
+        val game = view.game
+        scale(k, k)
+        fill.color = Color.rgb(20, 24, 35)
+        fill.alpha = (255 * a).toInt()
+        drawRoundRect(0f, 0f, 180f, 96f, 18f, 18f, fill)
+        line.pathEffect = null
+        line.strokeWidth = 1.5f
+        line.color = Color.WHITE
+        line.alpha = (140 * a).toInt()
+        drawRoundRect(0f, 0f, 180f, 96f, 18f, 18f, line)
+        line.strokeWidth = 1f
+        line.alpha = (75 * a).toInt()
+        drawLine(8f, 32f, 172f, 32f, line)
+        drawLine(60f, 39f, 60f, 88f, line)
+        drawLine(120f, 39f, 120f, 88f, line)
+        fill.color = if (game.pressed(MousePart.GRIP)) ACCENT else Color.WHITE
+        fill.alpha = (210 * a).toInt()
+        drawRoundRect(66f, 13.5f, 114f, 18.5f, 2.5f, 2.5f, fill)
+
+        text.color = Color.WHITE
+        text.textSize = 15f
+        text.alpha = (255 * a).toInt()
+        for (part in MousePart.entries) {
+            if (part == MousePart.GRIP) continue
+            val cx = when (part) {
+                MousePart.LEFT -> 30f
+                MousePart.RIGHT -> 150f
+                else -> 90f
+            }
+            if (game.pressed(part)) {
+                fill.color = ACCENT
+                fill.alpha = (255 * max(a, 0.55f)).toInt()
+                drawRoundRect(cx - 26, 36f, cx + 26, 92f, 13f, 13f, fill)
+            }
+            if (part != MousePart.WHEEL) {
+                val label = str(if (part == MousePart.LEFT) R.string.game_mouse_left else R.string.game_mouse_right)
+                drawText(label, cx, 64f - (text.descent() + text.ascent()) / 2, text)
+            }
+        }
+        // 滚轮的上下箭头和防滑纹
+        line.alpha = (255 * a).toInt()
+        line.strokeCap = Paint.Cap.ROUND
+        line.strokeWidth = 2.5f
+        drawLine(84f, 50f, 90f, 45f, line)
+        drawLine(96f, 50f, 90f, 45f, line)
+        drawLine(84f, 78f, 90f, 83f, line)
+        drawLine(96f, 78f, 90f, 83f, line)
+        for (i in -1..1) drawLine(82f, 64f + 5 * i, 98f, 64f + 5 * i, line)
     }
 
     private fun drawEditor(canvas: Canvas, ed: LayoutEditor) {

@@ -178,6 +178,7 @@ object Messages {
     /** 为什么没能更新（自动更新，见 core/Update.kt） */
     fun updateProblem(ctx: Context, p: UpdateProblem): String = when (p) {
         is UpdateProblem.Network -> ctx.getString(R.string.update_problem_network, p.detail)
+        UpdateProblem.Manifest -> ctx.getString(R.string.update_problem_manifest)
         UpdateProblem.Corrupted -> ctx.getString(R.string.update_problem_corrupted)
         UpdateProblem.Declined -> ctx.getString(R.string.update_problem_declined)
         UpdateProblem.Conflict -> ctx.getString(R.string.update_problem_conflict)

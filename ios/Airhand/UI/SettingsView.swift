@@ -3,8 +3,11 @@ import SwiftUI
 /// 设置：服务器、本机、远程控制的默认值、数据、关于
 struct SettingsView: View {
     @Bindable var app: AppModel
-    @State private var server = ""
-    @State private var fingerprint = ""
+    private struct ServerTarget: Identifiable {
+        let original: String?
+        var id: String { original ?? "new" }
+    }
+    @State private var editingServer: ServerTarget?
     @State private var name = ""
     @State private var confirmNewCode = false
     @State private var confirmForget = false
@@ -13,49 +16,10 @@ struct SettingsView: View {
     @State private var hostCode = SavedHostCode.load()
     @State private var paired = PairingFile.pairedCount
 
-    private var serverError: String? {
-        let s = server.trimmingCharacters(in: .whitespaces)
-        if s.isEmpty { return nil }
-        guard let i = s.lastIndex(of: ":"), let port = Int(s[s.index(after: i)...]), port > 0, port < 65536, i != s.startIndex else {
-            return L.t("server_address_invalid")
-        }
-        return nil
-    }
-
-    private var fpError: String? {
-        let f = fingerprint.trimmingCharacters(in: .whitespaces)
-        return f.isEmpty ? nil : (Native.checkFingerprint(f) == nil ? nil : L.t("fingerprint_invalid"))
-    }
-
-    private var dirty: Bool {
-        server.trimmingCharacters(in: .whitespaces) != app.settings.server || fingerprint.trimmingCharacters(in: .whitespaces) != app.settings.fingerprint
-            || name.trimmingCharacters(in: .whitespaces) != app.settings.deviceName
-    }
-
     var body: some View {
         NavigationStack {
             Form {
-                Section {
-                    VStack(alignment: .leading, spacing: 4) {
-                        TextField(L.t("server_address"), text: $server, prompt: Text("relay.example.com:4433"))
-                            .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
-                        if let e = serverError { Text(e).font(.caption).foregroundStyle(Theme.bad) }
-                    }
-                    VStack(alignment: .leading, spacing: 4) {
-                        TextField(L.t("server_fingerprint"), text: $fingerprint, prompt: Text(L.t("server_fingerprint")), axis: .vertical)
-                            .textInputAutocapitalization(.never).autocorrectionDisabled().font(.callout.monospaced())
-                        if let e = fpError {
-                            Text(e).font(.caption).foregroundStyle(Theme.bad)
-                        } else if fingerprint.isEmpty {
-                            Text(app.settings.trustFp.map { L.t("fingerprint_learned", String($0.prefix(12))) } ?? L.t("fingerprint_none"))
-                                .font(.caption).foregroundStyle(Theme.sub)
-                        }
-                    }
-                } header: {
-                    Text(L.t("settings_server"))
-                } footer: {
-                    Text(L.t("fingerprint_hint"))
-                }
+                servers
 
                 Section {
                     Picker(L.t("route_preference"), selection: $app.settings.route) {
@@ -87,10 +51,9 @@ struct SettingsView: View {
                     }
                 }
 
-                if dirty {
+                if name.trimmingCharacters(in: .whitespaces) != app.settings.deviceName {
                     Section {
                         Button(L.t("save")) { save() }
-                            .disabled(serverError != nil || fpError != nil)
                             .frame(maxWidth: .infinity)
                             .font(.headline)
                     } footer: {
@@ -180,6 +143,8 @@ struct SettingsView: View {
             .navigationTitle(L.t("tab_settings"))
         }
         .onAppear(perform: load)
+        .onChange(of: app.settings.server) { hostCode = SavedHostCode.load() }
+        .sheet(item: $editingServer) { target in ServerEditor(app: app, original: target.original) }
         .onChange(of: app.settings.updateChannel) { _, _ in app.updater.channelChanged() }
         .onChange(of: app.settings.checkUpdates) { _, on in if on { app.updater.autoCheck() } }
         .confirmationDialog(L.t("share_new_code_title"), isPresented: $confirmNewCode, titleVisibility: .visible) {
@@ -203,6 +168,34 @@ struct SettingsView: View {
             }
         } message: { Text(L.t("clear_devices_confirm")) }
         .sheet(isPresented: $showTips) { GestureTips(mode: .trackpad).presentationDetents([.large]) }
+    }
+
+    private var servers: some View {
+        Section {
+            ForEach(app.settings.servers) { relay in
+                Button { editingServer = ServerTarget(original: relay.server) } label: {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 4) {
+                            let primary = relay.server == app.settings.server
+                            Text(primary ? L.t("server_primary") : relay.label).foregroundStyle(Theme.text)
+                            if primary || !relay.name.isEmpty {
+                                Text(relay.server.isEmpty ? L.t("server_not_set") : relay.server).font(.caption).foregroundStyle(Theme.sub)
+                            }
+                        }
+                        Spacer()
+                        if relay.server == app.controller.address && !relay.server.isEmpty { Image(systemName: "checkmark") }
+                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(Theme.sub)
+                    }
+                }
+            }
+            if !app.settings.server.isEmpty && app.settings.relays.count < Relay.maxExtra {
+                Button { editingServer = ServerTarget(original: nil) } label: { Label(L.t("server_add"), systemImage: "plus") }
+            }
+        } header: {
+            Text(L.t("settings_server"))
+        } footer: {
+            Text(L.t("server_multi_hint"))
+        }
     }
 
     private var currentCode: String {
@@ -239,29 +232,102 @@ struct SettingsView: View {
     }
 
     private func load() {
-        server = app.settings.server
-        fingerprint = app.settings.fingerprint
         name = app.settings.deviceName
         hostCode = SavedHostCode.load()
         paired = PairingFile.pairedCount
     }
 
     private func save() {
-        var s = app.settings
-        let newServer = server.trimmingCharacters(in: .whitespaces)
-        let newFp = fingerprint.trimmingCharacters(in: .whitespaces)
-        if newServer != s.server || newFp != s.fingerprint {
-            // 换了服务器或者重新保存了指纹：忘掉第一次连接时记下的证书
-            s.trustServer = nil
-            s.trustFp = nil
-        }
-        s.server = newServer
-        s.fingerprint = newFp
-        s.deviceName = name.trimmingCharacters(in: .whitespaces)
-        app.settings = s
-        app.closeSession()
-        app.closeTerminals()
-        app.controller.restart()
+        app.settings.deviceName = name.trimmingCharacters(in: .whitespaces)
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
+}
+
+private struct ServerEditor: View {
+    let app: AppModel
+    let original: String?
+    @Environment(\.dismiss) private var dismiss
+    @State private var address: String
+    @State private var fingerprint: String
+    @State private var name: String
+    @State private var forget = false
+    @State private var removing = false
+
+    init(app: AppModel, original: String?) {
+        self.app = app
+        self.original = original
+        let relay = original.flatMap { app.settings.relay($0) }
+        _address = State(initialValue: original ?? "")
+        _fingerprint = State(initialValue: relay?.fingerprint ?? "")
+        _name = State(initialValue: relay?.name ?? "")
+    }
+
+    private var old: Relay? { original.flatMap { app.settings.relay($0) } }
+    private var primary: Bool { original == app.settings.server }
+    private var inUse: Bool { original.map { app.serverInUse($0) } ?? false }
+    private var trimmed: String { address.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var addressError: String? {
+        guard Relay.validAddress(trimmed) else { return L.t("server_address_invalid") }
+        if app.settings.servers.contains(where: { $0.server != original && $0.server.lowercased() == trimmed.lowercased() }) {
+            return L.t("server_duplicate")
+        }
+        return nil
+    }
+    private var badFp: Bool { Relay.normalizeFp(fingerprint) == nil }
+    private var canSave: Bool {
+        addressError == nil && !badFp && (!inUse || (address == original && fingerprint == old?.fingerprint && !forget && name != old?.name))
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if inUse { Text(L.t("server_in_use")).font(.callout) }
+                if !primary {
+                    TextField(L.t("server_name"), text: $name)
+                        .onChange(of: name) { name = String(name.prefix(Relay.maxName)) }
+                }
+                Section(L.t("server_address")) {
+                    TextField(L.t("server_address"), text: $address, prompt: Text("relay.example.com:4433"))
+                        .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL).disabled(inUse)
+                    if let addressError, !address.isEmpty { Text(addressError).font(.caption).foregroundStyle(Theme.bad) }
+                }
+                Section {
+                    TextField(L.t("server_fingerprint"), text: $fingerprint, axis: .vertical)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled().font(.callout.monospaced()).disabled(inUse)
+                    if badFp {
+                        Text(L.t("fingerprint_invalid")).font(.caption).foregroundStyle(Theme.bad)
+                    } else if let learned = old?.remembered, trimmed.lowercased() == original?.lowercased(), fingerprint.isEmpty {
+                        Text(L.t("fingerprint_learned", learned)).font(.caption).textSelection(.enabled)
+                        Toggle(L.t("server_forget"), isOn: $forget).disabled(inUse)
+                    }
+                } header: {
+                    Text(L.t("server_fingerprint"))
+                } footer: {
+                    Text(L.t("fingerprint_hint"))
+                }
+                if let original, !primary {
+                    Button(L.t("server_remove"), role: .destructive) { removing = true }
+                        .disabled(inUse)
+                        .confirmationDialog(L.t("server_remove"), isPresented: $removing, titleVisibility: .visible) {
+                            Button(L.t("server_remove"), role: .destructive) {
+                                guard !inUse else { return }
+                                app.settings.removeRelay(original)
+                                dismiss()
+                            }
+                        } message: { Text(L.t("server_remove_text", original)) }
+                }
+            }
+            .navigationTitle(L.t(primary ? "server_primary" : original == nil ? "server_add" : "server_edit"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button(L.t("cancel")) { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(L.t("save")) {
+                        app.settings.setRelay(original: original, address: address, fingerprint: fingerprint, name: name, forget: forget)
+                        dismiss()
+                    }.disabled(!canSave)
+                }
+            }
+        }
     }
 }

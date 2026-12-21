@@ -38,6 +38,9 @@ import app.airhand.android.data.PairingStore
 import app.airhand.android.data.Settings
 import app.airhand.android.data.SettingsStore
 import app.airhand.android.data.ShortcutStore
+import app.airhand.android.data.primaryRelay
+import app.airhand.android.data.relay
+import app.airhand.android.data.selectedRelay
 import app.airhand.android.host.HostService
 import app.airhand.android.host.HostState
 import app.airhand.android.ui.MainActivity
@@ -69,6 +72,9 @@ class AirhandApp : Application() {
         private set
     lateinit var shortcuts: ShortcutStore
         private set
+    private val controllers = mutableMapOf<String, ControllerClient>()
+    private var foreground = false
+    /** 远程页选中的连接。会话自己持有启动时的 ControllerClient。 */
     lateinit var controller: ControllerClient
         private set
     lateinit var clipboard: Clipboard
@@ -100,13 +106,14 @@ class AirhandApp : Application() {
         Native.init(if (BuildConfig.DEBUG) "debug,quinn=info,rustls=info" else "info,quinn=warn")
         settings = SettingsStore(this)
         restoreLanguage()
-        devices = DeviceStore(this)
+        val primary = settings.value.primaryRelay.server
+        devices = DeviceStore(this, primary)
         account = AccountStore(this)
         hostCodes = HostCodeStore(this)
         pairing = PairingStore(this)
-        games = GameStore(this)
+        games = GameStore(this, primary)
         shortcuts = ShortcutStore(this)
-        controller = ControllerClient(settings)
+        controller = selectedController()
         clipboard = Clipboard(this)
         updater = Updater(this, settings)
 
@@ -114,8 +121,14 @@ class AirhandApp : Application() {
         accountScope.launch { accountBeat() }
 
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
-            override fun onStart(owner: LifecycleOwner) = controller.setForeground(true)
-            override fun onStop(owner: LifecycleOwner) = controller.setForeground(false)
+            override fun onStart(owner: LifecycleOwner) {
+                foreground = true
+                controller.setForeground(true)
+            }
+            override fun onStop(owner: LifecycleOwner) {
+                foreground = false
+                controller.setForeground(false)
+            }
         })
     }
 
@@ -247,8 +260,7 @@ class AirhandApp : Application() {
     ): RemoteSession {
         android.util.Log.i("airhand", "connecting to $code ($mode)")
         _session.value?.close()
-        val saved = devices.get(code)
-        val s = RemoteSession(this, code, saved?.resume, mode, saved?.hostKey, pairing, extension)
+        val s = RemoteSession(this, code, mode, pairing, extension)
         _session.value = s
         s.start()
         return s
@@ -262,7 +274,7 @@ class AirhandApp : Application() {
     /** 一台电脑一条连接，一条连接可以开多个标签。 */
     fun startTerminal(code: String, pairing: String? = null): TerminalSession {
         android.util.Log.i("airhand", "opening a terminal on $code")
-        _terminals.value.find { it.code == code }?.let { endTerminal(it) }
+        _terminals.value.find { it.server == controller.address && it.code == code }?.let { endTerminal(it) }
         val s = TerminalSession(this, code, pairing)
         _terminals.value += s
         _terminal.value = s
@@ -286,20 +298,46 @@ class AirhandApp : Application() {
         if (!HostService.forgetPaired()) pairing.forget()
     }
 
-    /** 改设置。服务器、证书指纹、本机名称变了要重新连接（清掉第一次连接时记下的指纹也算） */
+    private fun selectedController(): ControllerClient {
+        val address = settings.value.selectedRelay.server
+        return controllers.getOrPut(address) { ControllerClient(settings, address, devices) }
+    }
+
+    fun serverInUse(address: String) = _session.value?.server == address || _terminals.value.any { it.server == address } ||
+        controllers[address]?.pendingActions?.value?.isNotEmpty() == true
+
+    /** 选中服务器只转移前台连接，仍有会话使用的连接由 acquire/release 保持。 */
     fun updateSettings(f: (Settings) -> Settings) {
         val old = settings.value
         settings.update(f)
         val now = settings.value
         if (old.hostViewOnly != now.hostViewOnly) HostService.setViewOnly(now.hostViewOnly)
-        if (old.updateChannel != now.updateChannel) updater.channelChanged()
+        if (old.updateChannel != now.updateChannel || old.updateProxy != now.updateProxy) updater.sourceChanged()
         if (!old.checkUpdates && now.checkUpdates) updater.autoCheck()
+        val renamed = old.deviceName != now.deviceName
+        val tokenChanged = old.token != now.token
         val trustReset = old.trustedFp.isNotEmpty() && now.trustedFp.isEmpty()
-        if (old.server != now.server || old.fingerprint != now.fingerprint || old.token != now.token || old.deviceName != now.deviceName || trustReset) {
-            endSession()
-            _terminals.value.forEach { endTerminal(it) }
-            controller.restart()
+        if (old.server != now.server) {
+            // 取回本机控制码的密钥只能交给当初分配它的主服务器。
+            hostCodes.save(null)
+            HostState.update { it.copy(code = null) }
+        }
+        if (renamed || tokenChanged || trustReset || old.primaryRelay.needsRestart(now.primaryRelay)) {
             HostService.restartIfRunning(this)
+        }
+        if (!renamed && !tokenChanged && old.primaryRelay == now.primaryRelay && old.relays == now.relays && old.selectedServer == now.selectedServer) return
+        for ((address, client) in controllers.toMap()) {
+            if (!renamed && !tokenChanged && old.relay(address)?.needsRestart(now.relay(address)) == false) continue
+            _session.value?.takeIf { it.server == address }?.let { endSession(it) }
+            _terminals.value.filter { it.server == address }.forEach { endTerminal(it) }
+            controllers.remove(address)
+            client.dispose()
+        }
+        val next = selectedController()
+        if (controller !== next) {
+            controller.setForeground(false)
+            controller = next
+            if (foreground) next.setForeground(true)
         }
     }
 

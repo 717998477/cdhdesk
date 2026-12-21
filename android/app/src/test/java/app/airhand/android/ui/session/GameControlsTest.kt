@@ -8,6 +8,7 @@ import app.airhand.android.data.GameLayout
 import app.airhand.android.data.GameStick
 import app.airhand.android.data.KeyMode
 import app.airhand.android.data.PadStick
+import app.airhand.android.data.VirtualMouse
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -22,6 +23,7 @@ class GameControlsTest {
     private val log = ArrayList<String>()
     private val timers = GesturesTest.FakeTimers()
     private var haptics = 0
+    private val saved = ArrayList<VirtualMouse>()
 
     private val out = object : GameControls.Out {
         override fun key(code: String, down: Boolean) {
@@ -34,6 +36,10 @@ class GameControlsTest {
 
         override fun wheel(dy: Int) {
             log += "wheel $dy"
+        }
+
+        override fun mouseMoved(mouse: VirtualMouse) {
+            saved += mouse
         }
 
         override fun look(dx: Float, dy: Float) {
@@ -274,6 +280,91 @@ class GameControlsTest {
         g.up(0)
         timers.advance(1000)
         assertEquals(listOf("wheel 120", "wheel 120", "wheel 120"), log)
+    }
+
+    private val mouse = VirtualMouse(enabled = true, x = 0f, y = 0f)
+
+    @Test
+    fun mouseWorksWithoutGameKeysAndCapturesEachFingerUntilRelease() {
+        g.layout = null
+        g.applyMouse(mouse)
+        assertTrue(g.active)
+        assertFalse(g.down(0, 181f, 50f))
+        assertFalse(g.down(0, 50f, 97f))
+        assertTrue(g.down(1, 30f, 64f))
+        assertTrue(g.down(2, 150f, 64f))
+        g.move(1, 150f, 64f)
+        g.move(2, 90f, 8f)
+        assertTrue(g.pressed(MousePart.LEFT) && g.pressed(MousePart.RIGHT))
+        assertTrue(g.holdsMouse)
+        g.up(2)
+        assertTrue(g.holdsMouse)
+        g.applyMouse(null)
+        assertFalse(g.active || g.holdsMouse || g.up(1))
+        assertEquals(listOf("mouse-left↓", "mouse-right↓", "mouse-right↑", "mouse-left↑"), log)
+    }
+
+    @Test
+    fun mouseAndGameButtonShareTheSamePressAndCancelReleasesOnce() {
+        g.applyMouse(mouse)
+        g.down(1, 30f, 64f)
+        g.down(2, 705.6f, 280.8f)
+        g.up(1)
+        assertEquals(listOf("mouse-left↓"), log)
+        g.down(3, 30f, 64f)
+        g.lift()
+        g.releaseAll()
+        assertEquals(listOf("mouse-left↓", "mouse-left↑"), log)
+        assertFalse(g.holdsMouse)
+    }
+
+    @Test
+    fun virtualLeftCanTakeOverAnExistingDrag() {
+        g.applyMouse(mouse)
+        g.gestureButton("left", true)
+        g.down(1, 30f, 64f)
+        g.gestureButton("left", false)
+        assertEquals(listOf("mouse-left↓"), log)
+        g.up(1)
+        assertEquals(listOf("mouse-left↓", "mouse-left↑"), log)
+    }
+
+    @Test
+    fun wheelIsVerticalAndDensityIndependentAndNeverClicks() {
+        val scaled = GameControls(out, timers, GameGeometry(2f).apply { set(10f, 20f, 1010f, 820f) }, 16f)
+        scaled.applyMouse(mouse)
+        assertTrue(scaled.down(1, 190f, 150f))
+        scaled.move(1, 80f, 144f) // 滑入左键范围，上下抖动不到 4dp
+        timers.advance(1000)
+        assertTrue(log.isEmpty())
+        scaled.move(1, 0f, 125.5f)
+        scaled.move(1, 0f, 102f)
+        scaled.up(1, 0f, 150f) // 最后一段只在抬起时收到
+        assertEquals(listOf("wheel 61", "wheel 59", "wheel -120"), log)
+        scaled.down(1, 190f, 150f)
+        scaled.up(1)
+        assertEquals(3, log.size)
+    }
+
+    @Test
+    fun gripOnlyMovesThePanelClampsAndPersistsOnceOnRelease() {
+        g.applyMouse(mouse)
+        g.down(1, 90f, 16f)
+        g.move(1, 91f, 20f)
+        assertEquals(mouse, g.mouse)
+        g.move(1, 2000f, 2000f)
+        assertEquals(840f, g.mouseFrame!!.right, 0.001f)
+        assertEquals(390f, g.mouseFrame!!.bottom, 0.001f)
+        assertTrue(saved.isEmpty())
+        g.lift()
+        assertEquals(mouse, g.mouse)
+        g.down(2, 90f, 16f)
+        g.up(2, 2000f, 2000f)
+        assertEquals(listOf(mouse.copy(x = 1f, y = 1f)), saved)
+        geo.set(30f, 40f, 330f, 740f)
+        assertEquals(330f, g.mouseFrame!!.right, 0.001f)
+        assertEquals(740f, g.mouseFrame!!.bottom, 0.001f)
+        assertTrue(log.isEmpty())
     }
 
     @Test

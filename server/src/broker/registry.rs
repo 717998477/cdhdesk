@@ -21,6 +21,7 @@ use rand::Rng;
 use tracing::{debug, info, warn};
 
 use super::limits::{FAIL_LIMIT, SlotGuard, limiter_key, registration_key};
+use super::presence::Subscription;
 use super::relay::Session;
 use super::tokens::{Secrets, ct_eq};
 use super::{Broker, SignalTx, close};
@@ -36,7 +37,7 @@ pub(super) struct HostEntry {
     conn_id: u64,
     /// 登记完了、告诉过它控制码（[`Broker::announce`]）：之前的连接请求和控制码不存在时答得一样
     pub(super) ready: bool,
-    secrets: Secrets,
+    pub(super) secrets: Secrets,
     /// 被控端发过 [`ClientMsg::Release`]：断开后不再保留这个控制码
     pub(super) released: bool,
     name: String,
@@ -47,7 +48,7 @@ pub(super) struct HostEntry {
 }
 
 pub(super) struct Reserved {
-    secrets: Secrets,
+    pub(super) secrets: Secrets,
     until: Instant,
 }
 
@@ -306,6 +307,10 @@ impl Broker {
                 Owner::Free | Owner::Other => None,
             };
             if let Some(secrets) = secrets {
+                // 取回时换了密钥：旧凭证马上作废，不等新登记落盘并上线。
+                if secrets.prev.is_some() {
+                    self.presence_changed(r.code, None);
+                }
                 // 旧连接尚未超时（例如网络切换后立即重连）：顶替旧连接
                 if let Some(old) = hosts.remove(&r.code) {
                     old.conn
@@ -407,6 +412,7 @@ impl Broker {
         // 在通知控制端之前（并且还持有锁）发出：被控端收到的第一条消息必须是 Registered，
         // 控制端收到通知后马上发起的会话（Incoming）只能排在它后面
         let _ = tx.send(ServerMsg::Registered { code, secret });
+        self.presence_changed(code, Some((&secret, true)));
 
         // 叫醒在等这个控制码的控制端（它们的凭证是本服务器为这个控制码发的）。凭证作废了的（被控端换过密钥、
         // 控制码换了主人）重连时会收到 Revoked，而不是一直等下去
@@ -445,6 +451,7 @@ impl Broker {
         if h.released {
             return;
         }
+        self.presence_changed(code, Some((&h.secrets.cur, false)));
         self.reserved.lock().insert(
             code,
             Reserved {
@@ -462,6 +469,7 @@ impl Broker {
         let mut hosts = self.hosts.lock();
         let h = hosts.get_mut(&code).filter(|h| h.conn_id == conn_id)?;
         h.released = true;
+        self.presence_changed(code, None);
         let mut bindings = self.bindings.lock();
         bindings.retire(code);
         Some(bindings.barrier())
@@ -494,6 +502,7 @@ impl Broker {
                 cur: self.issue_secret(code),
                 prev: Some(h.secrets.cur),
             };
+            self.presence_changed(code, None);
         }
         let secrets = h.secrets;
         let mut bindings = self.bindings.lock();
@@ -525,8 +534,25 @@ impl Broker {
         };
         // 这条连接在等哪些被控端上线（最早的在前面）
         let mut waiting: Vec<u32> = Vec::new();
+        let mut subscription = Subscription::new(self, conn_id);
+        let mut next_watch = Instant::now();
         let result = async {
             while let Some(msg) = read_msg::<_, ClientMsg>(&mut recv, MAX_SIGNAL_MSG, buf).await? {
+                if let ClientMsg::WatchDevices {
+                    generation,
+                    devices,
+                } = msg
+                {
+                    // 换列表要批量验签，限制每条连接的频率；不消耗手动连接或猜码的限额。
+                    if !devices.is_empty() {
+                        if let Some(wait) = next_watch.checked_duration_since(Instant::now()) {
+                            tokio::time::sleep(wait).await;
+                        }
+                        next_watch = Instant::now() + Duration::from_millis(100);
+                    }
+                    subscription.replace(&tx, generation, devices)?;
+                    continue;
+                }
                 let ClientMsg::Connect {
                     req_id,
                     code,

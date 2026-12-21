@@ -20,6 +20,10 @@ permissions:
   contents: read
   packages: write
 
+concurrency:
+  group: custom-build-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   AIRHAND_SERVER: ${{ vars.AIRHAND_SERVER }}
   AIRHAND_SERVER_FP: ${{ vars.AIRHAND_SERVER_FP }}

@@ -523,6 +523,8 @@
 }
 .device-sub { gap: 5px; color: var(--text-2); white-space: nowrap; font-size: var(--type-caption); font-variant-numeric: tabular-nums; }
 .device-sub span:not(.ellipsis) { flex-shrink: 0; }
+.device-sub .dot.online { background: var(--good-dot); }
+.device-sub .dot.offline { background: transparent; border: 2px solid GrayText; }
 .device-pref-icon { display: inline-flex; color: var(--primary); }
 .device-preferences, .device-modes { grid-column: 1 / -1; min-width: 0; }
 .device-preferences { border-block: 1px solid var(--border); }

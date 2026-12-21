@@ -167,7 +167,7 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
         val s = session ?: return@LaunchedEffect
         var opened = false
         s.phase.collect { p ->
-            if (p is RemoteSession.Phase.Live && !opened) {
+            if (p is RemoteSession.Phase.Live && !opened && s.server == app.controller.address) {
                 opened = true
                 ctx.startActivity(Intent(ctx, SessionActivity::class.java))
             }
@@ -178,7 +178,7 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
     LaunchedEffect(terminal) {
         val s = terminal ?: return@LaunchedEffect
         s.phase.collect { p ->
-            if (p is RemoteSession.Phase.Live && !s.presented && app.terminal.value === s) {
+            if (p is RemoteSession.Phase.Live && !s.presented && app.terminal.value === s && s.server == app.controller.address) {
                 s.presented = true
                 ctx.startActivity(Intent(ctx, TerminalActivity::class.java))
             }

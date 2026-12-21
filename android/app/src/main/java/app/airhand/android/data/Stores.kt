@@ -11,6 +11,7 @@ import app.airhand.android.core.Preset
 import app.airhand.android.core.Quality
 import app.airhand.android.core.RoutePolicy
 import app.airhand.android.core.UpdateChannel
+import app.airhand.android.core.UpdateProxy
 import app.airhand.android.core.optStringOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -85,8 +86,8 @@ enum class WheelMode(val id: String) {
 }
 
 data class Settings(
-    /** 中转服务器 host:port */
-    val server: String = BuildConfig.DEFAULT_SERVER,
+    /** 主服务器 host:port，共享本机始终用它。 */
+    val server: String = BuildConfig.DEFAULT_SERVER.trim(),
     val route: RoutePolicy = RoutePolicy.AUTO,
     /** 服务器证书指纹，空字符串表示第一次连上时记下服务器的证书（[trustedFp]），之后只认它 */
     val fingerprint: String = BuildConfig.DEFAULT_SERVER_FP,
@@ -95,6 +96,9 @@ data class Settings(
     /** 没有填指纹时，第一次连上服务器时记下的指纹（Rust 的 serverTrust 事件），和记下它时的服务器地址 */
     val trustedServer: String = "",
     val trustedFp: String = "",
+    val relays: List<Relay> = emptyList(),
+    /** 远程页选中的额外服务器；空表示主服务器。 */
+    val selectedServer: String = "",
     /** 告诉对方的本机名称，空字符串表示用系统里的设备名称 */
     val deviceName: String = "",
     /** Android 12 及以下的界面语言；Android 13 起由系统保存。 */
@@ -149,6 +153,8 @@ data class Settings(
     val identity: String = "",
     /** 更新通道：正式版（默认）/ 预发布版（见 core/Update.kt） */
     val updateChannel: UpdateChannel = UpdateChannel.STABLE,
+    /** 检查和下载更新用的 HTTPS 前缀；空串表示直连。 */
+    val updateProxy: String = "",
     /** 打开 Airhand 时自动检查更新（最多 6 小时一次） */
     val checkUpdates: Boolean = true,
     /** 远程终端的字号（终端页面的 CSS 像素，[TERMINAL_FONT_MIN]..[TERMINAL_FONT_MAX]）：双指缩放、菜单里改，所有终端共用 */
@@ -171,10 +177,6 @@ data class Settings(
     /** 为现在的服务器记下的指纹（换了服务器就不算） */
     val learnedFp: String? get() = trustedFp.takeIf { it.isNotBlank() && trustedServer.trim() == server.trim() }
 
-    /** 传给 Rust 的 `trust`（`airhand_android::ctl::LinkSettings`） */
-    fun trustJson(): Any =
-        if (trustedFp.isBlank()) JSONObject.NULL else JSONObject().put("server", trustedServer).put("fp", trustedFp)
-
     fun toJson(): JSONObject = JSONObject()
         .put("server", server)
         .put("route", route.wire)
@@ -182,6 +184,8 @@ data class Settings(
         .put("token", token)
         .put("trustedServer", trustedServer)
         .put("trustedFp", trustedFp)
+        .put("relays", JSONArray(relays.map { it.toJson() }))
+        .put("selectedServer", selectedServer)
         .put("deviceName", deviceName)
         .put("language", language.tag.ifEmpty { null })
         .put("preset", (Preset.match(quality()) ?: Preset.DEFAULT).id)
@@ -208,6 +212,7 @@ data class Settings(
         .put("tipsSeen", JSONArray(tipsSeen.toList()))
         .put("identity", identity)
         .put("updateChannel", updateChannel.id)
+        .put("updateProxy", updateProxy)
         .put("checkUpdates", checkUpdates)
         .put("terminalFont", terminalFont)
         .put("terminalAutoKeyboard", terminalAutoKeyboard)
@@ -236,8 +241,12 @@ data class Settings(
             val d = Settings()
             val preset = Preset.of(o.optString("preset"))
             val tips = o.optJSONArray("tipsSeen")
+            val primary = o.optString("server", d.server).ifBlank { d.server }.trim()
+            val relays = Relay.parseList(o.optJSONArray("relays"), primary)
             return Settings(
-                server = o.optString("server", d.server).ifBlank { d.server },
+                server = primary,
+                relays = relays,
+                selectedServer = relays.firstOrNull { it.server == o.optString("selectedServer") }?.server.orEmpty(),
                 route = RoutePolicy.of(o.optStringOrNull("route")),
                 fingerprint = o.optString("fingerprint", d.fingerprint),
                 token = o.optString("token", ""),
@@ -268,6 +277,7 @@ data class Settings(
                 tipsSeen = if (tips == null) emptySet() else (0 until tips.length()).map { tips.getString(it) }.toSet(),
                 identity = o.optString("identity", ""),
                 updateChannel = UpdateChannel.of(o.optStringOrNull("updateChannel")),
+                updateProxy = UpdateProxy.normalize(o.optString("updateProxy", "")).orEmpty(),
                 checkUpdates = o.optBoolean("checkUpdates", d.checkUpdates),
                 terminalFont = o.optInt("terminalFont", d.terminalFont)
                     .takeIf { it in TERMINAL_FONT_MIN..TERMINAL_FONT_MAX } ?: d.terminalFont,
@@ -301,10 +311,9 @@ class SettingsStore(context: Context) {
         JsonFile.write(file, next.toJson().toString())
     }
 
-    /** 第一次连上服务器时记下的证书指纹（Rust 的 serverTrust 事件）。设置里填了指纹时用不到，也照样记着 */
+    /** 第一次连上服务器时记下的证书指纹（Rust 的 serverTrust 事件）。 */
     fun learnTrust(server: String, fp: String) {
-        if (server.isBlank() || fp.isBlank()) return
-        update { it.copy(trustedServer = server, trustedFp = fp) }
+        update { it.withTrust(server, fp) }
     }
 
     /** 告诉对方的本机名称 */
@@ -341,6 +350,9 @@ class SettingsStore(context: Context) {
     }
 }
 
+/** 同一个控制码在不同中转服务器上是不同设备。只在本机存储用，协议里仍然传六位码。 */
+fun deviceKey(server: String, code: String) = "${server.trim().lowercase()}/$code"
+
 /** 连接过的设备 */
 data class SavedDevice(
     /** 6 位控制码 */
@@ -360,10 +372,14 @@ data class SavedDevice(
     val autoPrivacy: Boolean = false,
     /** 新建远程控制会话时请求静音对方的默认输出。 */
     val autoHostMute: Boolean = false,
+    val server: String = "",
 ) {
+    val id get() = deviceKey(server, code)
+
     fun title(): String = alias?.takeIf { it.isNotBlank() } ?: hostName.takeIf { it.isNotBlank() } ?: ""
 
     fun toJson(): JSONObject = JSONObject()
+        .put("server", server)
         .put("code", code)
         .put("alias", alias ?: JSONObject.NULL)
         .put("hostName", hostName)
@@ -378,6 +394,7 @@ data class SavedDevice(
     companion object {
         fun parse(o: JSONObject) = SavedDevice(
             code = o.getString("code"),
+            server = o.optString("server").trim(),
             alias = o.optStringOrNull("alias"),
             hostName = o.optString("hostName"),
             hostOs = o.optString("hostOs"),
@@ -391,13 +408,22 @@ data class SavedDevice(
     }
 }
 
-class DeviceStore(context: Context) {
-    private val file = File(context.filesDir, "devices.json")
-    private val _flow = MutableStateFlow(load())
+class DeviceStore internal constructor(primary: String, text: String?, private val write: (String) -> Unit) {
+    constructor(context: Context, primary: String) : this(primary, File(context.filesDir, "devices.json"))
+    private constructor(primary: String, file: File) : this(primary, JsonFile.read(file), { JsonFile.write(file, it) })
+
+    private val _flow = MutableStateFlow(load(text))
     val flow: StateFlow<List<SavedDevice>> = _flow.asStateFlow()
 
-    private fun load(): List<SavedDevice> {
-        val text = JsonFile.read(file) ?: return emptyList()
+    init {
+        // 更换主服务器前就固定旧设备的归属，不能把重连凭证发送给新服务器。
+        if (_flow.value.any { it.server.isEmpty() }) {
+            set(_flow.value.map { if (it.server.isEmpty()) it.copy(server = primary) else it })
+        }
+    }
+
+    private fun load(text: String?): List<SavedDevice> {
+        if (text == null) return emptyList()
         return runCatching {
             val a = JSONArray(text)
             (0 until a.length()).mapNotNull { runCatching { SavedDevice.parse(a.getJSONObject(it)) }.getOrNull() }
@@ -406,53 +432,59 @@ class DeviceStore(context: Context) {
 
     @Synchronized
     private fun set(list: List<SavedDevice>) {
-        val sorted = list.sortedByDescending { it.lastUsed }.take(MAX)
+        val counts = mutableMapOf<String, Int>()
+        val sorted = list.sortedByDescending { it.lastUsed }.distinctBy { it.id }.filter {
+            val server = it.server.lowercase()
+            val count = counts.getOrDefault(server, 0) + 1
+            counts[server] = count
+            count <= MAX
+        }
         _flow.value = sorted
-        JsonFile.write(file, JSONArray(sorted.map { it.toJson() }).toString())
+        write(JSONArray(sorted.map { it.toJson() }).toString())
     }
 
-    fun get(code: String): SavedDevice? = _flow.value.firstOrNull { it.code == code }
+    fun get(id: String): SavedDevice? = _flow.value.firstOrNull { it.id == id }
 
     /** 连上了：记下（或者更新）这台设备。`hostKey` 是这次确认过的对方公钥（第一次连上、或者用户信任了新的身份） */
     @Synchronized
-    fun connected(code: String, hostName: String, hostOs: String, resume: String, hostKey: String?) {
-        val old = get(code)
-        val d = (old ?: SavedDevice(code)).copy(
+    fun connected(server: String, code: String, hostName: String, hostOs: String, resume: String, hostKey: String?) {
+        val old = get(deviceKey(server, code))
+        val d = (old ?: SavedDevice(code, server = server)).copy(
             hostName = hostName.ifBlank { old?.hostName ?: "" },
             hostOs = hostOs.ifBlank { old?.hostOs ?: "" },
             resume = resume,
             lastUsed = System.currentTimeMillis(),
             hostKey = hostKey?.takeIf { it.isNotBlank() } ?: old?.hostKey,
         )
-        set(_flow.value.filter { it.code != code } + d)
+        restore(d)
     }
 
     @Synchronized
-    fun rename(code: String, alias: String?) {
-        set(_flow.value.map { if (it.code == code) it.copy(alias = alias?.trim()?.ifEmpty { null }) else it })
+    fun rename(id: String, alias: String?) {
+        set(_flow.value.map { if (it.id == id) it.copy(alias = alias?.trim()?.ifEmpty { null }) else it })
     }
 
     @Synchronized
-    fun setSwapCtrlCommand(code: String, on: Boolean) {
-        set(_flow.value.map { if (it.code == code) it.copy(swapCtrlCommand = on) else it })
+    fun setSwapCtrlCommand(id: String, on: Boolean) {
+        set(_flow.value.map { if (it.id == id) it.copy(swapCtrlCommand = on) else it })
     }
 
     @Synchronized
-    fun setAutoPrivacy(code: String, on: Boolean) {
-        set(_flow.value.map { if (it.code == code) it.copy(autoPrivacy = on) else it })
+    fun setAutoPrivacy(id: String, on: Boolean) {
+        set(_flow.value.map { if (it.id == id) it.copy(autoPrivacy = on) else it })
     }
 
     @Synchronized
-    fun setAutoHostMute(code: String, on: Boolean) {
-        set(_flow.value.map { if (it.code == code) it.copy(autoHostMute = on) else it })
+    fun setAutoHostMute(id: String, on: Boolean) {
+        set(_flow.value.map { if (it.id == id) it.copy(autoHostMute = on) else it })
     }
 
     @Synchronized
-    fun delete(code: String) = set(_flow.value.filter { it.code != code })
+    fun delete(id: String) = set(_flow.value.filter { it.id != id })
 
     /** 撤销删除 */
     @Synchronized
-    fun restore(d: SavedDevice) = set(_flow.value.filter { it.code != d.code } + d)
+    fun restore(d: SavedDevice) = set(_flow.value.filter { it.id != d.id } + d)
 
     @Synchronized
     fun clear() = set(emptyList())

@@ -148,6 +148,9 @@ pub(crate) fn hardware_adapters() -> Result<Vec<(String, IDXGIAdapter1)>> {
 pub struct GpuFrame {
     source: Arc<D3dSource>,
     texture: ID3D11Texture2D,
+    // RIV 可能保留纹理作下一帧或无损桌面的参考。COM 引用不会阻止采集池写入。
+    #[cfg(target_arch = "x86_64")]
+    lease: Arc<()>,
     width: u32,
     height: u32,
     rotation: Rotation,
@@ -162,6 +165,8 @@ impl GpuFrame {
     pub(crate) fn new(source: Arc<D3dSource>, w: u32, h: u32, rotation: Rotation) -> Result<Self> {
         Ok(Self {
             texture: Self::allocate(&source, w, h, 0)?,
+            #[cfg(target_arch = "x86_64")]
+            lease: Arc::new(()),
             source,
             width: w,
             height: h,
@@ -208,6 +213,16 @@ impl GpuFrame {
 
     pub fn texture(&self) -> &ID3D11Texture2D {
         &self.texture
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    pub(crate) fn lease(&self) -> Arc<()> {
+        self.lease.clone()
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    pub(crate) fn leased(&self) -> bool {
+        Arc::strong_count(&self.lease) > 1
     }
 
     /// 纹理的尺寸（没有旋转的）

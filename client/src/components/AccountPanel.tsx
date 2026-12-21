@@ -123,7 +123,9 @@ export function AccountDevices() {
 
   const open = (d: AccountDevice) => {
     // 同账号的设备带着它报上来的配对码连：对方直接放行，不再弹"输入配对码"
-    void openSession(d.code, presetSettings(preset, bestCodec(decoders)), { pairing: d.pairing ?? undefined });
+    const codec = bestCodec(decoders);
+    if (!codec) return;
+    void openSession(d.code, presetSettings(preset, codec), { pairing: d.pairing ?? undefined });
   };
 
   /**

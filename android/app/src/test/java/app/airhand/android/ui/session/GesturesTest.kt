@@ -95,6 +95,31 @@ class GesturesTest {
     }
 
     @Test
+    fun holdingAVirtualButtonMakesTheOtherFingerMoveOnly() {
+        for (mode in listOf(Gestures.Mode.TRACKPAD, Gestures.Mode.TOUCH)) {
+            g.mode = mode
+            g.virtualButtonHeld = true
+            g.down(p(100f, 100f), 0)
+            timers.advance(600)
+            g.move(listOf(p(160f, 120f)), 600)
+            g.virtualButtonHeld = false
+            g.up(p(160f, 120f), 650)
+            assertTrue(log.any { it.startsWith("move ") })
+            // 两根手指的按下、松开顺序相反也不能误点
+            g.down(p(200f, 100f), 700)
+            g.virtualButtonHeld = true
+            g.virtualButtonHeld = false
+            g.up(p(200f, 100f), 730)
+            assertTrue("$mode: $log", buttons().isEmpty())
+            assertEquals(0, haptics)
+            g.down(p(200f, 100f), 800)
+            g.up(p(200f, 100f), 850)
+            assertEquals(listOf("left down", "left up"), buttons())
+            log.clear()
+        }
+    }
+
+    @Test
     fun trackpadSlideMovesThePointerRelatively() {
         g.mode = Gestures.Mode.TRACKPAD
         g.down(p(100f, 100f), 0)

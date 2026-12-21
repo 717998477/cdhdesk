@@ -5,6 +5,8 @@ FROM node:22-bookworm-slim AS ui
 WORKDIR /ui
 COPY client/package.json client/package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
+COPY client/scripts/build-riv-web.mjs ./scripts/
+COPY client/src-tauri/Cargo.lock ./src-tauri/
 COPY client/index.html client/vite.config.ts client/tsconfig.json ./
 COPY client/public ./public
 COPY client/src ./src

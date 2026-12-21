@@ -45,9 +45,10 @@ test("编码格式优先级：AV1 > HEVC > H.264，取双方都支持的里最�
   assert.equal(bestCodec(["h264", "h265", "av1"], ["h264", "h265"]), "h265");
   assert.equal(bestCodec(["h264", "av1"], ["h264", "h265", "av1"]), "av1");
   assert.equal(bestCodec(["h264", "av1"], ["h264", "h265"]), "h264");
-  // H.264 双方都一定支持
-  assert.equal(bestCodec([], []), "h264");
-  assert.ok(codecUsable("h264", [], []));
+  assert.equal(bestCodec([], []), null);
+  assert.equal(bestCodec(["av1"], ["h264"]), null);
+  assert.ok(!codecUsable("h264", [], ["h264"]));
+  assert.ok(!codecUsable("h264", ["h264"], []));
   assert.ok(!codecUsable("av1", ["h264", "av1"], ["h264", "h265"]));
   assert.ok(codecUsable("h265", ["h264", "h265"], ["h264", "h265"]));
 });
@@ -56,11 +57,24 @@ test("原生和 WebCodecs 的能力分开保存，选择偏好时合并、过滤
   const support = decoderSupport(["h265"], ["av1", "av1", "unknown", "h264"]);
   assert.deepEqual(support.decoders, ["av1", "h265", "h264"]);
   assert.deepEqual(support.nativeDecoders, ["av1", "h264"]);
-  assert.deepEqual(support.webDecoders, ["h265", "h264"]);
+  assert.deepEqual(support.webDecoders, ["h265"]);
   assert.equal(bestCodec(support.decoders), "av1");
   assert.equal(bestCodec(support.webDecoders), "h265");
-  assert.deepEqual(decoderSupport([], undefined).decoders, ["h264"]);
+  assert.deepEqual(decoderSupport([], undefined).decoders, []);
   assert.deepEqual(decoderSupport([], true).nativeDecoders, []);
+});
+
+test("RIV：不交给 Metal，没有普通视频交集时可单独使用无损桌面", () => {
+  const { webDecoders, nativeDecoders } = decoderSupport(["riv"], ["riv"]);
+  assert.deepEqual(nativeDecoders, []);
+  assert.ok(!codecUsable("riv", webDecoders));
+  assert.ok(!codecUsable("riv", ["h264"], ["riv"]));
+  assert.ok(!codecUsable("riv", webDecoders, ["av1"]));
+  assert.ok(codecUsable("riv", webDecoders, ["riv"]));
+  assert.equal(bestCodec(webDecoders, ["riv"]), "riv");
+  assert.equal(bestCodec(["av1", "riv"], ["h264", "riv"]), "riv");
+  assert.equal(bestCodec(["h264", "riv"], ["h264", "riv"]), "h264");
+  assert.equal(bestCodec(webDecoders, ["h264"]), null);
 });
 
 test("真彩：单独探测 AV1 High，不要求硬件 AV1，也不自动启用", async (t) => {
@@ -74,11 +88,11 @@ test("真彩：单独探测 AV1 High，不要求硬件 AV1，也不自动启用"
   } as any;
   assert.equal(codecString("av1High", new Uint8Array()), high);
   const support = decoderSupport(await supportedWebDecoders(), ["av1High"]);
-  assert.deepEqual(support.webDecoders, ["h264", "av1High"]);
+  assert.deepEqual(support.webDecoders, ["av1High"]);
   assert.deepEqual(support.nativeDecoders, []);
   assert.ok(!codecUsable("av1High", support.decoders));
   assert.ok(codecUsable("av1High", support.decoders, ["av1High"]));
   assert.ok(!codecUsable("av1High", support.decoders, ["av1"]));
   assert.ok(!codecUsable("av1High", ["av1"], ["av1High"]));
-  assert.equal(bestCodec(support.decoders, ["av1High", "h264"]), "h264");
+  assert.equal(bestCodec(support.decoders, ["av1High", "h264"]), null);
 });

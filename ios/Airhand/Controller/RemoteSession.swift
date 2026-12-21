@@ -52,6 +52,8 @@ final class RemoteSession {
     }
 
     let code: String
+    var server: String { client.address }
+    var deviceId: String { deviceKey(server, code) }
     private(set) var phase: Phase = .connecting
     var hostName: String
     private(set) var hostOs: String
@@ -157,17 +159,18 @@ final class RemoteSession {
     @ObservationIgnored private var grantOs = ""
     @ObservationIgnored var onClipboardFiles: ((Int64, [JSON]) -> Void)?
 
-    init(app: AppModel, code: String, resume: String?, hostKey: String?, pairing: String?, viewOnly: Bool,
+    init(app: AppModel, code: String, forgetKey: Bool, pairing: String?, viewOnly: Bool,
          extensionSize: ExtensionResolution?) {
         requestedViewOnly = viewOnly
         self.extensionSize = extensionSize
         self.app = app
-        self.client = app.controller
+        let client = app.controller
+        self.client = client
         self.code = code
-        self.resume = resume
-        self.hostKey = hostKey
         self.pairing = pairing
-        saved = app.devices.get(code)
+        saved = app.devices.get(deviceKey(client.address, code))
+        resume = saved?.resume.isEmpty == false ? saved?.resume : nil
+        hostKey = forgetKey ? nil : saved?.hostKey
         hostName = saved?.title ?? Code.format(code)
         hostOs = saved?.hostOs ?? ""
         audioOn = app.settings.audio
@@ -366,7 +369,11 @@ final class RemoteSession {
     }
 
     private func onHello() {
-        app?.devices.connected(code: code, name: grantName, os: grantOs, resume: resume ?? "", hostKey: hostKey)
+        main { [grantName, grantOs, resume, hostKey] in
+            guard let app = self.app, app.session === self else { return }
+            app.devices.connected(server: self.server, code: self.code, name: grantName,
+                                  os: grantOs, resume: resume ?? "", hostKey: hostKey)
+        }
         connectedOnce = true
         setPhase(.live)
     }

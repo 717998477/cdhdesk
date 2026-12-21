@@ -81,6 +81,7 @@ import app.airhand.android.data.AppLanguage
 import app.airhand.android.data.SavedDevice
 import app.airhand.android.core.RoutePolicy
 import app.airhand.android.data.SettingsStore
+import app.airhand.android.data.withRelay
 import app.airhand.android.ui.AirhandActivity
 import app.airhand.android.ui.EditTextDialog
 import app.airhand.android.ui.Logo
@@ -88,6 +89,7 @@ import app.airhand.android.ui.Messages
 import app.airhand.android.ui.OsAvatar
 import app.airhand.android.ui.PROJECT_URL
 import app.airhand.android.ui.ServerPill
+import app.airhand.android.ui.UpdateProxyDialog
 import app.airhand.android.ui.languageName
 import app.airhand.android.ui.openProjectPage
 import app.airhand.android.ui.phone.validServer
@@ -96,6 +98,7 @@ import app.airhand.android.ui.session.SessionActivity
 import app.airhand.android.ui.theme.AirhandTheme
 import app.airhand.android.ui.theme.Brand
 import app.airhand.android.ui.theme.Mono
+import app.airhand.android.ui.updateProxyName
 import kotlinx.coroutines.delay
 
 /**
@@ -126,8 +129,10 @@ class TvActivity : AirhandActivity() {
 private fun TvHome(onSettings: () -> Unit) {
     val app = AirhandApp.instance
     val ctx = LocalContext.current
-    val server by app.controller.server.collectAsState()
-    val devices by app.devices.flow.collectAsState()
+    val client = app.controller
+    val server by androidx.compose.runtime.key(client) { client.server.collectAsState() }
+    val presence by androidx.compose.runtime.key(client) { client.devicePresence.collectAsState() }
+    val devices = app.devices.flow.collectAsState().value.filter { it.server.equals(client.address, true) }
     val session by app.session.collectAsState()
     val phase = session?.phase?.collectAsState()?.value
     var code by remember { mutableStateOf("") }
@@ -203,7 +208,7 @@ private fun TvHome(onSettings: () -> Unit) {
         val rest = devices.filter { it.code != d.code }
         // 正在连接 / 等它上线：先停下（不然连上时又会被记进来）
         if (session?.code == d.code) app.endSession()
-        app.devices.delete(d.code)
+        app.devices.delete(d.id)
         cardFocus.remove(d.code)
         refocus = rest.getOrNull(i.coerceIn(0, (rest.size - 1).coerceAtLeast(0)))?.code ?: ""
     }
@@ -332,6 +337,7 @@ private fun TvHome(onSettings: () -> Unit) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         TvDeviceCard(
                             d,
+                            online = presence[d.code],
                             waiting = waitingCode == d.code,
                             connecting = busy && session?.code == d.code,
                             modifier = Modifier.weight(1f).focusRequester(focus),
@@ -382,6 +388,7 @@ private fun TvHome(onSettings: () -> Unit) {
 @Composable
 private fun TvDeviceCard(
     d: SavedDevice,
+    online: Boolean?,
     waiting: Boolean,
     connecting: Boolean,
     modifier: Modifier = Modifier,
@@ -424,7 +431,7 @@ private fun TvDeviceCard(
             .padding(16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        OsAvatar(d.hostOs, 52.dp)
+        OsAvatar(d.hostOs, 52.dp, online = if (waiting || connecting) null else online)
         Spacer(Modifier.width(16.dp))
         Column(Modifier.weight(1f)) {
             Text(d.title().ifBlank { Code.format(d.code) }, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -506,7 +513,11 @@ private fun TvSettings(onBack: () -> Unit) {
     val currentLanguage by rememberAppLanguage()
     var language by remember(currentLanguage) { mutableStateOf(currentLanguage) }
     val defaultName = remember { SettingsStore.defaultDeviceName(app) }
-    fun serverError(v: String) = if (validServer(v)) null else ctx.getString(R.string.server_address_invalid)
+    fun serverError(v: String) = when {
+        !validServer(v) -> ctx.getString(R.string.server_address_invalid)
+        s.relays.any { it.server.equals(v.trim(), true) } -> ctx.getString(R.string.server_duplicate)
+        else -> null
+    }
     fun fpError(v: String) = Native.checkFingerprint(v)?.let { ctx.getString(R.string.fingerprint_invalid) }
     fun tokenError(v: String) = v.trim().takeIf { it.isNotEmpty() && it.length !in 4..128 }?.let { ctx.getString(R.string.token_invalid) }
     // 从首页的「发现新版本」进入时直接选中更新；后台检查稍后完成时不要抢焦点。
@@ -582,16 +593,10 @@ private fun TvSettings(onBack: () -> Unit) {
                 wide = true,
             ) {
                 app.updateSettings {
-                    // 改了指纹：第一次连接时记下的那个也不要了（清空指纹 = 下次连接时重新记）
-                    val reset = fp.trim() != it.fingerprint
-                    it.copy(
-                        server = server.trim(),
+                    it.withRelay(it.server, server, fp).copy(
                         route = route,
-                        fingerprint = fp.trim(),
                         token = token.trim(),
                         deviceName = name.trim(),
-                        trustedServer = if (reset) "" else it.trustedServer,
-                        trustedFp = if (reset) "" else it.trustedFp,
                     )
                 }
                 if (language != currentLanguage) app.language = language
@@ -678,6 +683,9 @@ private fun TvUpdate(actionModifier: Modifier) {
     val state by updater.state.collectAsState()
     val s by app.settings.flow.collectAsState()
     val release = state.release
+    val editable = state !is UpdateState.Downloading && state !is UpdateState.Installing
+    var proxyDialog by remember { mutableStateOf(false) }
+    if (proxyDialog) UpdateProxyDialog(s.updateProxy) { proxyDialog = false }
     Spacer(Modifier.height(24.dp))
     Text(stringResource(R.string.update_title), style = MaterialTheme.typography.titleLarge)
     Spacer(Modifier.height(8.dp))
@@ -694,9 +702,14 @@ private fun TvUpdate(actionModifier: Modifier) {
             if (release != null || state is UpdateState.Installing) updater.install(ctx) else updater.check()
         }
         val channel = if (s.updateChannel == UpdateChannel.STABLE) R.string.update_channel_stable else R.string.update_channel_prerelease
-        TvKey("${stringResource(R.string.update_channel)}: ${stringResource(channel)}", wide = true) {
+        TvKey("${stringResource(R.string.update_channel)}: ${stringResource(channel)}", wide = true, enabled = editable) {
             app.updateSettings {
                 it.copy(updateChannel = if (it.updateChannel == UpdateChannel.STABLE) UpdateChannel.PRERELEASE else UpdateChannel.STABLE)
+            }
+        }
+        if (updater.supportsProxy) {
+            TvKey("${stringResource(R.string.update_proxy)}: ${updateProxyName(s.updateProxy)}", wide = true, enabled = editable) {
+                proxyDialog = true
             }
         }
         TvKey("${stringResource(R.string.update_auto)}: ${stringResource(if (s.checkUpdates) R.string.on else R.string.off)}", wide = true) {

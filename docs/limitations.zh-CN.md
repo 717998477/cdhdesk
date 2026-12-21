@@ -51,6 +51,7 @@
 ## Linux
 
 - **Wayland** 默认每次连接都要本机授权。门户采集需要 PipeWire 和 ScreenCast，键鼠还需 RemoteDesktop。记住授权需要 ScreenCast v4 或 RemoteDesktop v2 及后端支持，不能保证不再弹窗。可选的[原生 wlr](usage.zh-CN.md#被控端默认) 需要 `zwlr_screencopy_manager_v1` 和可用的 `wl_shm` 格式；鼠标和键盘分别需要 `zwlr_virtual_pointer_manager_v1` 和 `zwp_virtual_keyboard_manager_v1`。无法检测光标隐藏，需要相对移动时请用游戏模式。剪贴板同步仍依赖 XWayland。见[运行依赖](building.zh-CN.md#依赖)。
+- **Wayland 输入**：旧门户不支持 EIS 或缺少屏幕映射标识时，缩放可能导致鼠标无法到达屏幕边缘，可切换到[游戏模式](usage.zh-CN.md#鼠标)使用相对移动。若桌面支持 EIS 但不支持 `ei_text`，作为键盘输入发送的文本必须能用被控端当前键盘布局打出；含不支持字符的片段不会输入。中文等文字可改用剪贴板同步后粘贴。
 - 被控端硬件编码基于系统 GStreamer（`gstreamer1.0-plugins-bad`，已是安装包的既有依赖），支持 **VA-API**（`va` 插件：Intel / AMD）和 **NVENC**（`nvcodec` 插件：NVIDIA）的 H.264 / HEVC / AV1 编码（VA-API 的 AV1 需要 GStreamer 1.24+ 与支持 AV1 硬件编码的显卡驱动；NVENC 的 AV1 需要 GStreamer 1.26+）。画面先在 CPU 转为 NV12 再上传编码（尚无 GPU 零拷贝）；缺少兼容驱动或硬件编码插件时自动回退到 OpenH264 软件编码。双显卡机器默认优先使用正在驱动显示器的那一侧显卡，且当驱动显示器的 VA-API 核显已提供硬件编码能力时不再探测次选 NVENC；可在 `config.toml` 中设置 `hw_encoder = "auto" | "vaapi" | "nvenc" | "software"`（以及 `vaapi_device = "/dev/dri/renderD128"`，修改后需重启 Airhand），或用环境变量 `AIRHAND_HW_ENCODER` / `AIRHAND_VAAPI_DEVICE` 覆盖（NVENC 需要 NVIDIA 闭源驱动）。在支持动态码率重配的显卡与驱动上，NVENC 运行时调整码率不产生关键帧（只有码率持续变成 VBV 缓冲所按码率的两倍以上或一半以下时，才按新码率重设 VBV，出一个关键帧）；VA-API 在码率持续变化时会重启 GOP（产生关键帧），且最大 GOP 长度为 1024 帧，GStreamer 的 VA 编码器码率控制缓冲最少是半秒的峰值码率，单帧（关键帧、场景切换）可能比 NVENC 的大
 - 锁屏无法操作（屏保程序会独占键鼠）
 - 接收对方复制的文件要 FUSE（`fusermount3` 和 `/dev/fuse`）：没有的话（例如在容器里）文字和位图仍能同步，但不能粘贴文件。剪贴板用的是 X11 的 CLIPBOARD，原生 Wayland 程序要经 XWayland 才看得到

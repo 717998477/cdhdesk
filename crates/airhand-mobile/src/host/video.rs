@@ -402,7 +402,7 @@ fn starts_with_parameter_set(data: &[u8], codec: Codec) -> bool {
         Codec::H264 => h & 0x1f == 7,                      // SPS
         Codec::H265 => matches!((h >> 1) & 0x3f, 32 | 33), // VPS / SPS
         // AV1 的关键帧自带 Sequence Header；不认识的格式不会走到这里（Kotlin 只编认识的格式）
-        Codec::AV1 | Codec::AV1High | Codec::Unknown(_) => true,
+        Codec::AV1 | Codec::AV1High | Codec::Riv | Codec::Unknown(_) => true,
     }
 }
 

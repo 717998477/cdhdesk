@@ -44,6 +44,21 @@ class GameLayoutsTest {
     }
 
     @Test
+    fun virtualMouseIsPerDeviceAndOptionalForOldLayouts() {
+        val mouse = VirtualMouse(true, 0.2f, 1f, 120, 55)
+        val data = GameData(listOf(sample), mapOf("relay/1" to DeviceGame(mouse = mouse), "relay/2" to DeviceGame(true, "abc")))
+        val json = JSONObject(data.toJson().toString())
+        json.getJSONArray("devices").getJSONObject(1).remove("mouse")
+        val back = GameData.parse(json)
+        assertEquals(data, back)
+        assertFalse(back.isOn("relay/1"))
+        assertFalse(back.mouseFor("relay/2").enabled)
+        assertFalse(back.mouseFor("other/1").enabled)
+        val broken = JSONObject("""{"enabled":true,"x":-2,"y":3,"size":0,"opacity":200}""")
+        assertEquals(VirtualMouse(true, 0f, 1f, 80, 100), VirtualMouse.parse(broken))
+    }
+
+    @Test
     fun deviceFallsBackToTheFirstLayout() {
         val d = GameData(listOf(sample, sample.copy(id = "def")), mapOf("1" to DeviceGame(true, "gone")))
         assertEquals("abc", d.layoutFor("1")?.id)

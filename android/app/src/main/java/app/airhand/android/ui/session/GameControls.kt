@@ -11,6 +11,7 @@ import app.airhand.android.data.GameLayout
 import app.airhand.android.data.GameStick
 import app.airhand.android.data.KeyMode
 import app.airhand.android.data.PadStick
+import app.airhand.android.data.VirtualMouse
 import kotlin.math.hypot
 
 /**
@@ -98,6 +99,7 @@ class GameControls(
         fun key(code: String, down: Boolean)
         fun button(button: String, down: Boolean)
         fun wheel(dy: Int)
+        fun mouseMoved(mouse: VirtualMouse)
 
         /** 转视角：手指移动了多少（视图像素），由接收方乘上灵敏度、换算成被控端的移动量 */
         fun look(dx: Float, dy: Float)
@@ -118,6 +120,29 @@ class GameControls(
             field = v
             out.changed()
         }
+
+    /** 虚拟鼠标不需要开游戏按键；按键计数、手指分流和中断时松键与游戏方案共用。 */
+    var mouse: VirtualMouse? = null
+        private set
+    val active: Boolean get() = layout != null || mouse != null
+    val mouseFrame: MouseFrame? get() = mouse?.let { MouseFrame(geo, it) }
+
+    fun applyMouse(settings: VirtualMouse?) {
+        val next = settings?.takeIf { it.enabled }
+        if (mouse == next) return
+        releaseAll()
+        mouse = next
+        out.changed()
+    }
+
+    fun pressed(part: MousePart) = touches.values.any { it is MouseTouch && it.part == part }
+
+    /** 也可能先用触屏开始拖动，再按虚拟左键。两处都松开才结束拖动。 */
+    fun gestureButton(button: String, down: Boolean) {
+        if (mouse == null) return out.button(button, down)
+        val token = GameBind.mouse(button)
+        if (down) press(token) else release(token)
+    }
 
     private class KeyTouch(val key: GameKey, val x0: Float, val y0: Float) {
         var looking = false
@@ -176,8 +201,24 @@ class GameControls(
 
     /** 一个手指按下。落在按钮上就归这里（返回 true），否则交给手势 */
     fun down(pointer: Int, x: Float, y: Float): Boolean {
-        val l = layout ?: return false
         if (!geo.ready || pointer in touches) return false
+        val frame = mouseFrame
+        val part = frame?.hit(x, y)
+        if (part != null) {
+            // 滚轮和把手只跟随第一个手指；后来的手指也不能点到下面的画面。
+            if (part.bind == null && pressed(part)) {
+                touches[pointer] = Unit
+                return true
+            }
+            touches[pointer] = MouseTouch(frame, part, x, y)
+            part.bind?.let {
+                press(it)
+                if (layout?.haptics != false) out.haptic()
+            }
+            out.changed()
+            return true
+        }
+        val l = layout ?: return false
         val c = geo.hit(l.controls, x, y, ::slack) ?: return false
         // 摇杆同时只认一个手指：第二个手指照常操作画面
         if (c is GameStick && touches.values.any { it is StickTouch && it.stick.id == c.id }) return false
@@ -211,6 +252,16 @@ class GameControls(
 
     fun move(pointer: Int, x: Float, y: Float) {
         when (val t = touches[pointer]) {
+            is MouseTouch -> when (t.part) {
+                MousePart.GRIP -> t.drag(x, y, slop)?.let {
+                    if (it != mouse) {
+                        mouse = it
+                        out.changed()
+                    }
+                }
+                MousePart.WHEEL -> t.scroll(y, geo.density).takeIf { it != 0 }?.let(out::wheel)
+                else -> {}
+            }
             is StickTouch -> if (t.x != x || t.y != y) {
                 steer(t, x, y)
                 out.changed()
@@ -230,9 +281,15 @@ class GameControls(
     }
 
     /** 一个手指抬起。返回它是不是归这里的 */
-    fun up(pointer: Int): Boolean {
+    fun up(pointer: Int, x: Float? = null, y: Float? = null): Boolean {
+        if (touches[pointer] is MouseTouch && x != null && y != null) move(pointer, x, y)
         val t = touches.remove(pointer) ?: return false
-        endTouch(t)
+        if (t is MouseTouch && t.part == MousePart.GRIP) {
+            // 只在松手时保存一次。触摸被打断走 endTouch，撤销本次移动。
+            mouse?.takeIf { it != t.frame.mouse }?.let(out::mouseMoved)
+        } else {
+            endTouch(t)
+        }
         out.changed()
         return true
     }
@@ -261,6 +318,10 @@ class GameControls(
 
     private fun endTouch(t: Any) {
         when (t) {
+            is MouseTouch -> {
+                t.part.bind?.let(::release)
+                if (t.part == MousePart.GRIP) mouse = t.frame.mouse
+            }
             is KeyTouch -> {
                 timers.cancel(t.repeat)
                 t.repeat = null

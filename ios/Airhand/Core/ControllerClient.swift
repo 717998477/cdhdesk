@@ -6,13 +6,16 @@ import UIKit
 /// 掉线后 Rust 那边自动重连。应用退到后台、也没有会话一段时间后断开，省电。
 @Observable
 final class ControllerClient {
+    let address: String
     private(set) var server: ServerState = .connecting
+    private(set) var deviceWatch: DeviceWatch
     /// 设置不完整（没有服务器地址）等启动失败的原因
     private(set) var startError: String?
 
     @ObservationIgnored private let lock = NSLock()
     @ObservationIgnored private var _handle: Int64 = 0
     @ObservationIgnored private var foreground = false
+    @ObservationIgnored private var disposed = false
     @ObservationIgnored private var users = 0
     @ObservationIgnored private var stopWork: DispatchWorkItem?
     @ObservationIgnored private let settings: () -> AppSettings
@@ -20,7 +23,9 @@ final class ControllerClient {
     @ObservationIgnored private var hostOnlineHandlers: [UUID: (String) -> Void] = [:]
     @ObservationIgnored private var serverHandlers: [UUID: (ServerState) -> Void] = [:]
 
-    init(settings: @escaping () -> AppSettings, learnTrust: @escaping (String, String) -> Void) {
+    init(address: String, settings: @escaping () -> AppSettings, learnTrust: @escaping (String, String) -> Void) {
+        self.address = address
+        deviceWatch = DeviceWatch(server: address)
         self.settings = settings
         self.learnTrust = learnTrust
     }
@@ -31,6 +36,17 @@ final class ControllerClient {
     /// 当前的服务器状态（任意线程）
     @ObservationIgnored private var _state: ServerState = .connecting
     var state: ServerState { lock.lock(); defer { lock.unlock() }; return _state }
+
+    /// 在主队列按顺序更新 Rust 本地订阅；不等网络，快照从事件队列返回。
+    func watchDevices(_ devices: [SavedDevice]) {
+        sendWatch(deviceWatch.replace(devices))
+    }
+
+    private func sendWatch(_ command: JSON?) {
+        guard let command else { return }
+        let h = handle
+        if h != 0 { _ = Native.ctlCall(h, Json.string(command)) }
+    }
 
     func onHostOnline(_ f: @escaping (String) -> Void) -> UUID {
         let id = UUID()
@@ -72,11 +88,11 @@ final class ControllerClient {
         DispatchQueue.main.async { self.scheduleStop() }
     }
 
-    /// 服务器设置变了：用新设置重新连接（正在进行的会话会断开）
-    func restart() {
+    /// 被删除或改过信任设置的连接不能再让旧会话启动。
+    func dispose() {
+        lock.lock(); disposed = true; lock.unlock()
+        stopWork?.cancel()
         stop()
-        lock.lock(); let need = foreground || users > 0; lock.unlock()
-        if need { start() }
     }
 
     private func scheduleStop() {
@@ -94,15 +110,15 @@ final class ControllerClient {
 
     private func start() {
         lock.lock()
-        if _handle != 0 { lock.unlock(); return }
+        if disposed || _handle != 0 { lock.unlock(); return }
         let s = settings()
-        guard !s.server.trimmingCharacters(in: .whitespaces).isEmpty else {
+        guard let relay = s.relay(address), !address.isEmpty else {
             lock.unlock()
             setState(.disconnected(Problem(kind: "failed", detail: L.t("server_not_set"))), error: L.t("server_not_set"))
             return
         }
         let cfg: JSON = [
-            "server": s.server, "fingerprint": s.fingerprint, "trust": s.trustJson,
+            "server": relay.server, "fingerprint": relay.fingerprint, "trust": relay.trustJson,
             "name": AppModel.deviceName(s), "os": AppModel.osName, "identity": IdentityStore.load() ?? NSNull(),
         ]
         do {
@@ -110,7 +126,7 @@ final class ControllerClient {
             _handle = h
             _state = .connecting
             lock.unlock()
-            setState(.connecting, error: nil)
+            setState(.connecting, error: nil, handle: h)
             let t = Thread { [weak self] in self?.pump(h) }
             t.name = "airhand-ctl-events"
             t.start()
@@ -130,18 +146,25 @@ final class ControllerClient {
         if h != 0 {
             DispatchQueue.global().async { Native.ctlStop(h) }
         }
-        DispatchQueue.main.async { self.server = .connecting }
+        DispatchQueue.main.async {
+            guard self.handle == 0 else { return }
+            self.server = .connecting
+            _ = self.deviceWatch.setConnected(false)
+        }
     }
 
-    private func setState(_ s: ServerState, error: String?) {
+    private func setState(_ s: ServerState, error: String?, handle h: Int64 = 0) {
         lock.lock()
+        guard _handle == h else { lock.unlock(); return }
         _state = s
         let handlers = Array(serverHandlers.values)
         lock.unlock()
         handlers.forEach { $0(s) }
         DispatchQueue.main.async {
+            guard self.handle == h else { return }
             self.server = s
             self.startError = error
+            self.sendWatch(self.deviceWatch.setConnected(s.isConnected))
         }
     }
 
@@ -150,14 +173,21 @@ final class ControllerClient {
             guard let text = Native.ctlPollEvent(h, 500), let e = Json.parse(text) else { continue }
             switch e.str("type") {
             case "server":
-                if handle == h { setState(ServerState.parse(e.obj("state")), error: nil) }
+                setState(ServerState.parse(e.obj("state")), error: nil, handle: h)
+            case "devicePresence":
+                DispatchQueue.main.async {
+                    guard self.handle == h else { return }
+                    self.deviceWatch.apply(e)
+                }
             case "hostOnline":
                 let code = String(e.int("code") ?? 0)
                 lock.lock(); let handlers = Array(hostOnlineHandlers.values); lock.unlock()
                 handlers.forEach { $0(code) }
             case "serverTrust":
-                if let server = e.str("server"), let fp = e.str("fp") {
-                    DispatchQueue.main.async { self.learnTrust(server, fp) }
+                if e.str("server") == address, let fp = e.str("fp") {
+                    DispatchQueue.main.async {
+                        if self.handle == h { self.learnTrust(self.address, fp) }
+                    }
                 }
             case "identity":
                 if let k = e.str("key") { IdentityStore.save(k) }

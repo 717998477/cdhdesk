@@ -126,7 +126,7 @@ impl ProbeCache {
             Codec::H264 => &self.h264,
             Codec::H265 => &self.h265,
             Codec::AV1 => &self.av1,
-            Codec::AV1High | Codec::Unknown(_) => &[],
+            Codec::AV1High | Codec::Riv | Codec::Unknown(_) => &[],
         }
     }
 
@@ -135,7 +135,7 @@ impl ProbeCache {
             Codec::H264 => Some(&mut self.h264),
             Codec::H265 => Some(&mut self.h265),
             Codec::AV1 => Some(&mut self.av1),
-            Codec::AV1High | Codec::Unknown(_) => None,
+            Codec::AV1High | Codec::Riv | Codec::Unknown(_) => None,
         }
     }
 
@@ -572,7 +572,7 @@ fn discover_vaapi_nodes(device_override: Option<&str>) -> Vec<RenderNode> {
 
 fn codec_label(codec: Codec) -> &'static str {
     match codec {
-        Codec::H264 | Codec::Unknown(_) => "H.264",
+        Codec::H264 | Codec::Riv | Codec::Unknown(_) => "H.264",
         Codec::H265 => "HEVC",
         Codec::AV1 | Codec::AV1High => "AV1",
     }
@@ -583,7 +583,7 @@ fn codec_media_type(codec: Codec) -> Option<&'static str> {
         Codec::H264 => Some("video/x-h264"),
         Codec::H265 => Some("video/x-h265"),
         Codec::AV1 => Some("video/x-av1"),
-        Codec::AV1High | Codec::Unknown(_) => None,
+        Codec::AV1High | Codec::Riv | Codec::Unknown(_) => None,
     }
 }
 
@@ -710,7 +710,7 @@ fn discover_nvenc_candidates(codec: Codec) -> Vec<Candidate> {
         Codec::H265 => &["nvcudah265enc", "nvh265enc"],
         // GStreamer 1.26 的 CUDA 模式 AV1 编码器就叫 `nvav1enc`（没有 `nvcudaav1enc`）
         Codec::AV1 => &["nvav1enc"],
-        Codec::AV1High | Codec::Unknown(_) => return Vec::new(),
+        Codec::AV1High | Codec::Riv | Codec::Unknown(_) => return Vec::new(),
     };
     let mut out = Vec::new();
     for &name in names {
@@ -896,7 +896,7 @@ pub(crate) fn is_sync_keyframe_with_headers(codec: Codec, data: &[u8]) -> bool {
             irap && vps && sps && pps
         }
         Codec::AV1 | Codec::AV1High => av1::is_keyframe(data),
-        Codec::Unknown(_) => false,
+        Codec::Riv | Codec::Unknown(_) => false,
     }
 }
 
@@ -1234,7 +1234,7 @@ fn output_caps_candidates(codec: Codec) -> Vec<gst::Caps> {
                 .field("stream-format", "obu-stream")
                 .build(),
         ],
-        Codec::AV1High | Codec::Unknown(_) => Vec::new(),
+        Codec::AV1High | Codec::Riv | Codec::Unknown(_) => Vec::new(),
     }
 }
 
@@ -2359,7 +2359,7 @@ mod tests {
         match codec {
             Codec::H265 => "hevc",
             Codec::AV1 | Codec::AV1High => "obu",
-            Codec::H264 | Codec::Unknown(_) => "h264",
+            Codec::H264 | Codec::Riv | Codec::Unknown(_) => "h264",
         }
     }
 

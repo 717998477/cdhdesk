@@ -4,7 +4,7 @@ plugins {
 }
 
 // 产品版本与桌面客户端一致（client/src-tauri/tauri.conf.json）；发布时 CI 按 tag 改写（.github/scripts/set-version.mjs）
-val appVersion = "0.6.46"
+val appVersion = "0.6.47"
 
 /**
  * versionCode 由版本号算出：主版本 × 1000000 + 次版本 × 10000 + 修订号 × 100 + 后缀（rc.N → N，正式版 → 99）。
@@ -47,6 +47,10 @@ val updateRepo = setting("airhand.updateRepo", "AIRHAND_UPDATE_REPO")?.trim() ?:
 require(updateRepo.isEmpty() || Regex("""[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+""").matches(updateRepo)) {
     "AIRHAND_UPDATE_REPO must be a GitHub repository like sqlpxc/airhand, got $updateRepo"
 }
+val updatePublicKey = setting("airhand.updatePublicKey", "AIRHAND_UPDATE_PUBLIC_KEY")?.trim().orEmpty()
+require(updatePublicKey.isEmpty() || Regex("""[A-Za-z0-9+/]{122}==""").matches(updatePublicKey)) {
+    "AIRHAND_UPDATE_PUBLIC_KEY must be a base64 P-256 SPKI public key"
+}
 
 // 编译哪些 ABI 的 Rust 库：默认手机 / 电视常见的三种；调试时可以只编一种（-Pairhand.abis=x86_64）
 val rustAbis = (setting("airhand.abis", "AIRHAND_ABIS") ?: "arm64-v8a,armeabi-v7a,x86_64")
@@ -69,6 +73,7 @@ android {
         buildConfigField("String", "DEFAULT_SERVER", "\"${defaultServer.replace("\"", "")}\"")
         buildConfigField("String", "DEFAULT_SERVER_FP", "\"${defaultFingerprint.trim()}\"")
         buildConfigField("String", "UPDATE_REPO", "\"$updateRepo\"")
+        buildConfigField("String", "UPDATE_PUBLIC_KEY", "\"$updatePublicKey\"")
         ndk { abiFilters += rustAbis }
     }
 
@@ -131,6 +136,8 @@ android {
             // ProtocolTest 读和 Rust、桌面控制台共用的协议样例
             test.inputs.file(repo.resolve("crates/airhand-link/tests/protocol.json"))
                 .withPropertyName("protocolFixture").withPathSensitivity(PathSensitivity.RELATIVE)
+            test.inputs.file(repo.resolve(".github/scripts/test-update.json"))
+                .withPropertyName("updateFixture").withPathSensitivity(PathSensitivity.RELATIVE)
             test.inputs.files(fileTree("src/main/res") { include("values*/strings.xml") })
                 .withPropertyName("strings").withPathSensitivity(PathSensitivity.RELATIVE)
             test.inputs.file("src/main/res/xml/locales_config.xml")

@@ -65,6 +65,16 @@ final class Gestures {
     private var startX: CGFloat = 0, startY: CGFloat = 0, startT: Double = 0
     private var lastX: CGFloat = 0, lastY: CGFloat = 0, lastT: Double = 0
     private var moved = false, touchRightClicked = false, dragging = false, looking = false
+    /// 虚拟鼠标按着时，画面上的手指只移动指针；先松开鼠标也不再触发点击。
+    private var moveOnly = false
+    var virtualButtonHeld = false {
+        didSet {
+            if virtualButtonHeld && !oldValue {
+                stopFling()
+                if kind == .one { moveOnly = true }
+            }
+        }
+    }
     private var longTimer: DispatchWorkItem?
     private var pendingDown = false
     private var downTimer: DispatchWorkItem?
@@ -113,6 +123,7 @@ final class Gestures {
         startX = p.x; startY = p.y; startT = t
         lastX = p.x; lastY = p.y; lastT = t
         moved = false; touchRightClicked = false; dragging = false; looking = false
+        moveOnly = virtualButtonHeld
         switch mode {
         case .multitouch: break
         case .trackpad:
@@ -143,7 +154,7 @@ final class Gestures {
 
     private func onLongPress() {
         longTimer = nil
-        guard kind == .one, !moved, !turning, let out else { return }
+        guard kind == .one, !moved, !turning, !moveOnly, let out else { return }
         out.haptic()
         // 触控板长按只振动提示，按触摸事件的时间判断拖动或右键，不依赖计时器准时回调。
         if mode == .touch {
@@ -215,14 +226,14 @@ final class Gestures {
             longTimer?.cancel(); longTimer = nil
             switch mode {
             case .trackpad:
-                if t - startT >= Self.tapMs && !turning {
+                if !moveOnly && t - startT >= Self.tapMs && !turning {
                     // 从指针当前位置直接按下左键，不能先单击，否则会取消文件多选。
                     if !relative { out.move(cursorX, cursorY) }
                     out.button("left", true)
                     dragging = true
                 }
             case .touch:
-                if !touchRightClicked {
+                if !moveOnly && !touchRightClicked {
                     if relative && lookGain != nil {
                         looking = true
                     } else {
@@ -255,12 +266,12 @@ final class Gestures {
             out.move(cursorX, cursorY)
             out.follow()
         case .touch:
-            if dragging || looking {
+            if dragging || looking || moveOnly {
                 if relative {
                     let size = out.contentSize()
                     let g = lookGain ?? 1
                     if size.width > 0, size.height > 0 { out.delta(dx / size.width * g, dy / size.height * g) }
-                } else if dragging, let r = out.toRemote(p.pt) {
+                } else if dragging || moveOnly, let r = out.toRemote(p.pt) {
                     setCursor(r.x, r.y)
                     out.move(cursorX, cursorY)
                 }
@@ -317,7 +328,7 @@ final class Gestures {
             return
         }
         if kind == .two && remaining == 1 {
-            let tap = !twoMoved && maxFingers == 2 && t - twoStartT < Self.twoTapMs
+            let tap = !moveOnly && !virtualButtonHeld && !twoMoved && maxFingers == 2 && t - twoStartT < Self.twoTapMs
             if tap {
                 out.haptic()
                 if mode == .touch, let r = out.toRemote(CGPoint(x: twoStartCx, y: twoStartCy)) { setCursor(r.x, r.y) }
@@ -347,13 +358,13 @@ final class Gestures {
             case .trackpad:
                 if dragging {
                     out.button("left", false)
-                } else if !moved {
+                } else if !moved && !moveOnly {
                     if t - startT < Self.tapMs { click("left") } else if !turning { click("right") }
                 }
             case .touch:
                 if dragging {
                     out.button("left", false)
-                } else if !touchRightClicked && !looking && !(turning && t - startT >= Self.tapMs) {
+                } else if !moveOnly && !touchRightClicked && !looking && !(turning && t - startT >= Self.tapMs) {
                     out.ripple(CGPoint(x: startX, y: startY))
                     click("left")
                 }

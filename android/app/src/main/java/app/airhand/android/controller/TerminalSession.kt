@@ -15,6 +15,7 @@ import app.airhand.android.core.Quality
 import app.airhand.android.core.ServerState
 import app.airhand.android.core.optStringOrNull
 import app.airhand.android.data.Settings
+import app.airhand.android.data.deviceKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -46,13 +47,15 @@ class TerminalSession(
     enum class Gesture { TAP, LONG_PRESS, BELL }
 
     private val client = app.controller
+    val server = client.address
+    val deviceId = deviceKey(server, code)
     private val main = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     private val _phase = MutableStateFlow<RemoteSession.Phase>(RemoteSession.Phase.Connecting)
     val phase = _phase.asStateFlow()
 
-    private val saved = app.devices.get(code)
+    private val saved = app.devices.get(deviceId)
     val hostName = MutableStateFlow(saved?.title() ?: "")
     val hostOs = MutableStateFlow(saved?.hostOs ?: "")
 
@@ -261,7 +264,7 @@ class TerminalSession(
         if (name.isNotBlank() && saved?.alias.isNullOrBlank()) hostName.value = name
         if (os.isNotBlank()) hostOs.value = os
         // 和桌面一样：画质这些远程画面的偏好不动，只记下这台电脑和重连凭证
-        app.devices.connected(code, name, os, resume ?: "", hostKey)
+        app.devices.connected(server, code, name, os, resume ?: "", hostKey)
         connectedOnce = true
         ui {
             if (handle != h || sid != connectedSid) return@ui

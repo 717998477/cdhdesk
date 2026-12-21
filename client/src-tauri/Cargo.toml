@@ -1,7 +1,7 @@
 [package]
 name = "airhand"
 description = "Airhand remote desktop client (controller and host in one program)"
-version = "0.6.46"
+version = "0.6.47"
 edition = "2024"
 license = "MIT"
 default-run = "airhand"
@@ -20,6 +20,8 @@ pkg-config = "0.3"
 
 [dependencies]
 airhand-proto = { path = "../../crates/airhand-proto" }
+# RIV 收发共用 Hybrid；Core 由 Hybrid 引入。
+riv-hybrid = { git = "https://github.com/sqlpxc/riv", tag = "v0.1.2" }
 # 与中转服务器的连接、控制端会话，控制台的 WebSocket 协议（与网页控制台共用）
 airhand-link = { path = "../../crates/airhand-link", features = ["console"] }
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
@@ -54,6 +56,11 @@ opus = "0.4"
 ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }
 semver = "1"
 sha2 = "0.10"
+ring = "0.17"
+
+[target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
+# 与 Hybrid 保持同一版本。运行时按采集设备选择 D3D11 / NVENC 或软件后端。
+riv-gpu = { git = "https://github.com/sqlpxc/riv", tag = "v0.1.2" }
 
 [target.'cfg(windows)'.build-dependencies]
 # build.rs 里要让链接器给 winfsp-x64.dll 加 /DELAYLOAD。这个函数在 winfsp 的 build 模块里，
@@ -153,6 +160,8 @@ libc = "0.2"
 glib = "0.18"
 # Wayland 被控端：通过桌面门户（GDBus）申请共享屏幕和键鼠权限；管线用 GStreamer 的 pipewiresrc
 gio = "0.18"
+# 通过 RemoteDesktop.ConnectToEIS 返回的套接字发送输入，不依赖系统 libei
+reis = "0.7.1"
 # 原生 Wayland 被控端（用户选择 wlr 时）：屏幕复制、输出布局、虚拟键鼠
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "unstable"] }

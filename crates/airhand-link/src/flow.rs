@@ -461,7 +461,22 @@ impl FlowState {
 
     /// 在途字节的上限：码率 × (基础 RTT + [`QUEUE_ALLOWANCE_MS`])
     pub fn window_bytes(&self) -> usize {
-        let rtt = self.min_rtt.get().unwrap_or(DEFAULT_RTT_MS);
+        let rtt = self.min_rtt.get().unwrap_or_else(|| {
+            // 高 RTT 下首个 ACK 到达前，按新路上实际已发送帧的时间跨度逐步放宽。
+            // 等待窗口本身不增加额度；收到有效 ACK 后立即改用实测值。
+            let first = self.pending.iter().find(|f| {
+                self.old_path
+                    .is_none_or(|last| f.seq.wrapping_sub(last) as i32 > 0)
+            });
+            first
+                .zip(self.pending.back())
+                .map_or(DEFAULT_RTT_MS, |(a, b)| {
+                    let span = b.at.saturating_duration_since(a.at).as_secs_f64() * 1000.0;
+                    // 首个关键帧可能占掉好几帧的额度，但单独一帧不能凭大小撑开窗口。
+                    let key = a.bytes as f64 * 8.0 / self.rate.estimate;
+                    (span + key.min(span)).clamp(DEFAULT_RTT_MS, 200.0)
+                })
+        });
         // kbps × ms / 8 = 字节
         let bytes = self.rate.estimate * (rtt + QUEUE_ALLOWANCE_MS) / 8.0;
         // 窗口至少要装得下两帧。链路快（基础 RTT 很小）时算出来的窗口比一帧还小（日志里见过
@@ -481,7 +496,7 @@ impl FlowState {
     pub fn can_send(&self, bytes: usize) -> bool {
         self.pending.is_empty()
             || (self.pending.len() < MAX_WINDOW as usize
-                && self.pending_bytes + bytes <= self.window_bytes())
+                && self.pending_bytes.saturating_add(bytes) <= self.window_bytes())
     }
 
     /// 在途的、第 `after` 帧之后的帧都作废（控制端等不到它们了，见模块说明的"等不到的帧"）：不再算在途
@@ -1301,6 +1316,54 @@ mod tests {
         fn worst_queue(&self) -> f64 {
             self.queues.iter().map(|&(_, q)| q).fold(0.0, f64::max)
         }
+    }
+
+    #[test]
+    fn startup_window_tracks_paced_sends_only_until_the_first_ack() {
+        let mut s = Sim::new(8000, Link::new(50_000.0, 110.0));
+        s.run(0.225);
+        assert_eq!((s.seq, s.f.inflight()), (14, 14));
+        s.run(0.1);
+        assert!(s.f.rtt().1 > 220.0);
+        assert_eq!(s.f.bitrate_kbps(), 8000);
+        assert!(s.worst_queue() < 1.0);
+
+        let mut desktop = Sim::new(4000, Link::new(50_000.0, 110.0));
+        desktop.f.on_sent_at(1, 28_448, desktop.t0);
+        assert_eq!(desktop.f.window_bytes(), 75_000);
+        for seq in 2..=12 {
+            assert!(desktop.f.can_send(frame_bytes(4000, 60)));
+            desktop.f.on_sent_at(
+                seq,
+                frame_bytes(4000, 60),
+                desktop.at((seq - 1) as f64 * 1000.0 / 60.0),
+            );
+        }
+        assert!(!desktop.f.can_send(frame_bytes(4000, 60)));
+
+        let mut slow = Sim::new(8000, Link::new(2000.0, 110.0));
+        slow.run(0.28);
+        assert_eq!(slow.f.window_bytes(), 250_000);
+        assert!(!slow.f.can_send(frame_bytes(8000, 60)));
+        slow.run(0.25);
+        assert!(slow.f.bitrate_kbps() <= 2000);
+    }
+
+    #[test]
+    fn startup_ignores_the_old_route_across_sequence_wrap() {
+        let mut f = FlowState::default();
+        let epoch = f.epoch;
+        let at = |ms| epoch + Duration::from_millis(ms);
+        f.on_sent_at(u32::MAX - 1, 500, at(0));
+        f.on_sent_at(u32::MAX, 500, at(200));
+        assert_eq!(f.window_bytes(), 125_000);
+        f.path_changed(false);
+        f.on_sent_at(0, 500, at(210));
+        assert_eq!(f.window_bytes(), 75_000);
+        f.on_ack_at(u32::MAX, None, at(215));
+        assert_eq!(f.window_bytes(), 75_000);
+        f.on_ack_at(0, None, at(230));
+        assert_eq!(f.window_bytes(), 35_000);
     }
 
     /// 网络通畅：一直是画质设置里的码率，不排队

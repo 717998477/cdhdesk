@@ -456,6 +456,30 @@ final class GestureTests: XCTestCase {
         XCTAssertEqual(o.events.filter { $0 != "move" }, ["left↓", "left↑"])
     }
 
+    func testVirtualButtonDragDoesNotClickWithTheOtherFinger() {
+        for mode in [Gestures.Mode.trackpad, .touch] {
+            let g = Gestures()
+            let o = Out()
+            g.out = o
+            g.mode = mode
+            let p = Gestures.P(id: 1, x: 100, y: 100), q = Gestures.P(id: 1, x: 160, y: 120)
+            g.virtualButtonHeld = true
+            g.down(p, 0)
+            g.move([q], 600)
+            g.virtualButtonHeld = false
+            g.up(q, 650)
+            g.down(p, 700)
+            g.virtualButtonHeld = true
+            g.virtualButtonHeld = false
+            g.up(p, 730)
+            XCTAssertTrue(o.events.contains("move"))
+            XCTAssertTrue(o.events.allSatisfy { $0 == "move" })
+            g.down(p, 800)
+            g.up(p, 850)
+            XCTAssertEqual(o.events.filter { $0 != "move" }, ["left↓", "left↑"])
+        }
+    }
+
     func testTrackpadHoldDragsWithoutClickingFirst() {
         let o = Out()
         let g = Gestures()

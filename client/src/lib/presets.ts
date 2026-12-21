@@ -44,4 +44,5 @@ export const CODEC_LABEL: Record<Codec, string> = {
   h265: "H.265 / HEVC",
   av1: "AV1",
   av1High: "AV1 4:4:4",
+  riv: "RIV",
 };

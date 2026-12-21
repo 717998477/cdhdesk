@@ -9,8 +9,10 @@ assets
 data
 web/data
 client/dist
-# 桌面客户端的 Rust 部分、Android 应用，两个镜像都用不到
-client/src-tauri
+# Web 构建只需要桌面版的锁文件来匹配 RIV 版本，不能沿用本机的解码器。
+client/src-tauri/*
+!client/src-tauri/Cargo.lock
+client/src/lib/riv_web.wasm
 android
 web/.env
 .env

@@ -537,6 +537,7 @@ class VideoDecoder(
                     if (ps.size >= 3) listOf(ps.fold(ByteArray(0)) { acc, r -> acc + nal(r) }) else emptyList()
                 }
                 Codec.AV1, Codec.AV1_HIGH -> emptyList() // OBU，不是 Annex-B
+                Codec.RIV -> emptyList() // Android 不解码 RIV 混合帧
             }
         }
 

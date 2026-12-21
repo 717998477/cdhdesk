@@ -127,6 +127,8 @@ sudo fs_usage -w -f filesys -t 30 backgroundtaskmanagementd | grep -F 'Contents/
 先在已解锁的普通用户桌面测试两种窗口采集路径和终端助手（PowerShell，`client/src-tauri/`）。用当前用户的令牌启动实际的助手，不注册或停止服务。采集测试只使用测试自己的窗口，检查完全遮挡、同尺寸更新、调整大小、窗口身份不符和退出：
 
 ```powershell
+node ../scripts/fetch-conpty.mjs
+cargo test --lib bundled_conpty_forwards_tui_requests -- --ignored
 cargo build --bin airhand
 $env:AIRHAND_TEST_EXE = (Resolve-Path .\target\debug\airhand.exe).Path
 cargo test --lib -- window_capture_ terminal_helper_runs_a_shell --ignored --test-threads=1

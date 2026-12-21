@@ -122,6 +122,7 @@ import app.airhand.android.data.Settings
 import app.airhand.android.data.SavedShortcut
 import app.airhand.android.data.ShortcutDefaults
 import app.airhand.android.data.TouchMode
+import app.airhand.android.data.VirtualMouse
 import app.airhand.android.data.WheelMode
 import app.airhand.android.ui.ConfirmDialog
 import app.airhand.android.ui.Messages
@@ -245,8 +246,10 @@ fun PhoneSession(
 
     // 游戏按键：只在控制电脑时有（手机那边是触摸，没有键盘可按）
     val games by app.games.flow.collectAsState()
-    val gameLayout = games.layoutFor(session.code)
-    val gameOn = !access.viewOnly && os != OsKind.ANDROID && os != OsKind.IOS && games.isOn(session.code) && gameLayout != null
+    val gameLayout = games.layoutFor(session.deviceId)
+    val controlComputer = !access.viewOnly && os != OsKind.ANDROID && os != OsKind.IOS
+    val gameOn = controlComputer && games.isOn(session.deviceId) && gameLayout != null
+    val mouse = games.mouseFor(session.deviceId)
     var editor by remember { mutableStateOf<LayoutEditor?>(null) }
     LaunchedEffect(editor) { view.editor = editor }
     DisposableEffect(Unit) { onDispose { view.editor = null } }
@@ -337,11 +340,13 @@ fun PhoneSession(
 
         // 游戏按键：连上了、没盖住、没开键盘（键盘会挡住）、没在编辑时才显示；收起、换方案都先松开按着的键
         val live = phase == RemoteSession.Phase.Live && video != null
-        val showGame = gameOn && live && !covered && !inputBar && editor == null
+        val showControls = controlComputer && live && !covered && !inputBar && editor == null
+        val showGame = showControls && gameOn
         val showGameTips = showGame && GAME_TIPS !in settings.tipsSeen
-        LaunchedEffect(showGame, gameLayout) { view.setGame(if (showGame) gameLayout else null) }
+        val shownMouse = mouse.takeIf { showControls && it.enabled }
+        LaunchedEffect(showGame, gameLayout, shownMouse) { view.setGame(if (showGame) gameLayout else null, shownMouse) }
         // 画面上的手柄：只是收起时放回原位、不拔掉（游戏不会以为手柄断开了）；关掉游戏按键、换成没有手柄的方案时拔掉
-        val padLayout = gameOn && gameLayout?.usesPad == true
+        val padLayout = gameOn && gameLayout.usesPad
         LaunchedEffect(padLayout) { if (!padLayout) view.screenPadGone() }
 
         // 被控端的提示（采集失败、不能操作……）和本机的问题
@@ -481,17 +486,17 @@ fun PhoneSession(
                 SessionPage.AUDIO -> AudioPage(session)
                 SessionPage.DISPLAYS -> Displays(session, onDone = close)
                 SessionPage.CLIPBOARD -> ClipboardActions(session, onDone = close)
-                SessionPage.MOUSE_TOUCH -> MouseTouchCategoryPage(session, os, settings, app::updateSettings)
+                SessionPage.MOUSE_TOUCH -> MouseTouchCategoryPage(session, os, settings, mouse, app::updateSettings)
                 SessionPage.KEYBOARD -> KeyboardCategoryPage(
                     session, os, actions, settings, app::updateSettings,
                     onSendCombo = { kb.chord(it); close() },
                     onSendAction = { session.system(it); close() },
                 )
                 SessionPage.GAME -> GamePage(
-                    session.code,
+                    session.deviceId,
                     onEdit = { layout ->
                         close()
-                        app.games.setDevice(session.code, on = true, layout = layout.id)
+                        app.games.setDevice(session.deviceId, on = true, layout = layout.id)
                         editor = view.newEditor(layout)
                     },
                     onClose = close,
@@ -1221,19 +1226,38 @@ private fun VideoCategoryPage(
     ) { v -> onUpdate { it.copy(autoRotate = v) } }
 }
 
-/** 鼠标与触控（锁定鼠标、本地光标、外接鼠标滚轮、屏幕双指滑动） */
+/** 虚拟鼠标独立于游戏方案，两个菜单入口编辑同一份偏好。 */
+@Composable
+private fun VirtualMouseOptions(code: String, mouse: VirtualMouse) {
+    fun save(next: VirtualMouse) = AirhandApp.instance.games.setDevice(code, mouse = next)
+    ToggleRow(
+        title = stringResource(R.string.virtual_mouse),
+        desc = stringResource(R.string.virtual_mouse_desc),
+        checked = mouse.enabled,
+    ) { save(mouse.copy(enabled = it)) }
+    if (mouse.enabled) {
+        val size = VirtualMouse.SIZE
+        val opacity = VirtualMouse.OPACITY
+        PercentSliderRow(stringResource(R.string.game_size), mouse.size, size.first, size.last, 5) { save(mouse.copy(size = it)) }
+        PercentSliderRow(stringResource(R.string.game_opacity), mouse.opacity, opacity.first, opacity.last, 5) { save(mouse.copy(opacity = it)) }
+    }
+}
+
+/** 鼠标与触控（虚拟鼠标、锁定鼠标、本地光标、外接鼠标滚轮、屏幕双指滑动） */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MouseTouchCategoryPage(
     session: RemoteSession,
     os: OsKind,
     settings: Settings,
+    mouse: VirtualMouse,
     onUpdate: ((Settings) -> Settings) -> Unit,
 ) {
     val mouseLock by session.mouseLock.collectAsState()
     val lockable = os != OsKind.ANDROID && os != OsKind.IOS
 
     if (lockable) {
+        VirtualMouseOptions(session.deviceId, mouse)
         ToggleRow(
             title = stringResource(if (mouseLock) R.string.menu_mouse_lock_on else R.string.menu_mouse_lock_off),
             desc = stringResource(R.string.menu_mouse_lock_desc),

@@ -8,14 +8,26 @@ final class AppModel {
     static let shared = AppModel()
 
     var settings: AppSettings {
-        didSet { if settings != oldValue { settings.save() } }
+        didSet {
+            guard settings != oldValue else { return }
+            if oldValue.server != settings.server { SavedHostCode.clear() }
+            if oldValue.primaryRelay.needsRestart(settings.primaryRelay) { SharedStore.remove(SharedStore.hostTrustFile) }
+            settings.save()
+            if oldValue.deviceName != settings.deviceName || oldValue.primaryRelay != settings.primaryRelay ||
+                oldValue.relays != settings.relays || oldValue.selectedServer != settings.selectedServer {
+                updateControllers(from: oldValue)
+            }
+        }
     }
 
-    let devices = DeviceStore()
-    let games = GameStore()
+    let devices: DeviceStore
+    let games: GameStore
     /// 检查更新（见 Updater.swift）
     let updater = Updater()
-    @ObservationIgnored private(set) var controller: ControllerClient!
+    @ObservationIgnored private var controllers: [String: ControllerClient] = [:]
+    @ObservationIgnored private var foreground = false
+    /// 远程页选中的连接。已打开的会话各自持有原来的 ControllerClient。
+    private(set) var controller: ControllerClient
 
     /// 当前的远程会话（同一时间一个，和 Android 一样）
     var session: RemoteSession?
@@ -36,10 +48,14 @@ final class AppModel {
     var showingTerminal = false {
         didSet { DispatchQueue.main.async { [self] in TerminalPresenter.sync(self) } }
     }
-    /// 首页正在开终端的控制码（按钮上转圈）
-    var connectingTerminalCode: String?
-    /// 首页正在连接的控制码（按钮上转圈），以及连接失败的原因
-    var connectingCode: String?
+    /// 只有当前服务器的连接进度才显示在输入框和设备行里。
+    var connectingCode: String? {
+        guard let session, session.server == controller.address, session.phase == .connecting else { return nil }
+        return session.code
+    }
+    func terminal(onSelectedServer code: String) -> TerminalSession? {
+        terminals.first { $0.server == controller.address && $0.code == code }
+    }
     var connectError: String?
     /// 对方要求配对码：弹出对话框
     var pairingFor: PairingRequest?
@@ -51,13 +67,14 @@ final class AppModel {
     enum Tab: Hashable { case connect, share, settings }
 
     struct PairingRequest: Identifiable {
+        var server: String
         var code: String
         var problem: Problem
         /// 是在开终端（输入配对码之后接着开终端）
         var terminal = false
         var viewOnly = false
         var extensionSize: ExtensionResolution? = nil
-        var id: String { code + problem.kind + (terminal ? "/terminal" : viewOnly ? "/viewOnly" : extensionSize != nil ? "/extension" : "") }
+        var id: String { deviceKey(server, code) + problem.kind + (terminal ? "/terminal" : viewOnly ? "/viewOnly" : extensionSize != nil ? "/extension" : "") }
     }
 
     struct Toast: Equatable, Identifiable {
@@ -71,18 +88,66 @@ final class AppModel {
     @ObservationIgnored private var phaseWatch: Timer?
 
     private init() {
-        settings = AppSettings.load()
-        controller = ControllerClient(settings: { AppModel.shared.settings }, learnTrust: { server, fp in
-            AppModel.shared.settings.trustServer = server
-            AppModel.shared.settings.trustFp = fp
-        })
+        let initial = AppSettings.load()
+        settings = initial
+        devices = DeviceStore(primary: initial.server)
+        games = GameStore(primary: initial.server)
+        controller = Self.makeController(initial.selectedRelay.server)
+        controllers[controller.address] = controller
         hostLive = HostLive.load()
-        IPC.observe(IPC.hostLive) { [weak self] in self?.hostLive = HostLive.load() }
+        devices.onChange = { [weak self] list in
+            guard let self, self.foreground else { return }
+            self.controller.watchDevices(list)
+        }
+        IPC.observe(IPC.hostLive) { [weak self] in
+            self?.hostLive = HostLive.load()
+            self?.settings.readHostTrust()
+        }
         // 扩展被系统停掉时来不及说：隔一会儿看一下状态是不是太旧了
         Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             guard let self else { return }
             let live = HostLive.load()
             if live != self.hostLive { self.hostLive = live }
+        }
+    }
+
+    private static func makeController(_ address: String) -> ControllerClient {
+        ControllerClient(address: address, settings: { AppModel.shared.settings }, learnTrust: { server, fp in
+            AppModel.shared.settings.learnTrust(server, fp: fp)
+        })
+    }
+
+    func setForeground(_ active: Bool) {
+        foreground = active
+        if active { settings.readHostTrust() }
+        controller.setForeground(active)
+        controller.watchDevices(active ? devices.list : [])
+    }
+
+    func serverInUse(_ address: String) -> Bool {
+        (address == settings.server && sharing) || session?.server == address || terminals.contains { $0.server == address }
+    }
+
+    private func updateControllers(from old: AppSettings) {
+        for (address, client) in controllers {
+            if old.deviceName == settings.deviceName, old.relay(address)?.needsRestart(settings.relay(address)) == false { continue }
+            if session?.server == address { closeSession() }
+            for t in terminals where t.server == address { closeTerminal(t) }
+            controllers[address] = nil
+            client.dispose()
+        }
+        let address = settings.selectedRelay.server
+        let next = controllers[address] ?? Self.makeController(address)
+        guard controller !== next else { return }
+        controllers[address] = next
+        controller.watchDevices([])
+        controller.setForeground(false)
+        controller = next
+        connectError = nil
+        pairingFor = nil
+        if foreground {
+            controller.setForeground(true)
+            controller.watchDevices(devices.list)
         }
     }
 
@@ -118,18 +183,16 @@ final class AppModel {
                  extensionSize: ExtensionResolution? = nil) {
         let only = extensionSize == nil && (viewOnly ?? settings.preferViewOnly)
         if let s = session {
-            if s.code == code, s.requestedViewOnly == only, s.extensionSize == extensionSize, pairing == nil, s.phase.isActive {
+            if s.server == controller.address, s.code == code, s.requestedViewOnly == only, s.extensionSize == extensionSize,
+               pairing == nil, s.phase.isActive {
                 if s.phase == .live { showingSession = true }
                 return
             }
             s.close()
             session = nil
         }
-        let saved = devices.get(code)
-        let s = RemoteSession(app: self, code: code, resume: saved?.resume.isEmpty == false ? saved?.resume : nil,
-                              hostKey: forgetKey ? nil : saved?.hostKey, pairing: pairing, viewOnly: only, extensionSize: extensionSize)
+        let s = RemoteSession(app: self, code: code, forgetKey: forgetKey, pairing: pairing, viewOnly: only, extensionSize: extensionSize)
         session = s
-        connectingCode = code
         connectError = nil
         s.onPhase = { [weak self, weak s] phase in
             guard let self, let s, self.session === s else { return }
@@ -141,28 +204,23 @@ final class AppModel {
     private func onPhase(_ s: RemoteSession, _ phase: RemoteSession.Phase) {
         switch phase {
         case .live:
-            connectingCode = nil
-            showingSession = true
-        case .waitingHost:
-            // 我的设备里的设备不在线：等它上线（卡片上显示“对方不在线 · 上线后自动连接”）
-            connectingCode = nil
+            if s.server == controller.address { showingSession = true }
         case .failed(let p):
-            connectingCode = nil
             session = nil
             showingSession = false
+            guard s.server == controller.address else { return }
             if p.needsPairing {
-                pairingFor = PairingRequest(code: s.code, problem: p, viewOnly: s.requestedViewOnly, extensionSize: s.extensionSize)
+                pairingFor = PairingRequest(server: s.server, code: s.code, problem: p, viewOnly: s.requestedViewOnly, extensionSize: s.extensionSize)
             } else {
                 connectError = Messages.problem(p)
             }
         case .ended(let p):
             if !showingSession {
                 session = nil
-                connectError = Messages.problem(p)
+                if s.server == controller.address { connectError = Messages.problem(p) }
             }
         case .closed:
             if session === s { session = nil }
-            connectingCode = nil
         default: break
         }
     }
@@ -172,7 +230,6 @@ final class AppModel {
         session?.close()
         session = nil
         showingSession = false
-        connectingCode = nil
     }
 
     // ───────────────────────────── 远程终端 ─────────────────────────────
@@ -185,7 +242,7 @@ final class AppModel {
     }
 
     func openTerminal(code: String, pairing: String? = nil) {
-        if let t = terminals.first(where: { $0.code == code }) {
+        if let t = terminal(onSelectedServer: code) {
             if pairing == nil, t.phase.isActive {
                 if t.phase == .live || t.presented { showTerminal(t) }
                 return
@@ -195,7 +252,6 @@ final class AppModel {
         let s = TerminalSession(app: self, code: code, pairing: pairing)
         terminals.append(s)
         terminal = s
-        connectingTerminalCode = code
         connectError = nil
         s.onPhase = { [weak self, weak s] phase in
             guard let self, let s, self.terminals.contains(where: { $0 === s }) else { return }
@@ -207,21 +263,19 @@ final class AppModel {
     private func onTerminalPhase(_ s: TerminalSession, _ phase: RemoteSession.Phase) {
         switch phase {
         case .live:
-            if connectingTerminalCode == s.code { connectingTerminalCode = nil }
-            if terminal === s, !s.presented { showTerminal(s) }
-        case .waitingHost:
-            if connectingTerminalCode == s.code { connectingTerminalCode = nil }
+            if terminal === s, !s.presented, s.server == controller.address { showTerminal(s) }
         case .failed(let p):
             closeTerminal(s)
+            guard s.server == controller.address else { return }
             if p.needsPairing {
-                pairingFor = PairingRequest(code: s.code, problem: p, terminal: true)
+                pairingFor = PairingRequest(server: s.server, code: s.code, problem: p, terminal: true)
             } else {
                 connectError = Messages.problem(p)
             }
         case .ended(let p):
             if !showingTerminal || terminal !== s {
                 closeTerminal(s)
-                connectError = Messages.problem(p)
+                if s.server == controller.address { connectError = Messages.problem(p) }
             }
         case .closed:
             closeTerminal(s)
@@ -237,7 +291,6 @@ final class AppModel {
             terminal = nil
             showingTerminal = false
         }
-        if connectingTerminalCode == t.code { connectingTerminalCode = nil }
     }
 
     func closeTerminals() {

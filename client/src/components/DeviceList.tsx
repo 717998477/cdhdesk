@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState, type MouseEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from "react";
 import {
   forgetDevice, openSession, openTerminal, renameDevice, resetDraft, restoreDevice, setAutoHostMute, setAutoPrivacy,
 } from "../lib/actions";
-import { api, type SavedDevice } from "../lib/api";
+import { api, type DevicePresence, type SavedDevice } from "../lib/api";
 import { bestCodec } from "../lib/codec";
 import { devicePlatform, deviceTitle, fmtCode, matchDevice, relativeTime } from "../lib/devices";
 import { getLang, useT } from "../lib/i18n";
@@ -26,7 +26,17 @@ const DEVICE_ICONS = {
 export function DeviceList() {
   const t = useT();
   const relay = useStore(selectedRelay);
-  const devices = useStore((s) => s.devices).filter((d) => d.server === relay.server);
+  const allDevices = useStore((s) => s.devices);
+  const devices = allDevices.filter((d) => d.server === relay.server);
+  const savingServers = useStore((s) => s.savingServers);
+  const [presence, setPresence] = useState<DevicePresence>(() => new Map());
+  useLayoutEffect(() => {
+    if (savingServers || !relay.link || !relay.server) {
+      setPresence(new Map());
+      return;
+    }
+    return relay.link.watchDevices(relay.server, allDevices, setPresence);
+  }, [relay.link, relay.server, allDevices, savingServers]);
   const saved = useStore((s) => s.devicesSaved);
   const saveFailed = useStore((s) => s.devicesSaveFailed);
   const sessions = useStore((s) => s.sessions);
@@ -85,9 +95,12 @@ export function DeviceList() {
       {shown.length > 0 ? (
         <ul className="device-grid" role="list">
           {shown.map((d) => (
-            <DeviceItem key={`${d.server}/${d.code}`} device={d} session={desktops.get(d.code)} disabled={disabled}
-              onOpen={(mode) => mode === "terminal" ? void openTerminal(d.code)
-                : void openSession(d.code, d.quality ?? presetSettings(preset, codec), { mode })}
+            <DeviceItem key={`${d.server}/${d.code}`} device={d} online={presence.get(d.code)}
+              session={desktops.get(d.code)} disabled={disabled} videoReady={!!codec}
+              onOpen={(mode) => {
+                if (mode === "terminal") void openTerminal(d.code);
+                else if (codec) void openSession(d.code, d.quality ?? presetSettings(preset, codec), { mode });
+              }}
               onForget={() => {
                 forgetDevice(d);
                 setRemoved(d);
@@ -117,10 +130,12 @@ export function DeviceList() {
   );
 }
 
-function DeviceItem({ device, session, disabled, onOpen, onForget }: {
+function DeviceItem({ device, online, session, disabled, videoReady, onOpen, onForget }: {
   device: SavedDevice;
+  online?: boolean;
   session?: RemoteSession;
   disabled: boolean;
+  videoReady: boolean;
   onOpen: (mode: Draft["mode"]) => void;
   onForget: () => void;
 }) {
@@ -152,12 +167,17 @@ function DeviceItem({ device, session, disabled, onOpen, onForget }: {
     : relativeTime(device.lastUsed, Date.now(), getLang() === "zh" ? "zh-CN" : "en");
   const quality = !session && device.quality && (preset ? presetName(preset) : t("connect.customQuality"));
   const subtitle = [status, quality].filter(Boolean).join(" · ");
+  const presenceLabel = !session && online !== undefined ? t(online ? "devices.online" : "devices.offline") : undefined;
   const detail = [
-    t("connect.desktop"), title, device.name !== title && device.name, device.os, code !== title && code, subtitle,
+    t("connect.desktop"), title, presenceLabel, device.name !== title && device.name, device.os, code !== title && code, subtitle,
   ].filter(Boolean).join(" · ");
   const meta = (
     <span className="device-sub">
-      {session && <span className={`dot ${session.state}`} />}
+      {session ? (
+        <span className={`dot ${session.state}`} aria-hidden="true" />
+      ) : presenceLabel && (
+        <span className={`dot ${online ? "online" : "offline"}`} role="img" aria-label={presenceLabel} title={presenceLabel} />
+      )}
       {!session && windowsOrMac && device.autoPrivacy && (
         <span className="device-pref-icon" title={t("devices.autoPrivacy")}>
           <IconShield size={14} /><span className="visually-hidden">{t("devices.autoPrivacy")}</span>
@@ -223,7 +243,7 @@ function DeviceItem({ device, session, disabled, onOpen, onForget }: {
         <div className="device-main">{summary}</div>
       ) : (
         <button type="button" className="device-main device-open" title={detail}
-          disabled={disabled && (!session || session.state === "closed")} onClick={open("desktop")}>
+          disabled={(disabled || !videoReady) && (!session || session.state === "closed")} onClick={open("desktop")}>
           {summary}
         </button>
       )}
@@ -241,7 +261,7 @@ function DeviceItem({ device, session, disabled, onOpen, onForget }: {
       {expanded && (
         <div className="device-actions" ref={actions}>
           <div className="device-modes" role="group" aria-label={t("connect.mode")}>
-            <button type="button" disabled={disabled} onClick={open("viewOnly")} title={t("connect.viewOnlyTip")}>
+            <button type="button" disabled={disabled || !videoReady} onClick={open("viewOnly")} title={t("connect.viewOnlyTip")}>
               <IconEye size={17} />{t("connect.viewOnly")}
             </button>
             {isComputer && (
@@ -250,12 +270,12 @@ function DeviceItem({ device, session, disabled, onOpen, onForget }: {
               </button>
             )}
             {windowsOrMac && (
-              <button type="button" disabled={disabled} onClick={open("extension")}>
+              <button type="button" disabled={disabled || !videoReady} onClick={open("extension")}>
                 <IconExtension size={17} />{t("connect.extension")}
               </button>
             )}
             {platform === "windows" && (
-              <button type="button" disabled={disabled} onClick={open("application")} title={t("apps.choose")}>
+              <button type="button" disabled={disabled || !videoReady} onClick={open("application")} title={t("apps.choose")}>
                 <IconAppWindow size={17} />{t("connect.application")}
               </button>
             )}

@@ -152,6 +152,10 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
     SharePage(modifier, running = st.running, onStop = {
         if (st.viewers.isEmpty()) HostService.stop(ctx) else confirmStop = true
     }) {
+        if (settings.relays.isNotEmpty()) {
+            Text("${stringResource(R.string.server_primary)} · ${settings.server}", Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         if (!st.running) {
             Card(
                 Modifier

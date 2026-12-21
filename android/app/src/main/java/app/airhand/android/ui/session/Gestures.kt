@@ -131,6 +131,17 @@ class Gestures(
     private var touchRightClicked = false
     private var dragging = false
 
+    /** 一指按着虚拟鼠标，另一指只移动指针。即使先松开鼠标，余下的手指也不能再触发点击。 */
+    private var moveOnly = false
+    var virtualButtonHeld = false
+        set(value) {
+            if (value && !field) {
+                stopFling()
+                if (kind == Kind.ONE) moveOnly = true
+            }
+            field = value
+        }
+
     /** 触屏方式下拖动在转视角（没按着左键） */
     private var looking = false
     private var longTimer: Any? = null
@@ -177,6 +188,7 @@ class Gestures(
         startX = p.x; startY = p.y; startT = t
         lastX = p.x; lastY = p.y; lastT = t
         moved = false
+        moveOnly = virtualButtonHeld
         touchRightClicked = false
         dragging = false
         looking = false
@@ -223,7 +235,7 @@ class Gestures(
      */
     private fun onLongPress() {
         longTimer = null
-        if (kind != Kind.ONE || moved || turning) return
+        if (kind != Kind.ONE || moved || turning || moveOnly) return
         out.haptic()
         // 触控板长按只振动提示，按触摸事件的时间判断拖动或右键，不依赖计时器准时回调。
         if (mode == Mode.TOUCH) {
@@ -308,13 +320,13 @@ class Gestures(
             when (mode) {
                 // 多点触摸方式在函数开头已经处理完了
                 Mode.MULTITOUCH -> {}
-                Mode.TRACKPAD -> if (t - startT >= TAP_MS && !turning) {
+                Mode.TRACKPAD -> if (!moveOnly && t - startT >= TAP_MS && !turning) {
                     // 从指针当前位置直接按下左键，不能先单击，否则会取消文件多选。
                     if (!relative) out.move(cursorX, cursorY)
                     out.button(LEFT, true)
                     dragging = true
                 }
-                Mode.TOUCH -> if (!touchRightClicked) {
+                Mode.TOUCH -> if (!moveOnly && !touchRightClicked) {
                     if (relative && lookGain != null) {
                         looking = true
                     } else {
@@ -351,13 +363,13 @@ class Gestures(
                 out.move(cursorX, cursorY)
                 out.follow()
             }
-            Mode.TOUCH -> if (dragging || looking) {
+            Mode.TOUCH -> if (dragging || looking || moveOnly) {
                 if (relative) {
                     // 游戏里拖动转视角：手指在画面上移动了多少，就发多少
                     val (w, h) = out.contentSize()
                     val g = lookGain ?: 1f
                     if (w > 0 && h > 0) out.delta(dx / w * g, dy / h * g)
-                } else if (dragging) {
+                } else if (dragging || moveOnly) {
                     out.toRemote(p.x, p.y)?.let {
                         setCursor(it.first, it.second)
                         out.move(cursorX, cursorY)
@@ -423,7 +435,7 @@ class Gestures(
             return
         }
         if (kind == Kind.TWO && remaining == 1) {
-            val tap = !twoMoved && maxFingers == 2 && t - twoStartT < TWO_TAP_MS
+            val tap = !moveOnly && !virtualButtonHeld && !twoMoved && maxFingers == 2 && t - twoStartT < TWO_TAP_MS
             if (tap) {
                 out.haptic()
                 if (mode == Mode.TOUCH) {
@@ -459,14 +471,14 @@ class Gestures(
                 Mode.TRACKPAD -> {
                     if (dragging) {
                         out.button(LEFT, false)
-                    } else if (!moved) {
+                    } else if (!moved && !moveOnly) {
                         if (t - startT < TAP_MS) click(LEFT) else if (!turning) click(RIGHT)
                     }
                 }
                 Mode.TOUCH -> {
                     if (dragging) {
                         out.button(LEFT, false)
-                    } else if (!touchRightClicked && !looking && !(turning && t - startT >= TAP_MS)) {
+                    } else if (!moveOnly && !touchRightClicked && !looking && !(turning && t - startT >= TAP_MS)) {
                         out.ripple(startX, startY)
                         click(LEFT)
                     }

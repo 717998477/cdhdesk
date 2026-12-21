@@ -83,6 +83,7 @@ fn settings() -> QualitySettings {
         // 不带时不把光标画进画面（Android 不带）
         draw_cursor: false,
         video_paused: false,
+        riv_video_mask: 0,
     }
 }
 

@@ -150,6 +150,35 @@ fn frame_tracks_damage_colors_unicode_and_cursor() {
 }
 
 #[test]
+fn fullscreen_color_queries_and_sgr_wheel() {
+    let mut s = Screen::new(Size(48, 14));
+    // A TUI may enable several mouse modes before querying its theme, across packets.
+    s.feed(
+        1,
+        "\x1b[?1049h\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h\x1b]10;",
+        0,
+    );
+    let msg = s.feed(1, "?\x07\x1b]11;?\x07\x1b]4;2;?\x07\x1b[c", 0);
+    let reply = serde_json::from_slice::<Value>(&msg).unwrap();
+    assert_eq!(
+        reply["reply"],
+        concat!(
+            "\x1b]10;rgb:e3e3/e6e6/efef\x07",
+            "\x1b]11;rgb:0b0b/0d0d/1414\x07",
+            "\x1b]4;2;rgb:3535/d4d4/9a9a\x07",
+            "\x1b[?6c",
+        )
+    );
+    s.feed(1, "\x1b[48;2;18;48;36m  ok  \x1b[49m", 0);
+    let frame = s.frame(true);
+    assert_eq!(u16_at(&frame, 20), 6); // including trailing spaces
+    assert_eq!(&frame[26..30], &0xff123024u32.to_le_bytes());
+    let wheel = |lines| Action::Scroll { lines, x: 2, y: 4 };
+    assert_eq!(s.action(wheel(1)), "\x1b[<64;3;5M");
+    assert_eq!(s.action(wheel(-1)), "\x1b[<65;3;5M");
+}
+
+#[test]
 fn scrollback_and_full_screen_wheel_do_not_mix() {
     let mut s = Screen::new(Size(10, 3));
     s.feed(1, "1\r\n2\r\n3\r\n4\r\n5", 0);

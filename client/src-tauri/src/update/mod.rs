@@ -10,13 +10,14 @@
 //! * **检查**：打开了"自动检查更新"（默认打开）时，启动 1 分钟后检查一次，之后每 6 小时一次；托盘菜单、控制台里
 //!   也可以马上检查。用 GitHub 的 REST API（不登录，每个 IP 每小时 60 次，够用）；
 //! * **安装**：发现新版本只提示（托盘菜单、托盘图标的提示文字、控制台的设置），用户点了才下载、安装：装新版本要停下
-//!   被控端，正在进行的远程控制会断开（控制端随后自动重连），不能挑用户不知道的时候装。下载的文件按 GitHub 给每个文件
-//!   记下的 SHA-256（没有的话按发布里的 SHA256SUMS.txt）校验，对不上不装。各平台怎么装见 [`install`]；
+//!   被控端，正在进行的远程控制会断开（控制端随后自动重连），不能挑用户不知道的时候装。编入更新公钥时按签名清单
+//!   校验，检查和下载都可选 HTTPS 加速源。否则只直连，用 GitHub 的 SHA-256 或 SHA256SUMS.txt。各平台怎么装见 [`install`]；
 //!   不能自己装的（调试构建、不是用安装包装的）打开发布页面，手动下载；
-//! * 选的通道、要不要自动检查记在 config.toml 的 `update_channel`、`check_updates` 里（见 [`crate::config`]）。
+//! * 通道、加速源、自动检查记在 config.toml 的 `update_channel`、`update_proxy`、`check_updates` 里（见 [`crate::config`]）。
 //!   下载的文件放在临时目录里，之后启动时删掉。没有授权安装时，本次运行里重试会重新校验、复用安装包。
 
 mod install;
+mod manifest;
 
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -35,6 +36,33 @@ pub const REPO: Option<&str> = match option_env!("AIRHAND_UPDATE_REPO") {
     Some(r) if !r.is_empty() => Some(r),
     _ => None,
 };
+
+/// 空字符串表示直连；其余只接受 HTTPS 前缀，不接受凭据、查询参数、片段、转义和相对路径。
+/// 保留尾部一个斜杠，再直接拼上完整的 GitHub URL。和 Android 的 UpdateProxy 一致。
+pub fn normalize_proxy(value: &str) -> Option<String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Some(String::new());
+    }
+    let rest = value.strip_prefix("https://")?;
+    let authority = rest.split('/').next()?;
+    if value.len() > 512
+        || authority.is_empty()
+        || authority.ends_with(':')
+        || !rest
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".-:[]/_~".contains(&b))
+        || rest.split('/').any(|part| matches!(part, "." | ".."))
+    {
+        return None;
+    }
+    let url = tauri::Url::parse(value).ok()?;
+    if !url.has_host() || url.port() == Some(0) || url.path().contains([':', '[', ']']) {
+        return None;
+    }
+    let prefix = format!("{}/", value.trim_end_matches('/'));
+    (prefix.len() <= 512).then_some(prefix)
+}
 
 // 写错了在编译时就报错（拼进 URL 里，只允许 GitHub 用户名、仓库名里的字符）
 const _: () = assert!(
@@ -135,7 +163,7 @@ pub struct Asset {
     pub name: String,
     pub url: String,
     pub size: u64,
-    /// GitHub 记下的 SHA-256（`digest`）。没有时用 [`Asset::sums`]
+    /// 签名清单里的 SHA-256。未配置公钥、直连时用 GitHub 的 `digest` 或 [`Asset::sums`]
     pub sha256: Option<[u8; 32]>,
     /// 同一个发布里的 SHA256SUMS.txt
     pub sums: Option<String>,
@@ -199,6 +227,8 @@ impl UpdateState {
 pub enum UpdateProblem {
     /// 连不上 GitHub、GitHub 回答了错误（`detail`：技术信息，英文）
     Network { detail: String },
+    /// 没有发布者的签名清单、签名无效或内容不匹配
+    Manifest,
     /// 下载下来的文件和发布时记下的校验值对不上（或者没有校验值）：不装
     Corrupted,
     /// 用户在系统的提示里没有允许（Windows 的用户账户控制、Linux 的管理员密码）
@@ -218,6 +248,8 @@ pub struct UpdateStatus {
     /// 现在的版本
     pub current: String,
     pub channel: Channel,
+    /// None：没有更新公钥，不提供加速选项；空串：GitHub 直连；否则为规范化的 HTTPS 前缀。
+    pub proxy: Option<String>,
     /// 自动检查更新
     pub auto_check: bool,
     /// 这一份 Airhand 能自己装新版本；不能的话"更新"打开发布页面
@@ -335,8 +367,6 @@ enum Cmd {
     Check { manual: bool },
     /// 下载、安装找到的新版本（还没找过就先检查）
     Install,
-    /// 换了通道：重新检查
-    Recheck,
     /// 打开、关掉了自动检查
     Auto,
 }
@@ -370,16 +400,32 @@ impl Updater {
         let _ = self.tx.send(Cmd::Install);
     }
 
-    /// 换通道（马上生效，重新检查）。记进配置文件由调用方做（Windows 为所有用户安装时经服务里的被控端写）
-    pub fn set_channel(&self, channel: Channel) {
+    /// 换通道或加速源，先清掉原来的候选版本（包括失败重试），不让它沿用旧的下载地址。
+    pub fn set_source(&self, channel: Option<Channel>, proxy: Option<String>) {
+        let mut recheck = false;
         let changed = self.hub.send_if_modified(|s| {
-            let changed = s.update.channel != channel;
-            s.update.channel = channel;
-            changed
+            let u = &mut s.update;
+            if matches!(
+                u.state,
+                UpdateState::Downloading { .. } | UpdateState::Installing { .. }
+            ) {
+                return false;
+            }
+            let channel = channel.unwrap_or(u.channel);
+            let proxy = proxy.or_else(|| u.proxy.clone());
+            if u.channel == channel && u.proxy == proxy {
+                return false;
+            }
+            u.channel = channel;
+            u.proxy = proxy;
+            recheck = u.auto_check || u.state != UpdateState::Idle;
+            if recheck {
+                u.state = UpdateState::Checking;
+            }
+            true
         });
-        if changed {
-            info!(channel = channel.code(), "update channel changed");
-            let _ = self.tx.send(Cmd::Recheck);
+        if changed && recheck {
+            self.check();
         }
     }
 
@@ -419,6 +465,7 @@ pub fn initial(target: &Target) -> UpdateStatus {
         enabled: REPO.is_some(),
         current: crate::config::VERSION.to_string(),
         channel: s.update_channel,
+        proxy: manifest::PUBLIC_KEY.map(|_| s.update_proxy.clone()),
         auto_check: s.check_updates,
         can_install: target.can_install(),
         state: UpdateState::Idle,
@@ -486,17 +533,6 @@ impl Worker {
             match cmd {
                 Some(Cmd::Check { manual }) => self.check(manual),
                 Some(Cmd::Install) => self.install(),
-                // 换了通道：之前找到的新版本可能不算了。检查过（或者会自动检查）的话马上按新的通道再查一次
-                Some(Cmd::Recheck) => {
-                    let st = self.hub.borrow().update.clone();
-                    if !st.state.busy() {
-                        if st.auto_check || st.state != UpdateState::Idle {
-                            self.check(false);
-                        } else {
-                            self.set(UpdateState::Idle);
-                        }
-                    }
-                }
                 // 刚打开自动检查：过一会儿就查（不用等 6 小时）
                 Some(Cmd::Auto) => next = next.min(Instant::now() + Duration::from_secs(5)),
                 None if auto => {
@@ -518,51 +554,63 @@ impl Worker {
         });
     }
 
-    /// 检查。自动检查失败时不打扰：之前找到的新版本、已经是最新的结果留着
+    /// 自动检查遇到网络错误时保留之前的结果；没有签名、验签失败时不保留更新按钮。
     fn check(&self, manual: bool) {
-        let before = self.hub.borrow().update.state.clone();
+        let status = self.hub.borrow().update.clone();
+        let before = status.state;
         if matches!(
             before,
             UpdateState::Downloading { .. } | UpdateState::Installing { .. }
         ) {
             return;
         }
-        let channel = self.hub.borrow().update.channel;
+        let channel = status.channel;
         self.set(UpdateState::Checking);
         let current = Version::parse(crate::config::VERSION).expect("CARGO_PKG_VERSION is semver");
-        match install::releases(&self.agent, self.repo, channel) {
-            Ok(list) => {
-                let found = pick(list, channel, &current, self.repo, ASSET_SUFFIX);
+        let next = match install::check(
+            &self.agent,
+            self.repo,
+            channel,
+            &current,
+            status.proxy.as_deref().unwrap_or_default(),
+            manifest::PUBLIC_KEY,
+        ) {
+            Ok(found) => {
                 match &found {
                     Some(r) => info!(version = r.version, "a new version is available"),
                     None => info!(channel = channel.code(), "Airhand is up to date"),
                 }
-                // 检查期间换了通道：这次的结果不算，按新的通道再查（Recheck 已经排着了）
-                if self.hub.borrow().update.channel != channel {
-                    return;
-                }
-                self.set(match found {
+                match found {
                     Some(release) => UpdateState::Available { release },
                     None => UpdateState::UpToDate,
-                });
+                }
             }
-            Err(detail) => {
-                warn!("checking for updates failed: {detail}");
+            Err(problem) => {
+                warn!(?problem, "checking for updates failed");
                 let kept = !manual
+                    && matches!(problem, UpdateProblem::Network { .. })
                     && matches!(
                         before,
                         UpdateState::Available { .. } | UpdateState::UpToDate
                     );
-                self.set(if kept {
+                if kept {
                     before
                 } else {
                     UpdateState::Failed {
-                        problem: UpdateProblem::Network { detail },
+                        problem,
                         release: None,
                     }
-                });
+                }
             }
-        }
+        };
+        // 检查途中切换来源时，连错误也不能覆盖新来源的状态。新检查已经排队。
+        self.hub.send_if_modified(|s| {
+            if s.update.channel != channel || s.update.proxy != status.proxy {
+                return false;
+            }
+            s.update.state = next;
+            true
+        });
     }
 
     fn prepare_installer(&mut self, release: &Release) -> Result<install::Download, UpdateProblem> {
@@ -570,12 +618,6 @@ impl Worker {
             return Ok(file);
         }
         info!(version = release.version, "downloading the update");
-        let total = release.asset.size;
-        self.set(UpdateState::Downloading {
-            release: release.clone(),
-            received: 0,
-            total,
-        });
         let mut shown = (0u64, Instant::now());
         let progress = |received: u64, total: u64| {
             // 托盘菜单每次都要重建：百分之一以上、隔 300 毫秒以上才更新
@@ -616,6 +658,20 @@ impl Worker {
             }
         }
         let Some(release) = release else { return };
+        // 在拿到候选版本和锁定下载之间，用户可能切换了加速源。复用缓存也要先锁定。
+        if !self.hub.send_if_modified(|s| {
+            if s.update.state.busy() || s.update.state.release() != Some(&release) {
+                return false;
+            }
+            s.update.state = UpdateState::Downloading {
+                release: release.clone(),
+                received: 0,
+                total: release.asset.size,
+            };
+            true
+        }) {
+            return;
+        }
         let file = match self.prepare_installer(&release) {
             Ok(f) => f,
             Err(p) => return self.failed(release, p),
@@ -836,6 +892,200 @@ mod tests {
     }
 
     #[test]
+    fn proxy_prefixes() {
+        assert_eq!(normalize_proxy("").as_deref(), Some(""));
+        assert_eq!(
+            normalize_proxy(" https://gh-proxy.org/// ").as_deref(),
+            Some("https://gh-proxy.org/")
+        );
+        assert_eq!(
+            normalize_proxy("https://mirror.example:8443/gh").as_deref(),
+            Some("https://mirror.example:8443/gh/")
+        );
+        for bad in [
+            "http://mirror.org",
+            "file:///tmp",
+            "https:///github.com",
+            "https://a@b.org",
+            "https://a:b@b.org",
+            "https://b.org?q",
+            "https://a.org/#",
+            "https://a.org/%2e",
+            "https://b.org/../a",
+            "https://b.org:0",
+            "https://b.org:65536",
+            "https://a.org\\b",
+            "https://a.org/\nb",
+            &format!("https://a.org/{}", "x".repeat(512)),
+        ] {
+            assert_eq!(normalize_proxy(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn proxy_switch_clears_the_old_retry_and_respects_manual_checks() {
+        let (tx, rx) = mpsc::channel();
+        let hub = crate::status::new_hub();
+        hub.send_modify(|s| {
+            s.update = UpdateStatus {
+                proxy: Some(String::new()),
+                ..Default::default()
+            }
+        });
+        let updater = Updater {
+            tx,
+            hub: hub.clone(),
+        };
+        let proxy = "https://example.org/".to_string();
+        updater.set_source(None, Some(proxy.clone()));
+        assert_eq!(hub.borrow().update.proxy.as_ref(), Some(&proxy));
+        assert!(rx.try_recv().is_err()); // 从未查过，且关闭了自动检查
+        let release = pick(
+            vec![release("v1.2.3", false, true)],
+            Channel::Stable,
+            &Version::parse("1.0.0").unwrap(),
+            REPO,
+            SUFFIX,
+        )
+        .unwrap();
+        hub.send_modify(|s| {
+            s.update.state = UpdateState::Failed {
+                problem: UpdateProblem::Network {
+                    detail: "interrupted".into(),
+                },
+                release: Some(release.clone()),
+            }
+        });
+        updater.set_source(None, Some(String::new()));
+        assert_eq!(hub.borrow().update.state, UpdateState::Checking);
+        assert!(matches!(rx.try_recv(), Ok(Cmd::Check { .. })));
+        hub.send_modify(|s| {
+            s.update.state = UpdateState::Downloading {
+                release,
+                received: 0,
+                total: 3,
+            }
+        });
+        updater.set_source(None, Some(proxy));
+        assert_eq!(hub.borrow().update.proxy.as_deref(), Some(""));
+        assert!(rx.try_recv().is_err());
+    }
+
+    // Node 发布脚本签出的样例，和 Android 共用。生产构建只认编译进去的公钥。
+    const FIXTURE: &str = include_str!("../../../../.github/scripts/test-update.json");
+
+    #[test]
+    fn signed_update_through_proxy() {
+        use ureq::http::{Request, Response};
+        use ureq::middleware::MiddlewareNext;
+
+        let fixture: serde_json::Value = serde_json::from_str(FIXTURE).unwrap();
+        let key = fixture["key"].as_str().unwrap();
+        let proxy = "https://mirror.example/gh/";
+        let current = Version::parse("1.2.2").unwrap();
+        let name = format!("Airhand_1.2.3_{ASSET_SUFFIX}");
+        let base = format!("https://github.com/{REPO}/releases");
+        let api = format!("{proxy}https://api.github.com/repos/{REPO}/releases");
+        let manifest = format!("{proxy}{base}/download/v1.2.3/Airhand-update.json");
+        let download = format!("{proxy}{base}/download/v1.2.3/{name}");
+        let hint = serde_json::json!({
+            "tag_name":"v1.2.3", "html_url": format!("{base}/tag/other"),
+            "assets": [{
+                "name": name, "browser_download_url": format!("{base}/download/v1.2.3/wrong"),
+                "size": 999, "digest": format!("sha256:{}", "aa".repeat(32)),
+            }]
+        });
+        let (tx, rx) = mpsc::channel();
+        let agent = ureq::Agent::config_builder()
+            .middleware(move |req: Request<ureq::SendBody>, _: MiddlewareNext| {
+                tx.send(req.uri().to_string()).unwrap();
+                let body = match req.uri().path() {
+                    p if p.ends_with("/latest") => hint.to_string(),
+                    p if p.ends_with("/releases") => format!("[{hint}]"),
+                    p if p.ends_with("/Airhand-update.json") => FIXTURE.to_owned(),
+                    p if p.ends_with(ASSET_SUFFIX) => "abc".to_owned(),
+                    p => panic!("unexpected request: {p}"),
+                };
+                Ok(Response::new(ureq::Body::builder().data(body)))
+            })
+            .build()
+            .new_agent();
+        for (channel, query) in [
+            (Channel::Stable, "/latest"),
+            (Channel::Prerelease, "?per_page=30"),
+        ] {
+            let r = install::check(&agent, REPO, channel, &current, proxy, Some(key))
+                .unwrap()
+                .unwrap();
+            assert_eq!(r.page, format!("{base}/tag/v1.2.3"));
+            assert_eq!(r.asset.name, name);
+            assert_eq!(r.asset.size, 3);
+            assert_eq!(r.asset.url, download);
+            assert_eq!(r.asset.sums, None);
+            let file = install::download(&agent, &r.asset, |_, _| {}).unwrap();
+            std::fs::remove_dir_all(file.path.parent().unwrap()).unwrap();
+            assert_eq!(
+                rx.try_iter().collect::<Vec<_>>(),
+                [format!("{api}{query}"), manifest.clone(), download.clone()]
+            );
+        }
+        // 没有公钥不能请求加速源；错误公钥无论直连还是加速都不回退到 API 里的摘要。
+        assert_eq!(
+            install::check(&agent, REPO, Channel::Stable, &current, proxy, None),
+            Err(UpdateProblem::Manifest)
+        );
+        assert!(rx.try_recv().is_err());
+        for prefix in [proxy, ""] {
+            assert_eq!(
+                install::check(
+                    &agent,
+                    REPO,
+                    Channel::Stable,
+                    &current,
+                    prefix,
+                    Some("invalid")
+                ),
+                Err(UpdateProblem::Manifest)
+            );
+        }
+    }
+
+    #[test]
+    fn signed_manifest_rejects_tampering_and_substitution() {
+        let fixture: serde_json::Value = serde_json::from_str(FIXTURE).unwrap();
+        let key = fixture["key"].as_str().unwrap();
+        let mut candidate = pick(
+            vec![release("v1.2.3", false, true)],
+            Channel::Stable,
+            &Version::parse("1.0.0").unwrap(),
+            REPO,
+            SUFFIX,
+        )
+        .unwrap();
+        let verify = |text: &str, repo: &str, r: &Release, suffix: &str| {
+            manifest::verify(text, key, repo, r, suffix, "")
+        };
+        assert!(verify(FIXTURE, REPO, &candidate, SUFFIX).is_some());
+        assert!(verify("{}", REPO, &candidate, SUFFIX).is_none());
+        assert!(
+            verify(
+                &FIXTURE.replace("ba7816bf", "ff7816bf"),
+                REPO,
+                &candidate,
+                SUFFIX
+            )
+            .is_none()
+        );
+        assert!(verify(FIXTURE, "other/airhand", &candidate, SUFFIX).is_none());
+        assert!(verify(FIXTURE, REPO, &candidate, "unknown").is_none());
+        candidate.prerelease = true;
+        assert!(verify(FIXTURE, REPO, &candidate, SUFFIX).is_none());
+        candidate.prerelease = false;
+        candidate.version = "1.2.4".into();
+        assert!(verify(FIXTURE, REPO, &candidate, SUFFIX).is_none());
+    }
+
+    #[test]
     fn retry_after_declining_install() {
         use sha2::{Digest, Sha256};
         use ureq::http::{Request, Response};
@@ -923,7 +1173,7 @@ mod tests {
         let agent = install::agent();
         let old = Version::parse("0.3.0").unwrap();
         for channel in [Channel::Stable, Channel::Prerelease] {
-            let list = install::releases(&agent, REPO, channel).unwrap();
+            let list = install::releases(&agent, REPO, channel, "").unwrap();
             assert!(!list.is_empty(), "{channel:?}");
             let r = pick(list, channel, &old, REPO, ASSET_SUFFIX).unwrap();
             println!(
@@ -937,7 +1187,7 @@ mod tests {
                 !Version::parse(&r.version).unwrap().pre.is_empty()
             );
         }
-        let list = install::releases(&agent, REPO, Channel::Prerelease).unwrap();
+        let list = install::releases(&agent, REPO, Channel::Prerelease, "").unwrap();
         let r = pick(list, Channel::Prerelease, &old, REPO, ASSET_SUFFIX).unwrap();
         let mut last = 0;
         let file = install::download(&agent, &r.asset, |got, total| {
@@ -968,6 +1218,7 @@ mod tests {
             enabled: true,
             current: "0.4.0".into(),
             channel: Channel::Prerelease,
+            proxy: Some("https://example.org/".into()),
             auto_check: true,
             can_install: true,
             state: UpdateState::Failed {
@@ -980,6 +1231,7 @@ mod tests {
         let v = serde_json::to_value(&st).unwrap();
         assert_eq!(v["state"], "failed");
         assert_eq!(v["channel"], "prerelease");
+        assert_eq!(v["proxy"], "https://example.org/");
         assert_eq!(v["autoCheck"], true);
         assert_eq!(v["problem"]["kind"], "network");
         assert_eq!(v["problem"]["detail"], "timeout");

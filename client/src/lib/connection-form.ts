@@ -1,7 +1,7 @@
 import type { ExtensionPosition, ExtensionResolution } from "./api";
 
 // 主页上的设备编号、配对码都是 6 位码表字符（0-9 + A-Z，每个字符独立，见 lib/code.ts）。
-import { codeChars } from "./code";
+import { codeChars } from "./code.ts";
 
 /** 输入框里只留码表字符（数字、字母一样用，大小写不敏感） */
 export const codeDigits = (text: string) => codeChars(text.normalize("NFKC"));

@@ -86,6 +86,9 @@ class ProtocolTest {
         first[2] = 3
         assertEquals(Codec.AV1_HIGH, Media.video(first)?.codec)
         assertEquals(Codec.AV1_HIGH, Codec.fromWire("av1High"))
+        first[2] = 4
+        assertEquals(Codec.RIV, Media.video(first)?.codec)
+        assertEquals(Codec.RIV, Codec.fromWire("riv"))
         // 不认识的编码格式：不猜成 H.264
         first[2] = 9
         assertEquals(null, Media.video(first))

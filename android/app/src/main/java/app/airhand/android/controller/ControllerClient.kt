@@ -8,15 +8,20 @@ import android.util.Log
 import app.airhand.android.core.Native
 import app.airhand.android.core.Problem
 import app.airhand.android.core.ServerState
+import app.airhand.android.data.DeviceStore
 import app.airhand.android.data.SavedDevice
 import app.airhand.android.data.SettingsStore
+import app.airhand.android.data.relay
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import kotlin.concurrent.thread
@@ -25,12 +30,13 @@ import kotlin.concurrent.thread
  * 控制端与中转服务器的连接（Rust 的 `ControllerService`）：应用在前台、或者有会话时保持连接，
  * 掉线后 Rust 那边自动重连。应用退到后台、也没有会话一段时间后断开，省电。
  */
-class ControllerClient(private val settings: SettingsStore) {
+class ControllerClient(private val settings: SettingsStore, val address: String, private val devices: DeviceStore) {
     private val lock = Any()
 
     @Volatile
     private var handle = 0L
     private var foreground = false
+    private var disposed = false
     private var users = 0
     private val main = Handler(Looper.getMainLooper())
     private val stopLater = Runnable {
@@ -42,6 +48,17 @@ class ControllerClient(private val settings: SettingsStore) {
     private val _server = MutableStateFlow<ServerState>(ServerState.Connecting)
     val server: StateFlow<ServerState> = _server.asStateFlow()
 
+    private val presence = DevicePresence(address)
+    val devicePresence = presence.online
+    private var presenceJob: Job? = null
+
+    /** watchDevices 只更新 Rust 本地订阅，不等待网络。在锁内提交，避免新旧列表乱序。 */
+    private fun refreshPresenceLocked() {
+        val active = handle != 0L && foreground && _server.value == ServerState.Connected
+        val command = presence.replace(if (active) devices.flow.value else emptyList()) ?: return
+        if (handle != 0L) Native.ctlCall(handle, command.toString())
+    }
+
     private val _hostOnline = MutableSharedFlow<String>(extraBufferCapacity = 16)
 
     /** 在等的被控端（6 位控制码）重新上线了 */
@@ -52,6 +69,7 @@ class ControllerClient(private val settings: SettingsStore) {
 
     /** 与桌面和终端会话互不影响。即使页面重建，同一设备也只能有一个操作在途。 */
     suspend fun deviceAction(device: SavedDevice, action: DeviceAction): Problem? {
+        if (!device.server.equals(address, ignoreCase = true)) return Problem("notConnected")
         if (device.hostKey.isNullOrBlank()) return Problem("pairingRequired")
         val h = synchronized(lock) {
             if (handle == 0L || server.value != ServerState.Connected) return Problem("notConnected")
@@ -84,6 +102,7 @@ class ControllerClient(private val settings: SettingsStore) {
             main.removeCallbacks(stopLater)
             main.postDelayed(stopLater, IDLE_STOP_MS)
         }
+        refreshPresenceLocked()
     }
 
     /** 会话开始用这条连接（会话结束时 [release]） */
@@ -101,19 +120,20 @@ class ControllerClient(private val settings: SettingsStore) {
         }
     }
 
-    /** 服务器设置变了：用新设置重新连接（正在进行的会话会断开） */
-    fun restart() = synchronized(lock) {
+    /** 地址被删除或信任设置改变。旧会话即使稍后才 acquire，也不能用新设置重启。 */
+    fun dispose() = synchronized(lock) {
+        disposed = true
+        main.removeCallbacks(stopLater)
         stopLocked()
-        if (foreground || users > 0) startLocked()
     }
 
     private fun startLocked() {
-        if (handle != 0L) return
-        val s = settings.value
+        if (disposed || handle != 0L) return
+        val s = settings.value.relay(address) ?: return
         val cfg = JSONObject()
             .put("server", s.server)
             .put("fingerprint", s.fingerprint)
-            .put("token", s.token)
+            .put("token", settings.value.token)
             .put("trust", s.trustJson())
             .put("name", settings.deviceName())
             .put("os", osName())
@@ -128,6 +148,11 @@ class ControllerClient(private val settings: SettingsStore) {
         }
         handle = h
         _server.value = ServerState.Connecting
+        presenceJob = CoroutineScope(Dispatchers.Default).launch {
+            devices.flow.collect {
+                synchronized(lock) { if (handle == h) refreshPresenceLocked() }
+            }
+        }
         thread(name = "airhand-ctl-events", isDaemon = true) { pump(h) }
     }
 
@@ -135,6 +160,9 @@ class ControllerClient(private val settings: SettingsStore) {
         val h = handle
         if (h == 0L) return
         handle = 0L
+        presenceJob?.cancel()
+        presenceJob = null
+        refreshPresenceLocked()
         Native.ctlStop(h)
         _server.value = ServerState.Connecting
     }
@@ -144,10 +172,20 @@ class ControllerClient(private val settings: SettingsStore) {
             val text = Native.ctlPollEvent(h, 500) ?: continue
             val e = runCatching { JSONObject(text) }.getOrNull() ?: continue
             when (e.optString("type")) {
-                "server" -> if (handle == h) _server.value = ServerState.parse(e.getJSONObject("state"))
+                "server" -> synchronized(lock) {
+                    if (handle == h) {
+                        _server.value = ServerState.parse(e.getJSONObject("state"))
+                        refreshPresenceLocked()
+                    }
+                }
+                "devicePresence" -> synchronized(lock) {
+                    if (handle == h) presence.snapshot(e)
+                }
                 "hostOnline" -> _hostOnline.tryEmit(Code.chars(e.optInt("code")))
                 // 第一次连上服务器：记下它的证书指纹（不重新连接）
-                "serverTrust" -> settings.learnTrust(e.optString("server"), e.optString("fp"))
+                "serverTrust" -> synchronized(lock) {
+                    if (handle == h && e.optString("server") == address) settings.learnTrust(address, e.optString("fp"))
+                }
                 "identity" -> settings.learnIdentity(e.optString("key"))
             }
         }

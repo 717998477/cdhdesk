@@ -26,6 +26,7 @@ use super::registry::MAX_WAITING;
 use super::tokens::{ct_eq, hmac_sha256};
 use super::*;
 
+mod device_presence;
 mod relay_bench;
 
 /// 认得所有控制端的被控端（测试用：省掉配对）
@@ -637,11 +638,38 @@ async fn controller_service_waits_for_the_host() {
             r => break r,
         }
     };
-    let token = Some(first.unwrap().resume);
+    let device = airhand_proto::signal::WatchedDevice {
+        code: id.code,
+        resume: first.unwrap().resume,
+    };
+    let token = Some(device.resume);
+    // 同一条信令连接上，设备列表和等待重连各收各的通知，列表不占用重连名额。
+    let (status_tx, mut status_rx) = mpsc::unbounded_channel();
+    svc.watch_devices(1, vec![device], move |s| {
+        let _ = status_tx.send(s.clone());
+    })
+    .unwrap();
+    assert_eq!(
+        timeout(Duration::from_secs(5), status_rx.recv())
+            .await
+            .unwrap()
+            .unwrap()
+            .online,
+        [id.code]
+    );
 
     host_conn.close(VarInt::from_u32(0), b"");
     wait_until("the host is gone", || broker.stats().hosts == 0).await;
     host.abort();
+    assert_eq!(
+        timeout(Duration::from_secs(5), status_rx.recv())
+            .await
+            .unwrap()
+            .unwrap()
+            .offline,
+        [id.code]
+    );
+    assert_eq!(waiter_count(&broker), 0);
     for _ in 0..FAIL_LIMIT {
         broker.record_failure(ip);
     }
@@ -656,6 +684,14 @@ async fn controller_service_waits_for_the_host() {
         .expect("host_online wasn't called")
         .unwrap();
     assert_eq!(code, id.code);
+    assert_eq!(
+        timeout(Duration::from_secs(5), status_rx.recv())
+            .await
+            .unwrap()
+            .unwrap()
+            .online,
+        [id.code]
+    );
     assert!(connect(token).await.is_ok());
 }
 
@@ -1981,6 +2017,9 @@ async fn clipboard_files_cross_the_relay_both_ways() {
     svc.command(Command::Input {
         sid,
         events: vec![InputEvent::Text { text: "v".into() }],
+        at: None,
+        wat: None,
+        probe: None,
     })
     .unwrap();
     let offer = match timeout(Duration::from_secs(5), session.incoming.recv())

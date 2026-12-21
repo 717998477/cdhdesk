@@ -10,7 +10,7 @@
 //   VideoFrame 上传成纹理 → 重采样到显示大小（1:1 时跳过）→ 可选锐化，再把这个 canvas 直接画到会话自己的
 //   2D canvas 上（都在显卡上；先 transferToImageBitmap 再画要多等约 2 ms）；
 // * 浏览器不支持 WebGL2、上下文丢了、连续出错：退回 2D canvas 的高质量缩放（不锐化），见 video.ts。
-import { fitSize } from "./fit.ts";
+import { fitSize, imageSize, type VideoImage } from "./fit.ts";
 
 export type EnhanceLevel = "off" | "low" | "medium" | "high";
 export const ENHANCE_LEVELS: EnhanceLevel[] = ["off", "low", "medium", "high"];
@@ -244,10 +244,9 @@ class Enhancer {
   }
 
   /** 把 `frame` 缩放到 `w`×`h` 并按需锐化。放不下（超过显卡的纹理上限）返回 null；出错时抛出 */
-  render(frame: VideoFrame, w: number, h: number, level: EnhanceLevel): OffscreenCanvas | null {
+  render(frame: VideoImage, w: number, h: number, level: EnhanceLevel): OffscreenCanvas | null {
     const gl = this.gl;
-    const fw = frame.displayWidth;
-    const fh = frame.displayHeight;
+    const [fw, fh] = imageSize(frame);
     const downscaled = w < fw || h < fh;
     if (!downscaled && level === "off") return null;
     if (w > this.maxSize || h > this.maxSize || fw > this.maxSize || fh > this.maxSize) return null;
@@ -327,7 +326,7 @@ let failures = 0;
  * 把 `frame` 缩放到 `w`×`h` 并按需锐化，返回画好的 canvas（共用的：马上画走，下一次调用会覆盖它）。
  * 不支持、放不下、出错时返回 null，调用的一方照原来的方法画
  */
-export function enhance(frame: VideoFrame, w: number, h: number, level: EnhanceLevel): OffscreenCanvas | null {
+export function enhance(frame: VideoImage, w: number, h: number, level: EnhanceLevel): OffscreenCanvas | null {
   if (failures >= MAX_FAILURES || typeof OffscreenCanvas === "undefined") return null;
   try {
     if (!shared || shared.lost) shared = new Enhancer();

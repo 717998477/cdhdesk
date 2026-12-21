@@ -97,6 +97,7 @@ final class GameOutput {
 /// 叠在画面上的按钮和摇杆。空白处不拦触摸（交给下面的画面）
 final class GameLayerView: UIView {
     let output = GameOutput()
+    private(set) lazy var mouse = VirtualMouseView(output: output)
     private(set) var layout: GameLayout?
     private var controls: [GameControl] = []
     var os: OsKind = .windows
@@ -105,22 +106,24 @@ final class GameLayerView: UIView {
         super.init(frame: frame)
         isMultipleTouchEnabled = true
         backgroundColor = .clear
+        addSubview(mouse)
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
     func apply(_ l: GameLayout?) {
         if l == layout { return }
+        mouse.reset()
         output.releaseAll()
         controls.forEach { $0.removeFromSuperview() }
         controls.removeAll()
         layout = l
+        output.haptics = l?.haptics ?? true
         guard let l else { return }
-        output.haptics = l.haptics
         for item in l.items {
             let c: GameControl = item.kind == .stick ? GameStick(item: item, output: output) : GameButton(item: item, output: output, os: os)
             c.alpha = l.opacity
-            addSubview(c)
+            insertSubview(c, belowSubview: mouse)
             controls.append(c)
         }
         setNeedsLayout()
@@ -128,6 +131,7 @@ final class GameLayerView: UIView {
 
     /// 打开菜单、切到后台、断线、打开键盘：按着的键全部松开（包括切换着的）
     func releaseAll() {
+        mouse.reset()
         controls.forEach { $0.reset() }
         output.releaseAll()
     }
@@ -135,6 +139,7 @@ final class GameLayerView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         let area = bounds.inset(by: safeAreaInsets)
+        mouse.place(in: area.insetBy(dx: 6, dy: 6))
         for c in controls {
             let s = c.item.size * (c.item.kind == .stick ? 1.35 : 1)
             let center = CGPoint(x: area.minX + area.width * c.item.x, y: area.minY + area.height * c.item.y)

@@ -46,6 +46,8 @@ test("媒体包：头和数据按 media.ts 解析，负载从头里写的长度�
   const first = bytes(fixture.media[0].hex);
   first[2] = 3;
   assert.equal(media.videoHeader(new DataView(first.buffer))?.codec, "av1High");
+  first[2] = 4;
+  assert.equal(media.videoHeader(new DataView(first.buffer))?.codec, "riv");
   // 不认识的编码格式：不猜成 H.264（序号照样读得出来，收到就确认）
   first[2] = 9;
   assert.equal(media.videoHeader(new DataView(first.buffer)), null);

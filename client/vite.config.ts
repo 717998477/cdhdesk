@@ -1,9 +1,13 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
-// 同一份构建既给桌面版（Tauri）用，也给网页版（airhand-web 提供静态文件）用。
+// Tauri 的构建钩子设置 TAURI_ENV_PLATFORM。桌面版用原生解码器，只有网页控制台需要 Wasm。
+const desktop = !!process.env.TAURI_ENV_PLATFORM;
+if (!desktop) await import("./scripts/build-riv-web.mjs");
+
 export default defineConfig({
   plugins: [react()],
+  define: { "import.meta.env.AIRHAND_DESKTOP": desktop },
   // 相对路径：网页版放在反向代理的子路径下（例如 https://example.com/airhand/）也能用
   base: "./",
   clearScreen: false,

@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Typeface
+import android.os.Build
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
@@ -13,6 +14,7 @@ import android.widget.OverScroller
 import app.airhand.android.R
 import app.airhand.android.controller.TerminalSession
 import app.airhand.android.core.Native
+import app.airhand.android.ui.session.handleTouchpadScroll
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.ceil
@@ -243,7 +245,53 @@ internal class TerminalCanvas(context: Context, private val tab: TerminalSession
         val n = (rest / ch).toInt()
         if (n == 0) return
         rest -= n * ch
+        scrollLines(n, x, y)
+    }
+
+    private fun scrollLines(n: Int, x: Float, y: Float) {
         tab.scroll(n, ((x - leftPad) / cw).toInt().coerceAtLeast(0), ((y + shift - topPad) / ch).toInt().coerceAtLeast(0))
+    }
+
+    private val wheel = TerminalWheel()
+    private var pointerX = 0f
+    private var pointerY = 0f
+
+    private fun wheelBy(lines: Float, x: Float, y: Float) {
+        if (lines == 0f) return
+        scroller.forceFinished(true)
+        val n = wheel.add(lines)
+        if (n != 0) scrollLines(n, x, y)
+    }
+
+    override fun onGenericMotionEvent(event: MotionEvent): Boolean {
+        if (touchpadScroll(event)) return true
+        if (event.actionMasked == MotionEvent.ACTION_SCROLL) {
+            val steps = event.getAxisValue(MotionEvent.AXIS_VSCROLL)
+            if (steps != 0f) {
+                // 本地历史一格三行；鼠标模式和全屏程序一格只发一次，由程序决定滚多远。
+                wheelBy(steps * (if (flags and 8 == 0) 3 else 1), event.x, event.y)
+                return true
+            }
+        }
+        return super.onGenericMotionEvent(event)
+    }
+
+    override fun onHoverEvent(event: MotionEvent): Boolean {
+        if (touchpadScroll(event)) return true
+        pointerX = event.x
+        pointerY = event.y
+        return super.onHoverEvent(event)
+    }
+
+    // Android 14+ 的实体触控板也可能发一串合成触摸。坐标是手指位置，用上次的指针位置发滚轮。
+    private fun touchpadScroll(event: MotionEvent): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return false
+        return handleTouchpadScroll(event.actionMasked, event.classification) {
+            val axis = MotionEvent.AXIS_GESTURE_SCROLL_Y_DISTANCE
+            var dy = event.getAxisValue(axis)
+            for (i in 0 until event.historySize) dy += event.getHistoricalAxisValue(axis, i)
+            wheelBy(-dy / ch, pointerX, pointerY)
+        }
     }
 
     private val scroller = OverScroller(context)
@@ -282,6 +330,7 @@ internal class TerminalCanvas(context: Context, private val tab: TerminalSession
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (touchpadScroll(event)) return true
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
             multi = false
             rest = 0f
@@ -295,5 +344,19 @@ internal class TerminalCanvas(context: Context, private val tab: TerminalSession
 
     private companion object {
         val BG = 0xff0b0d14.toInt()
+    }
+}
+
+/** 高精度滚轮和触控板的不足一行部分留到下一次，不和触摸拖动、惯性滚动混用。 */
+internal class TerminalWheel {
+    private var rest = 0f
+
+    fun add(lines: Float): Int {
+        if (!lines.isFinite()) return 0
+        if (rest * lines < 0f) rest = 0f
+        rest += lines
+        val n = rest.toInt()
+        rest -= n
+        return n
     }
 }

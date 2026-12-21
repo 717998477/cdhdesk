@@ -19,6 +19,8 @@ final class TerminalSession {
     enum Gesture { case tap, longPress, bell }
 
     let code: String
+    var server: String { client.address }
+    var deviceId: String { deviceKey(server, code) }
     private(set) var phase: RemoteSession.Phase = .connecting
     private(set) var hostName: String
     private(set) var hostOs: String
@@ -114,10 +116,11 @@ final class TerminalSession {
 
     init(app: AppModel, code: String, pairing: String?) {
         self.app = app
-        self.client = app.controller
+        let client = app.controller
+        self.client = client
         self.code = code
         self.pairing = pairing
-        saved = app.devices.get(code)
+        saved = app.devices.get(deviceKey(client.address, code))
         resume = saved?.resume.isEmpty == false ? saved?.resume : nil
         hostKey = saved?.hostKey
         hostName = saved?.title ?? Code.format(code)
@@ -303,7 +306,7 @@ final class TerminalSession {
             if !name.isEmpty, self.saved?.alias.isEmpty != false { self.hostName = name }
             if !os.isEmpty { self.hostOs = os }
             // 和桌面一样：只记下这台电脑和重连凭证
-            self.app?.devices.connected(code: self.code, name: name, os: os, resume: r, hostKey: key)
+            self.app?.devices.connected(server: self.server, code: self.code, name: name, os: os, resume: r, hostKey: key)
             if self.nextTerm == 0 {
                 // 新页面先等被控端的列表；旧版不会发列表。
                 DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in

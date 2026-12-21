@@ -12,11 +12,13 @@ class DecoderRecoveryTest {
     private val selection = CodecSelection(host)
     private val watch = DecodeWatchdog()
 
-    @Test fun av1HighIsNotAnAndroidCodecEvenWhenTheHostOffersIt() {
-        assertFalse(Codec.AV1_HIGH in Codec.ANDROID)
+    @Test fun desktopOnlyCodecsAreNeverSelectedEvenWhenTheHostOffersThem() {
         assertEquals(listOf(Codec.AV1, Codec.H265, Codec.H264), selection.available(host))
-        assertEquals(Codec.AV1, selection.pick(host, Codec.AV1_HIGH))
-        assertEquals(Codec.H264, selection.pick(listOf(Codec.AV1_HIGH, Codec.H264), null))
+        for (codec in listOf(Codec.AV1_HIGH, Codec.RIV)) {
+            assertFalse(codec in Codec.ANDROID)
+            assertEquals(Codec.AV1, selection.pick(host, codec))
+            assertEquals(Codec.H264, selection.pick(listOf(codec, Codec.H264), null))
+        }
     }
 
     @Test fun handshakeAndReconnectUseTheSamePriorityAndRespectFailures() {

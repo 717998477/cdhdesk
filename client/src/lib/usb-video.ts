@@ -1,11 +1,13 @@
 // 控制台 Worker 的两个方向。摄像头每帧独立压缩后上行；屏幕只写有令牌保护的本机 socket。
 import type { CameraState } from "./api";
+import { imageSize, type VideoImage } from "./fit.ts";
 
 /** 等比缩放，不裁剪。 */
-function fit(ctx: OffscreenCanvasRenderingContext2D, frame: VideoFrame) {
+function fit(ctx: OffscreenCanvasRenderingContext2D, frame: VideoImage) {
   const { width, height } = ctx.canvas;
-  const k = Math.min(width / frame.displayWidth, height / frame.displayHeight);
-  const w = Math.round(frame.displayWidth * k), h = Math.round(frame.displayHeight * k);
+  const [fw, fh] = imageSize(frame);
+  const k = Math.min(width / fw, height / fh);
+  const w = Math.round(fw * k), h = Math.round(fh * k);
   if (w !== width || h !== height) {
     ctx.fillStyle = "black";
     ctx.fillRect(0, 0, width, height);
@@ -75,22 +77,22 @@ export class ScreenOutput {
   private nextAt = 0;
   private ctx: OffscreenCanvasRenderingContext2D | null = null;
   private pixels = new Uint8Array();
-  private latest: () => VideoFrame | null;
+  private latest: () => VideoImage | null;
   private status: (s: CameraState) => void;
   private url: string;
 
-  constructor(url: string, latest: () => VideoFrame | null, status: (s: CameraState) => void) {
+  constructor(url: string, latest: () => VideoImage | null, status: (s: CameraState) => void) {
     this.url = url;
     this.latest = latest;
     this.status = status;
     this.update();
   }
 
-  private open(frame: VideoFrame) {
+  private open(frame: VideoImage) {
     const url = new URL(this.url);
     // 绝不能把本机输出发到网页控制台或中转地址。
     if (url.protocol !== "ws:" || url.hostname !== "127.0.0.1") throw new Error("not a local console");
-    [this.width, this.height] = screenSize(frame.displayWidth, frame.displayHeight);
+    [this.width, this.height] = screenSize(...imageSize(frame));
     url.search = `?screen=${this.width}x${this.height}`;
     const socket = this.socket = new WebSocket(url);
     socket.onmessage = (e) => {
@@ -130,7 +132,7 @@ export class ScreenOutput {
     });
   }
 
-  private async send(frame: VideoFrame, socket: WebSocket) {
+  private async send(frame: VideoImage, socket: WebSocket) {
     const wait = this.nextAt - performance.now();
     if (wait > 1 || socket.bufferedAmount) {
       this.dirty = true;
@@ -140,7 +142,7 @@ export class ScreenOutput {
     this.nextAt = performance.now() + 1000 / 60;
     const { width: w, height: h } = this;
     // 硬解 NV12 和软解 I420 只读回一次，不经过 RGB 或 JPEG。copyTo 的源跨 await 要单独持有。
-    if ((frame.format === "NV12" || frame.format === "I420") &&
+    if ("format" in frame && (frame.format === "NV12" || frame.format === "I420") &&
       frame.visibleRect?.width === w && frame.visibleRect.height === h && frame.displayWidth === w && frame.displayHeight === h) {
       const clone = frame.clone();
       try {

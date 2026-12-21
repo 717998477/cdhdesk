@@ -18,6 +18,13 @@ export const SNAP = 1.04;
 const MAX_LONG = 3840;
 const MAX_SHORT = 2160;
 
+/** 正常情况直接用解码帧；解码器把填充区也暴露出来时，用裁掉填充区的画布。 */
+export type VideoImage = VideoFrame | OffscreenCanvas;
+
+export function imageSize(image: VideoImage): [number, number] {
+  return "displayWidth" in image ? [image.displayWidth, image.displayHeight] : [image.width, image.height];
+}
+
 /** 被控端（桌面）按短边上限 `maxShort`（0 = 不限）编出来的尺寸，与 encoder::target_size 一致 */
 export function targetSize(w: number, h: number, maxShort: number): [number, number] {
   const short = Math.min(w, h);

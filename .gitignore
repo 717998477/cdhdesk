@@ -1,10 +1,16 @@
 target/
+client/src/lib/riv_web.wasm
+# Local Cargo overrides for developing the desktop client alongside other repositories.
+/client/.cargo/config.toml
 node_modules/
 client/dist/
 client/src-tauri/gen/
 # Windows 安装包带的 usbip-win2：打包前由 client/scripts/fetch-usbip-win2.mjs 下载（见 client/src-tauri/windows/usbip/README.md）
 client/src-tauri/windows/usbip/usbip-win2-setup.exe*
 client/src-tauri/windows/usbip/usbip-win2.nsh
+# Windows 终端：client/scripts/fetch-conpty.mjs 从微软的 NuGet 包提取
+client/src-tauri/windows/conpty/conpty.dll
+client/src-tauri/windows/conpty/*/OpenConsole.exe
 *.log
 web/.env
 # 根目录的 .env：docker-compose.yml 的变量（如固定镜像版本的 AIRHAND_VERSION）
