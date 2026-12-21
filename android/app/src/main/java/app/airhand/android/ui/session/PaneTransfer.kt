@@ -584,7 +584,11 @@ fun PaneTransfer(session: RemoteSession, onBack: () -> Unit) {
                                             name = item.name,
                                             subtitle = rowSubtitle(item.dir, item.mtime, item.size, ctx),
                                             isDir = item.dir,
-                                            checked = if (item.dir) null else item.name in selLocal,
+                                            checked = item.name in selLocal,
+                                            onToggle = {
+                                                active = Side.LOCAL
+                                                selLocal = if (item.name in selLocal) selLocal - item.name else selLocal + item.name
+                                            },
                                             onClick = {
                                                 active = Side.LOCAL
                                                 if (item.dir) {
@@ -628,17 +632,21 @@ fun PaneTransfer(session: RemoteSession, onBack: () -> Unit) {
                                         color = MaterialTheme.colorScheme.error,
                                         modifier = Modifier.padding(12.dp),
                                     )
-                                    sortedRemote.isEmpty() -> Text(
-                                        stringResource(if (remotePath.isEmpty()) R.string.files_no_disk else R.string.files_empty),
-                                        fontSize = 13.sp,
-                                        color = PaneSub,
-                                        modifier = Modifier.padding(14.dp),
-                                    )
                                     else -> LazyColumn(Modifier.fillMaxSize().padding(horizontal = 8.dp)) {
                                         if (remotePath.isNotEmpty()) {
                                             item(key = "remote-up") {
                                                 UpRow(Modifier.clickable { upRemote() })
                                                 HorizontalDivider(color = PaneDivider, modifier = Modifier.padding(start = 32.dp))
+                                            }
+                                        }
+                                        if (sortedRemote.isEmpty()) {
+                                            item(key = "remote-empty") {
+                                                Text(
+                                                    stringResource(if (remotePath.isEmpty()) R.string.files_no_disk else R.string.files_empty),
+                                                    fontSize = 13.sp,
+                                                    color = PaneSub,
+                                                    modifier = Modifier.padding(14.dp),
+                                                )
                                             }
                                         }
                                         items(sortedRemote, key = { it.name }) { item ->
@@ -651,7 +659,13 @@ fun PaneTransfer(session: RemoteSession, onBack: () -> Unit) {
                                                 subtitle = if (remotePath.isEmpty()) ctx.getString(R.string.pane_drive)
                                                 else rowSubtitle(item.dir, item.mtime, item.size, ctx),
                                                 isDir = item.dir,
-                                                checked = if (item.dir || remotePath.isEmpty()) null else item.name in selRemote,
+                                                checked = if (remotePath.isEmpty()) null else item.name in selRemote,
+                                                onToggle = if (remotePath.isEmpty()) null else {
+                                                    {
+                                                        active = Side.REMOTE
+                                                        selRemote = if (item.name in selRemote) selRemote - item.name else selRemote + item.name
+                                                    }
+                                                },
                                                 onClick = {
                                                     active = Side.REMOTE
                                                     if (item.dir) {
@@ -982,6 +996,7 @@ private fun PaneRow(
     checked: Boolean?,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
+    onToggle: (() -> Unit)? = null,
 ) {
     Row(
         Modifier
@@ -994,7 +1009,7 @@ private fun PaneRow(
             if (checked != null) {
                 Checkbox(
                     checked = checked,
-                    onCheckedChange = null,
+                    onCheckedChange = if (onToggle == null) null else { _ -> onToggle?.invoke() },
                     modifier = Modifier.size(22.dp),
                 )
             }
