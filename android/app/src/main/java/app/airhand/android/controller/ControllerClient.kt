@@ -181,13 +181,23 @@ class ControllerClient(private val settings: SettingsStore, val address: String,
                 "devicePresence" -> synchronized(lock) {
                     if (handle == h) presence.snapshot(e)
                 }
-                "hostOnline" -> _hostOnline.tryEmit(Code.chars(e.optInt("code")))
+                "hostOnline" -> eventCode(e)?.let { _hostOnline.tryEmit(it) }
                 // 第一次连上服务器：记下它的证书指纹（不重新连接）
                 "serverTrust" -> synchronized(lock) {
                     if (handle == h && e.optString("server") == address) settings.learnTrust(address, e.optString("fp"))
                 }
                 "identity" -> settings.learnIdentity(e.optString("key"))
             }
+        }
+    }
+
+    /** 事件里的控制码：兼容数字码值和 6 位码表字符串，不能直接 optInt（字母码会抛 NumberFormatException） */
+    private fun eventCode(e: JSONObject): String? {
+        val raw = e.opt("code") ?: return null
+        return when (raw) {
+            is Number -> Code.chars(raw.toInt())
+            is String -> raw.toIntOrNull()?.let(Code::chars) ?: Code.parse(raw)
+            else -> null
         }
     }
 

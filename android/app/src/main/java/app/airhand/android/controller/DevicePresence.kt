@@ -19,6 +19,7 @@ internal class DevicePresence(private val address: String) {
             for (d in devices) {
                 if (address.isEmpty() || !d.server.equals(address, ignoreCase = true)) continue
                 if (Code.parse(d.code) != d.code || d.code in this) continue
+                if (Code.value(d.code) == null) continue
                 val resume = d.resume ?: continue
                 if (!TOKEN.matches(resume)) continue
                 put(d.code, resume)
@@ -33,7 +34,7 @@ internal class DevicePresence(private val address: String) {
             .put("cmd", "watchDevices")
             .put("generation", generation)
             .put("devices", JSONArray(next.map { (code, resume) ->
-                JSONObject().put("code", code.toInt()).put("resume", Resume.toJson(resume))
+                JSONObject().put("code", Code.value(code)).put("resume", Resume.toJson(resume))
             }))
     }
 
@@ -44,7 +45,12 @@ internal class DevicePresence(private val address: String) {
         _online.value = buildMap {
             fun add(codes: JSONArray, value: Boolean) {
                 for (i in 0 until codes.length()) {
-                    val code = codes.optInt(i).toString()
+                    val raw = codes.opt(i)
+                    val code = when (raw) {
+                        is Number -> Code.chars(raw.toInt())
+                        is String -> raw.toIntOrNull()?.let(Code::chars) ?: Code.parse(raw)
+                        else -> null
+                    } ?: continue
                     if (code in watched) put(code, value)
                 }
             }

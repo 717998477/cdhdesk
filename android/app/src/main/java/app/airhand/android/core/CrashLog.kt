@@ -1,6 +1,8 @@
 package app.airhand.android.core
 
+import android.annotation.SuppressLint
 import android.app.ActivityManager
+import android.annotation.SuppressLint
 import android.app.ActivityManager.RunningAppProcessInfo
 import android.app.ApplicationExitInfo
 import android.content.ContentValues
@@ -146,12 +148,13 @@ object CrashLog {
         Record(f, m.groupValues[1].toLong(), m.groupValues[2], m.groupValues[3].toInt())
     }.sortedByDescending { it.at }
 
+    @SuppressLint("NewApi") // writeExternal 内部自己判断 Android 10+；低版本不会调用 MediaStore.Downloads
     private fun write(d: File, at: Long, kind: String, pid: Int, text: String) {
         d.mkdirs()
         File(d, "$at-$kind-$pid.txt").writeText(text)
         // 同时也放一份到系统“下载”里：崩溃后如果进不了应用、只能清除数据，应用目录里的记录会被一起删掉，
         // 下载里的这份还在，方便把调用栈发出来。
-        writeExternal(at, kind, pid, text)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) writeExternal(at, kind, pid, text)
     }
 
     /** 写到公共“下载/Airhand”目录（Android 10+，不需要存储权限）。失败不影响应用内记录。 */
