@@ -3,8 +3,11 @@ package app.airhand.android.core
 import android.app.ActivityManager
 import android.app.ActivityManager.RunningAppProcessInfo
 import android.app.ApplicationExitInfo
+import android.content.ContentValues
 import android.content.Context
 import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.os.Process
 import android.util.Log
 import androidx.annotation.RequiresApi
@@ -66,6 +69,9 @@ object CrashLog {
     @Volatile
     private var dir: File? = null
 
+    @Volatile
+    private var appContext: Context? = null
+
     private val _summary = MutableStateFlow(Summary())
     val summary: StateFlow<Summary> = _summary.asStateFlow()
 
@@ -76,6 +82,8 @@ object CrashLog {
 
     /** 应用启动时最先调用：设好未捕获异常的处理器，在后台检查上次以来系统记的退出原因 */
     fun install(context: Context) {
+        val app = context.applicationContext
+        appContext = app
         val d = File(context.filesDir, DIR)
         dir = d
         val previous = Thread.getDefaultUncaughtExceptionHandler()
@@ -142,7 +150,33 @@ object CrashLog {
     private fun write(d: File, at: Long, kind: String, pid: Int, text: String) {
         d.mkdirs()
         File(d, "$at-$kind-$pid.txt").writeText(text)
+        // 同时也放一份到系统“下载”里：崩溃后如果进不了应用、只能清除数据，应用目录里的记录会被一起删掉，
+        // 下载里的这份还在，方便把调用栈发出来。
+        writeExternal(at, kind, pid, text)
     }
+
+    /** 写到公共“下载/Airhand”目录（Android 10+，不需要存储权限）。失败不影响应用内记录。 */
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private fun writeExternal(at: Long, kind: String, pid: Int, text: String) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        val ctx = appContext ?: return
+        runCatching {
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, "Airhand-$kind-${timeFileName(at)}-$pid.txt")
+                put(MediaStore.Downloads.MIME_TYPE, "text/plain")
+                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Airhand")
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val resolver = ctx.contentResolver
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return@runCatching
+            resolver.openOutputStream(uri)?.use { it.write(text.toByteArray(Charsets.UTF_8)) }
+            values.clear()
+            values.put(MediaStore.Downloads.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+        }
+    }
+
+    private fun timeFileName(ms: Long): String = SimpleDateFormat("yyyyMMdd-HHmmss-SSS", Locale.US).format(Date(ms))
 
     /** 在崩溃的线程上，进程马上就没了：只写文件，不碰锁和别的状态 */
     private fun writeJava(d: File, t: Thread, e: Throwable) {
