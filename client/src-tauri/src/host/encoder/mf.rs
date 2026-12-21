@@ -268,9 +268,13 @@ pub(crate) fn is_amd_vendor(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     lower.contains("radeon")
         || lower.contains("advanced micro devices")
+        // 驱动实际注册的 MFT 名：AMDh264Encoder / AMDh265Encoder（中间没有空格）
+        || lower.starts_with("amdh264")
+        || lower.starts_with("amdh265")
+        || lower.starts_with("amdhevc")
         || lower
             .split(|c: char| !c.is_ascii_alphanumeric())
-            .any(|word| word == "amd")
+            .any(|word| word == "amd" || word == "amf")
 }
 
 /// AMD（Radeon / Polaris 等）的 H.264 Media Foundation 硬件编码器能通过冒烟测试，
@@ -1284,6 +1288,8 @@ mod tests {
             "AMD Radeon H.264 Encoder",
             "Advanced Micro Devices, Inc. H264 Encoder MFT",
             "Radeon HW H264",
+            "AMDh264Encoder",
+            "AMDh265Encoder",
         ] {
             assert!(is_amd_vendor(name), "{name}");
             assert!(!ltr_trusted(Codec::H264, name), "{name}");
