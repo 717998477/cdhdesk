@@ -1562,19 +1562,17 @@ fn mount_one(
 
 /// 往 %ProgramData%\Airhand\disk.log 记一行（远程磁盘出问题时能看出是哪一步、对方怎么答的）
 pub fn log_disk(msg: &str) {
-    use std::io::Write;
     let dir = std::env::var_os("ProgramData")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| std::path::PathBuf::from(r"C:\ProgramData"))
         .join("Airhand");
-    let _ = std::fs::create_dir_all(&dir);
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(dir.join("disk.log"))
-    {
-        let _ = writeln!(f, "[{:?}] {msg}", std::time::SystemTime::now());
-    }
+    let row = format!("[{:?}] {msg}\n", std::time::SystemTime::now());
+    airhand_link::trace::append_log(
+        &dir.join("disk.log"),
+        &row,
+        airhand_link::trace::SMALL_LOG_BYTES,
+        airhand_link::trace::SMALL_LOG_BACKUPS,
+    );
 }
 
 fn tag_of(m: &DiskMsg) -> String {

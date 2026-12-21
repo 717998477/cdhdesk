@@ -605,9 +605,10 @@ impl Source {
         draw: bool,
         prefer_gdi: bool,
         prefer_wgc: bool,
+        avoid_dxgi: bool,
     ) -> Result<Box<dyn Capturer>> {
         match self {
-            Self::Display(i) => open(*i, fps, max_short, draw, prefer_gdi, prefer_wgc),
+            Self::Display(i) => open(*i, fps, max_short, draw, prefer_gdi, prefer_wgc, avoid_dxgi),
             #[cfg(windows)]
             Self::Window(target) => window::open(target.clone()),
             #[cfg(target_os = "linux")]
@@ -653,6 +654,15 @@ impl Source {
 /// 连续打开失败这么多次（每次间隔 250 ms）才算采集失败
 const REPORT_AFTER: u32 = 4;
 
+/// 采集失败是不是因为桌面复制被系统/别的程序收回（显示器切换、别的远控抢占了 Desktop Duplication）
+#[cfg(windows)]
+fn is_access_lost(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| {
+        c.downcast_ref::<windows::core::Error>()
+            .is_some_and(|w| w.code() == windows::Win32::Graphics::Dxgi::DXGI_ERROR_ACCESS_LOST)
+    })
+}
+
 fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
     let (index, max_short, system_cursor, _) = shared.key;
     info!(screen = index, max_short, system_cursor, "capture started");
@@ -682,6 +692,13 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
     /// 这台机器已经尝试过 WGC、但实际只能回退 DXGI：本次采集中不再反复激活 WGC。
     #[cfg(windows)]
     let mut wgc_unavailable = false;
+    /// 别的远控工具会定时占用桌面复制（每 5 秒给我们一次 ACCESS_LOST）：连续几次就永久避开 DXGI 桌面复制，
+    /// 否则每次重开都要重建编码器、客户端每 5 秒黑/闪一下。
+    #[cfg(windows)]
+    let mut avoid_dxgi = false;
+    /// 最近 30 秒里桌面复制报 ACCESS_LOST 的时刻
+    #[cfg(windows)]
+    let mut access_lost_at: Vec<Instant> = Vec::new();
     /// 是否软件显示驱动。这个驱动上反复换采集器已经证明无效，只会重开闪屏。
     #[cfg(windows)]
     let mut basic_render = false;
@@ -848,8 +865,10 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
                 secure = now_secure;
                 // 从安全桌面回来：重新试桌面复制
                 prefer_gdi = false;
-                // 换到另一个会话后可以重新评估 WGC；不可用状态不属于硬件永久属性。
+                // 换到另一个会话后可以重新评估 WGC、桌面复制；不可用状态不属于硬件永久属性。
                 wgc_unavailable = false;
+                avoid_dxgi = false;
+                access_lost_at.clear();
                 cap = None;
             }
         }
@@ -868,6 +887,15 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
                 #[cfg(windows)]
                 {
                     prefer_wgc
+                }
+                #[cfg(not(windows))]
+                {
+                    false
+                }
+            }, {
+                #[cfg(windows)]
+                {
+                    avoid_dxgi
                 }
                 #[cfg(not(windows))]
                 {
@@ -895,6 +923,7 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
                     #[cfg(windows)]
                     if let Source::Display(index) = &source
                         && prefer_wgc
+                        && !avoid_dxgi
                         && !c.is_wgc()
                     {
                         // open 内部已经退回 DXGI：同步真实状态，不能在下一次停滞时误以为 WGC 也失败了。
@@ -994,6 +1023,25 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
                     target.fail();
                     break;
                 }
+                #[cfg(windows)]
+                if let Source::Display(_) = &source
+                    && is_access_lost(&e)
+                    && !avoid_dxgi
+                {
+                    let now = Instant::now();
+                    access_lost_at.retain(|t| now.duration_since(*t) <= Duration::from_secs(30));
+                    access_lost_at.push(now);
+                    if access_lost_at.len() >= 3 {
+                        avoid_dxgi = true;
+                        airhand_link::trace::line(
+                            "cap",
+                            format!(
+                                "第 {index} 路 桌面复制 30 秒内反复 ACCESS_LOST {} 次（可能被别的远控/截图软件占用），改用 Windows 图形采集（不可用则 GDI 截图）",
+                                access_lost_at.len()
+                            ),
+                        );
+                    }
+                }
                 // 常见于：分辨率变化、UAC/锁屏导致的桌面切换、显卡驱动重置
                 info!(screen = index, "capture interrupted, reopening: {e:#}");
                 airhand_link::trace::line("cap", format!("第 {index} 路 采集中断，重开：{e:#}"));
@@ -1041,6 +1089,7 @@ fn open(
     _cursor: bool,
     prefer_gdi: bool,
     prefer_wgc: bool,
+    avoid_dxgi: bool,
 ) -> anyhow::Result<Box<dyn Capturer>> {
     // 登录界面、锁屏、UAC 确认框在安全桌面 `Winlogon` 上：那边没有合成，桌面复制要么打不开、要么一帧都不给
     // （看着就是黑屏、1fps），所以直接截屏。登录进去之后桌面变了，采集循环会重新挑一次（见 capture_loop）
@@ -1057,10 +1106,24 @@ fn open(
     let adapter = dxgi::monitor_info(index)
         .map(|(_, _, a)| a)
         .unwrap_or_default();
-    if prefer_wgc || adapter.contains("Basic Render") {
+    if prefer_wgc || avoid_dxgi || adapter.contains("Basic Render") {
         match window::open_display(index) {
             Ok(c) => return Ok(c),
             Err(e) => {
+                if avoid_dxgi {
+                    airhand_link::trace::line(
+                        "wgc",
+                        format!("第 {index} 路 Windows 图形采集打不开，改用 GDI 截图：{e:#}"),
+                    );
+                    warn!(
+                        screen = index,
+                        "WGC unavailable after avoiding desktop duplication, using GDI capture: {e:#}"
+                    );
+                    crate::host::desktop::follow();
+                    let c = gdi::GdiCapturer::open(index)?;
+                    airhand_link::trace::line("cap", format!("第 {index} 路 打开采集：GDI 截图"));
+                    return Ok(Box::new(c));
+                }
                 airhand_link::trace::line(
                     "wgc",
                     format!("第 {index} 路 Windows 图形采集打不开，回退桌面复制：{e:#}"),
@@ -1099,6 +1162,7 @@ fn open(
     _cursor: bool,
     _prefer_gdi: bool,
     _prefer_wgc: bool,
+    _avoid_dxgi: bool,
 ) -> anyhow::Result<Box<dyn Capturer>> {
     anyhow::ensure!(
         !super::wayland::active(),
@@ -1115,6 +1179,7 @@ fn open(
     cursor: bool,
     _prefer_gdi: bool,
     _prefer_wgc: bool,
+    _avoid_dxgi: bool,
 ) -> anyhow::Result<Box<dyn Capturer>> {
     Ok(Box::new(sck::SckCapturer::open(
         index, fps, max_short, cursor,
@@ -1129,6 +1194,7 @@ fn open(
     _cursor: bool,
     _prefer_gdi: bool,
     _prefer_wgc: bool,
+    _avoid_dxgi: bool,
 ) -> anyhow::Result<Box<dyn Capturer>> {
     anyhow::bail!("screen capture isn't supported on this platform yet")
 }

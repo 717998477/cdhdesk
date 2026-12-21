@@ -799,26 +799,35 @@ async fn read_all(r: Readers) -> Result<()> {
         }
         std::future::pending::<Result<()>>().await
     };
-    // 每秒一行 `input:`：不管有没有输入都输出（0 也要看到），才能和画面、文件传输在同一时间轴上对齐
+    // 有输入（或晚到丢弃）时每秒记一行 `input:`；一直没输入时每 5 秒留一行心跳，
+    // 既能在时间轴上对齐画面/文件，又不会挂着不动也一直写日志
     let input_stat = Arc::new((AtomicU32::new(0), AtomicU32::new(0)));
     let pending = control_tx.clone();
     let tick = {
         let stat = input_stat.clone();
         async move {
+            let mut quiet = 0u8;
             loop {
                 tokio::time::sleep(Duration::from_secs(1)).await;
-                let rx = crate::probe::RxTick::take();
-                crate::trace::line(
-                    "input",
-                    format!(
-                        "每秒到达输入事件 {}，晚到丢弃批次 {}｜请求信箱还剩 {}/{} 槽{}",
-                        stat.0.swap(0, Ordering::Relaxed),
-                        stat.1.swap(0, Ordering::Relaxed),
-                        pending.capacity(),
-                        pending.max_capacity(),
-                        rx.suffix()
-                    ),
-                );
+                let arrived = stat.0.swap(0, Ordering::Relaxed);
+                let late = stat.1.swap(0, Ordering::Relaxed);
+                if arrived > 0 || late > 0 || quiet >= 4 {
+                    quiet = 0;
+                    let rx = crate::probe::RxTick::take();
+                    crate::trace::line(
+                        "input",
+                        format!(
+                            "到达输入事件 {}，晚到丢弃批次 {}｜请求信箱还剩 {}/{} 槽{}",
+                            arrived,
+                            late,
+                            pending.capacity(),
+                            pending.max_capacity(),
+                            rx.suffix()
+                        ),
+                    );
+                } else {
+                    quiet += 1;
+                }
             }
         }
     };

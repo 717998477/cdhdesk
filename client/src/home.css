@@ -577,7 +577,7 @@
 .controller-only .devices-empty { padding-block: 25px; }
 .controller-only .card-foot { justify-content: center; }
 .home-inner:not(.with-host, .controller-only) { display: flex; align-items: safe center; width: min(540px, 100%); overflow: auto; }
-.notice-card { gap: 18px; padding: 28px; border-radius: var(--r-xl); box-shadow: var(--shadow); background: var(--surface); }
+.notice-card { width: 100%; max-width: 100%; gap: 18px; padding: 28px; border-radius: var(--r-xl); box-shadow: var(--shadow); background: var(--surface); }
 
 @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   .connect-form :is(.choices, .code-entry, .glass-select, .connect-button) {

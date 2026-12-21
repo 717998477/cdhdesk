@@ -490,16 +490,30 @@ fn scale_and_read(settings: Settings, primary: Option<u16>, mut state: State) ->
         1 => None,
         percent => Some(percent),
     };
-    if let Err(e) = topology::apply_scale(scale, settings.scale == 0) {
+    let first = topology::apply_scale(scale, settings.scale == 0);
+    let mut applied = first.is_ok();
+    if let Err(e) = &first {
+        // 部分显卡（尤其虚拟显示器/AMD）不支持逐屏 DPI 的未公开接口。跟随主屏/推荐值失败时
+        // 退回推荐值，仍不行就保留当前缩放并正常显示，不把“应用分辨率”整体判成失败；
+        // 只有用户手选百分比时才提示 Windows 没能应用这个缩放。
         info!("can't change virtual display scale: {e:#}");
-        if state == State::Ready {
-            state = State::ScaleFailed;
+        if settings.scale == 0 {
+            applied = topology::apply_scale(None, false).is_ok();
+        }
+        if !applied {
+            info!("virtual display keeps its current Windows scale");
+            if state == State::Ready && settings.scale > 1 {
+                state = State::ScaleFailed;
+            }
         }
     }
     let (width, height, actual) = topology::current_mode().unwrap_or_default();
     if width == 0 {
         state = State::Failed;
-    } else if state == State::Ready && settings.scale > 1 && actual != scale {
+    } else if state == State::Ready
+        && settings.scale > 1
+        && matches!(actual, Some(actual) if Some(actual) != scale)
+    {
         state = State::ScaleFailed;
     }
     Status {

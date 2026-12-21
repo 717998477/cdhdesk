@@ -730,7 +730,8 @@ impl Capturer for DxgiCapturer {
                 return Ok(CaptureUpdate::default());
             }
             airhand_link::trace::line("dxgi", format!("取帧出错：{e}"));
-            return Err(anyhow!("AcquireNextFrame: {e}"));
+            // 保留带类型的 windows::core::Error，采集循环据此识别 ACCESS_LOST
+            return Err(anyhow::Error::new(e).context("AcquireNextFrame"));
         }
         self.stat_ms += started.elapsed().as_millis() as u64;
         if res.is_some() && info.LastPresentTime != 0 {

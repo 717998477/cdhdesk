@@ -95,19 +95,16 @@ impl Handle {
 
 /// 记一行到 `%ProgramData%\Airhand\recv.log`：双栏的暂停/取消点了到底有没有到后端，看这个
 pub(crate) fn note(msg: &str) {
-    use std::io::Write;
     let dir = std::env::var_os("ProgramData")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| std::path::PathBuf::from("/tmp"))
         .join("Airhand");
-    let _ = std::fs::create_dir_all(&dir);
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(dir.join("recv.log"))
-    {
-        let _ = writeln!(f, "{msg}");
-    }
+    crate::trace::append_log(
+        &dir.join("recv.log"),
+        &format!("{msg}\n"),
+        crate::trace::SMALL_LOG_BYTES,
+        crate::trace::SMALL_LOG_BACKUPS,
+    );
 }
 
 fn err(e: impl std::fmt::Debug) -> String {

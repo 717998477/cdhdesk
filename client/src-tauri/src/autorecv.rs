@@ -320,19 +320,17 @@ async fn save_file(offer: &RemoteOffer, entry: &FileEntry, rel: &str) -> anyhow:
 
 /// 往 %ProgramData%\Airhand\recv.log 记一行（出了问题能看出断在哪一步）
 pub fn log(msg: &str) {
-    use std::io::Write;
     let dir = std::env::var_os("ProgramData")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| std::path::PathBuf::from(r"C:\ProgramData"))
         .join("Airhand");
-    let _ = std::fs::create_dir_all(&dir);
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(dir.join("recv.log"))
-    {
-        let _ = writeln!(f, "[{}] {msg}", chrono_like());
-    }
+    let row = format!("[{}] {msg}\n", chrono_like());
+    airhand_link::trace::append_log(
+        &dir.join("recv.log"),
+        &row,
+        airhand_link::trace::SMALL_LOG_BYTES,
+        airhand_link::trace::SMALL_LOG_BACKUPS,
+    );
 }
 
 fn chrono_like() -> String {
