@@ -374,17 +374,6 @@ impl Encoder {
             }
             match hardware_encoder(codec, size(codec), s.fps, kbps, gpu) {
                 Ok(e) => {
-                    #[cfg(windows)]
-                    if codec == Codec::H264 && mf::h264_hardware_unusable(&e.info().name) {
-                        airhand_link::trace::line(
-                            "enc",
-                            format!(
-                                "编码器 {}：AMD 的 H.264 硬件码流控制端无法正常解码，跳过，改用软件编码",
-                                e.info().name
-                            ),
-                        );
-                        continue;
-                    }
                     inner = Some(e);
                     break;
                 }
