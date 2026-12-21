@@ -176,9 +176,7 @@ impl riv_hybrid::VideoEncoder for VideoBackend<'_> {
                     h,
                     self.session.fps() as u8,
                     kbps,
-                    crate::config::settings_now()
-                        .software_threads
-                        .min(u16::MAX as u32) as u16,
+                    crate::config::settings_now().software_threads,
                 )
                 .map_err(io::Error::other)?,
             ),
