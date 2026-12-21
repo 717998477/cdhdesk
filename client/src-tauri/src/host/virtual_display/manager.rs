@@ -138,6 +138,14 @@ fn run() {
         if !live && enabled == Some(false) {
             wants.sessions = false;
         }
+        // 重建虚拟屏没有完成前，即使会话报告了 GDI/远程伪桌面、CCD 还残留物理路径，
+        // 甚至 CCD 查询失败，也要在设备确实停用后按退避节奏重新启用，避免永久黑屏。
+        if rebuilding_at.is_some() && (!live || wants.privacy || wants.extend) {
+            rebuilding_at = None;
+        }
+        let rebuild_now = enabled == Some(false)
+            && live
+            && rebuilding_at.is_some_and(|t| now.saturating_duration_since(t) >= Duration::from_secs(1));
         let facts = match state.and_then(topology::facts) {
             Ok(f) => {
                 look_failures = 0;
@@ -162,7 +170,9 @@ fn run() {
         if wants.capture == Capture::Empty && !still_empty() {
             continue;
         }
-        let mut step = if let Some(f) = &facts {
+        let mut step = if rebuild_now {
+            plan.rebuild_enable(now)
+        } else if let Some(f) = &facts {
             plan.step(wants, f, now)
         } else if let Some(step) = enabled.and_then(|on| plan.without_topology(wants, on, now)) {
             step
@@ -178,17 +188,6 @@ fn run() {
             });
             continue;
         };
-        // 重建虚拟屏没有完成前，即使会话报告了 GDI/远程伪桌面或 CCD 还残留物理路径，
-        // 也要在设备确实停用后按退避节奏重新启用，避免永久黑屏。
-        if rebuilding_at.is_some() && (!live || wants.privacy || wants.extend) {
-            rebuilding_at = None;
-        }
-        if enabled == Some(false)
-            && live
-            && rebuilding_at.is_some_and(|t| now.saturating_duration_since(t) >= Duration::from_secs(1))
-        {
-            step = plan.rebuild_enable(now);
-        }
         let physical = facts.as_ref().is_some_and(|f| f.physical_active);
         if physical
             && !plan.isolated
