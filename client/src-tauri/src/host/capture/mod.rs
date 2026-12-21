@@ -1199,37 +1199,69 @@ fn open(
     anyhow::bail!("screen capture isn't supported on this platform yet")
 }
 
+/// 一次显示器枚举的结果，以及其中的显示器是不是 GDI 兜底的「整块桌面」。
+///
+/// 补屏既要拿到能展示给控制端的列表（没有真实显示器时是 GDI 的 Desktop），又必须知道
+/// DXGI 实际上一个输出都没有：虚拟屏被停用后 Windows 仍会留下 WinDisc/Desktop 这样的
+/// 伪桌面，如果把它当成「有屏」，补屏逻辑就永远不会重新启用虚拟显示器。
+pub(super) struct DisplayScan {
+    pub list: Vec<DisplayInfo>,
+    /// DXGI 成功枚举，但一个接了桌面的输出也没有；`list` 是 GDI 兜底。
+    pub real_empty: bool,
+}
+
 /// 列出所有显示器。
 pub fn displays() -> Vec<DisplayInfo> {
-    try_displays().unwrap_or_default()
+    scan_displays().map(|scan| scan.list).unwrap_or_default()
 }
 
 /// 补屏要区分成功列出的空桌面和枚举失败；后者不能用来决定是否重启设备。
-pub(super) fn try_displays() -> Option<Vec<DisplayInfo>> {
+pub(super) fn scan_displays() -> Option<DisplayScan> {
     #[cfg(windows)]
     {
-        super::dpi_aware(|| {
-            let mut list = dxgi::displays().unwrap_or_default();
-            // 一块都列不出来（没有显示器）：把整块桌面当成一块显示器，控制端才有东西可连
-            if list.is_empty() {
-                list = gdi::displays();
+        super::dpi_aware(|| match dxgi::displays() {
+            Ok(list) if !list.is_empty() => Some(DisplayScan {
+                list,
+                real_empty: false,
+            }),
+            // 一块真实输出都没有（例如虚拟屏正在重建）：GDI 兜底给控制端一块可连的桌面，
+            // 同时把「真实输出为空」明确报给补屏逻辑。
+            Ok(_) => Some(DisplayScan {
+                list: gdi::displays(),
+                real_empty: true,
+            }),
+            Err(e) => {
+                warn!("can't enumerate DXGI outputs: {e:#}");
+                // 枚举失败不能当成确定的无屏，否则会在显示设置正在切换时误重启设备。
+                Some(DisplayScan {
+                    list: gdi::displays(),
+                    real_empty: false,
+                })
             }
-            Some(list)
         })
     }
     #[cfg(target_os = "linux")]
     {
         if super::wayland::active() {
             // 门户只在授权之后才给这个会话的屏幕列表（见 session::Desktop）。
-            return Some(Vec::new());
+            return Some(DisplayScan {
+                list: Vec::new(),
+                real_empty: true,
+            });
         }
         super::x11::displays()
             .inspect_err(|e| warn!("can't list displays: {e:#}"))
             .ok()
+            .map(|list| {
+                let real_empty = list.is_empty();
+                DisplayScan { list, real_empty }
+            })
     }
     #[cfg(target_os = "macos")]
     {
-        Some(super::macos::display_infos())
+        let list = super::macos::display_infos();
+        let real_empty = list.is_empty();
+        Some(DisplayScan { list, real_empty })
     }
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {

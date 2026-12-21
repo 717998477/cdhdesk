@@ -796,20 +796,38 @@ impl Lease {
     pub(super) fn report_displays(
         &self,
         _displays: Option<&[airhand_proto::session::DisplayInfo]>,
+        _real_empty: bool,
         _fill_in: Option<&str>,
     ) {
         #[cfg(windows)]
         {
-            let capture = match _displays {
-                Some([]) => Capture::Empty,
-                Some([d]) if Some(d.name.as_str()) == _fill_in => Capture::VirtualOnly,
-                _ => Capture::Other,
-            };
+            let capture = capture_from_report(_displays, _real_empty, _fill_in);
             HUB.wants
                 .lock()
                 .unwrap()
                 .report_displays(self.session_id, capture, Instant::now());
         }
+    }
+}
+
+/// 会话报告转换为补屏判断用的采集状态。
+///
+/// `real_empty` 来自 DXGI 的真实枚举结果：停用虚拟显示器后，`Screen.AllScreens`/GDI 仍可能给出
+/// `WinDisc`/`Desktop` 这类伪桌面；它只能作为控制端可连的兜底画面，不能当成「桌面仍有显示器」，
+/// 否则重建虚拟屏时会永远停在停用状态。
+#[cfg(any(windows, test))]
+fn capture_from_report(
+    displays: Option<&[airhand_proto::session::DisplayInfo]>,
+    real_empty: bool,
+    fill_in: Option<&str>,
+) -> Capture {
+    if real_empty {
+        return Capture::Empty;
+    }
+    match displays {
+        Some([]) => Capture::Empty,
+        Some([d]) if Some(d.name.as_str()) == fill_in => Capture::VirtualOnly,
+        _ => Capture::Other,
     }
 }
 
@@ -1039,6 +1057,49 @@ mod tests {
             policy,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn gdi_desktop_fallback_is_reported_as_empty_capture() {
+        let desktop = airhand_proto::session::DisplayInfo {
+            index: 0,
+            name: "Desktop".into(),
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+            primary: true,
+        };
+        // DXGI 实际零输出、列表由 GDI 兜底：必须报 Empty，不能用 Desktop 这个伪输出当作有屏。
+        assert_eq!(
+            capture_from_report(
+                Some(std::slice::from_ref(&desktop)),
+                true,
+                Some("DISPLAY24")
+            ),
+            Capture::Empty
+        );
+        // 真正有输出，且不是虚拟屏时照常报 Other。
+        assert_eq!(
+            capture_from_report(
+                Some(std::slice::from_ref(&desktop)),
+                false,
+                Some("DISPLAY24")
+            ),
+            Capture::Other
+        );
+        let virtual_display = airhand_proto::session::DisplayInfo {
+            name: "DISPLAY24".into(),
+            ..desktop.clone()
+        };
+        assert_eq!(
+            capture_from_report(
+                Some(std::slice::from_ref(&virtual_display)),
+                false,
+                Some("DISPLAY24")
+            ),
+            Capture::VirtualOnly
+        );
     }
 
     #[cfg(windows)]

@@ -215,22 +215,26 @@ fn ticker(period: Duration) -> Interval {
 
 /// 会话开头等待时和之后的定时检查共用。只给普通桌面报告本次实际列出的结果，不用缓存的旧列表。
 async fn list_displays(fill_in: Option<&Lease>) -> (Vec<DisplayInfo>, VirtualScreen) {
-    let (listed, screen) = tokio::task::spawn_blocking(|| {
-        let listed = capture::try_displays();
-        // 一个输出也没有时无需再查 CCD 来匹配虚拟屏，尤其是 CCD 本身可能正在出错。
-        let screen = if listed.as_ref().is_none_or(Vec::is_empty) {
+    let (scan, screen) = tokio::task::spawn_blocking(|| {
+        let scan = capture::scan_displays();
+        // 一个真实输出也没有时无需再查 CCD 来匹配虚拟屏，尤其是 CCD 本身可能正在出错。
+        let screen = if scan.as_ref().is_none_or(|s| s.list.is_empty()) {
             VirtualScreen::default()
         } else {
             virtual_display::virtual_screen()
         };
-        (listed, screen)
+        (scan, screen)
     })
     .await
     .unwrap_or_default();
     if let Some(lease) = fill_in {
-        lease.report_displays(listed.as_deref(), screen.fill_in.as_deref());
+        lease.report_displays(
+            scan.as_ref().map(|s| s.list.as_slice()),
+            scan.as_ref().is_some_and(|s| s.real_empty),
+            screen.fill_in.as_deref(),
+        );
     }
-    (listed.unwrap_or_default(), screen)
+    (scan.map(|s| s.list).unwrap_or_default(), screen)
 }
 
 /// 等显示器出来（虚拟显示器补上、睡着的显示器亮起来），最多 `wait`：列出的显示器，等不到就是空的
