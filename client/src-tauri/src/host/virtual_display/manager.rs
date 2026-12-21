@@ -49,6 +49,8 @@ fn run() {
     let mut plan = Plan::new(device::was_isolated());
     let mut blocker: Option<Blocker> = None;
     let mut enabled_at: Option<Instant> = None;
+    // 为了换自定义分辨率而停用设备的时刻；停用后必须重新启用，不能被残留伪屏卡死。
+    let mut rebuilding_at: Option<Instant> = None;
     let mut failures = 0u32;
     // 连着几次查不到显示设置了
     let mut look_failures = 0u32;
@@ -176,6 +178,17 @@ fn run() {
             });
             continue;
         };
+        // 重建虚拟屏没有完成前，即使会话报告了 GDI/远程伪桌面或 CCD 还残留物理路径，
+        // 也要在设备确实停用后按退避节奏重新启用，避免永久黑屏。
+        if rebuilding_at.is_some() && (!live || wants.privacy || wants.extend) {
+            rebuilding_at = None;
+        }
+        if enabled == Some(false)
+            && live
+            && rebuilding_at.is_some_and(|t| now.saturating_duration_since(t) >= Duration::from_secs(1))
+        {
+            step = plan.rebuild_enable(now);
+        }
         let physical = facts.as_ref().is_some_and(|f| f.physical_active);
         if physical
             && !plan.isolated
@@ -258,6 +271,7 @@ fn run() {
                 && may_rebuild(settings)
             {
                 step = plan.disable(now);
+                rebuilding_at = Some(now);
             } else {
                 let state = if let Err(e) = changed {
                     info!("can't change virtual display resolution: {e:#}");
@@ -327,6 +341,7 @@ fn run() {
                         enabled_at = Some(Instant::now());
                         configured = Some(target);
                         mode_set = false;
+                        rebuilding_at = None;
                         bump();
                     }
                     Err(e) => {

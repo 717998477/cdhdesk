@@ -224,6 +224,13 @@ impl Plan {
         }
     }
 
+    /// 自定义分辨率不在模式表里而停用设备重建后，下一轮必须重新启用。
+    /// 不依赖会话的采集报告：停用瞬间 Windows 可能留下 WinDisc/Remote Display 等伪输出，
+    /// 如果按「有屏」处理，设备会永远停在 Code 22 的停用状态，重连也恢复不了。
+    pub(super) fn rebuild_enable(&self, now: Instant) -> Step {
+        self.enable_fill(now)
+    }
+
     fn wait_for_fill(&mut self, now: Instant) -> Step {
         let since = *self.missing_since.get_or_insert(now);
         if now.saturating_duration_since(since) < FILL_WAIT
