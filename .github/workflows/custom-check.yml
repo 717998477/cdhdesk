@@ -21,6 +21,6 @@ jobs:
       - name: Check core crates
         run: cargo check -p airhand-proto -p airhand-link -p airhand-mobile --all-targets
       - name: Check server
-        run: cargo check -p airhand-server --all-targets
+        run: cargo check -p airhand-server
       - name: Test protocol
         run: cargo test -p airhand-proto

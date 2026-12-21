@@ -57,6 +57,7 @@ pub mod pane;
 pub mod paths;
 #[cfg(feature = "client")]
 pub mod probe;
+#[cfg(feature = "client")]
 mod problem;
 #[cfg(feature = "client")]
 mod queue;
@@ -68,6 +69,7 @@ pub mod secure;
 pub mod tasks;
 #[cfg(feature = "client")]
 pub mod trace;
+#[cfg(feature = "client")]
 pub mod transport;
 pub mod udp;
 pub mod wire;
