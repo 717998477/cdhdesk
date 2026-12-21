@@ -100,7 +100,6 @@ object CrashLog {
                 exitProcess(10)
             }
         }
-        val app = context.applicationContext
         thread(name = "airhand-crashlog", isDaemon = true) { scan(app) }
     }
 
