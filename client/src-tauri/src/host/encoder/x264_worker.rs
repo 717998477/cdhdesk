@@ -161,28 +161,103 @@ impl VideoEncoder for X264WorkerEncoder {
         }
     }
 
-    fn encode(&mut self, bgra: &[u8], force_key: bool) -> Result<Option<EncodedFrame>> {
+    fn convert_bgra_to_i420(&mut self, bgra: &[u8]) -> Result<()> {
         let (w, h) = (self.yuv.width, self.yuv.height);
         let cw = w.div_ceil(2);
-        let mut planar = YuvPlanarImageMut {
-            y_plane: yuvutils_rs::BufferStoreMut::Borrowed(&mut self.yuv.y),
-            y_stride: w,
-            u_plane: yuvutils_rs::BufferStoreMut::Borrowed(&mut self.yuv.u),
-            u_stride: cw,
-            v_plane: yuvutils_rs::BufferStoreMut::Borrowed(&mut self.yuv.v),
-            v_stride: cw,
-            width: w,
-            height: h,
-        };
-        yuvutils_rs::bgra_to_yuv420(
-            &mut planar,
-            bgra,
-            w * 4,
-            YuvRange::Limited,
-            YuvStandardMatrix::Bt709,
-            YuvConversionMode::Balanced,
-        )
-        .map_err(|e| anyhow!("color conversion failed: {e:?}"))?;
+        if w % 2 != 0 || h % 2 != 0 {
+            let mut planar = YuvPlanarImageMut {
+                y_plane: yuvutils_rs::BufferStoreMut::Borrowed(&mut self.yuv.y),
+                y_stride: w,
+                u_plane: yuvutils_rs::BufferStoreMut::Borrowed(&mut self.yuv.u),
+                u_stride: cw,
+                v_plane: yuvutils_rs::BufferStoreMut::Borrowed(&mut self.yuv.v),
+                v_stride: cw,
+                width: w,
+                height: h,
+            };
+            return yuvutils_rs::bgra_to_yuv420(
+                &mut planar,
+                bgra,
+                w * 4,
+                YuvRange::Limited,
+                YuvStandardMatrix::Bt709,
+                YuvConversionMode::Balanced,
+            )
+            .map_err(|e| anyhow!("color conversion failed: {e:?}"));
+        }
+
+        // 1080p 单线程 BGRA→I420 在每帧关键路径上要十几毫秒；按偶数行分条同时转。
+        let threads = std::thread::available_parallelism()
+            .map_or(1, |n| (n.get() / 2).clamp(1, 4));
+        let want = threads.min((h / 64) as usize).max(1);
+        if want <= 1 {
+            let mut planar = YuvPlanarImageMut {
+                y_plane: yuvutils_rs::BufferStoreMut::Borrowed(&mut self.yuv.y),
+                y_stride: w,
+                u_plane: yuvutils_rs::BufferStoreMut::Borrowed(&mut self.yuv.u),
+                u_stride: cw,
+                v_plane: yuvutils_rs::BufferStoreMut::Borrowed(&mut self.yuv.v),
+                v_stride: cw,
+                width: w,
+                height: h,
+            };
+            return yuvutils_rs::bgra_to_yuv420(
+                &mut planar,
+                bgra,
+                w * 4,
+                YuvRange::Limited,
+                YuvStandardMatrix::Bt709,
+                YuvConversionMode::Balanced,
+            )
+            .map_err(|e| anyhow!("color conversion failed: {e:?}"));
+        }
+
+        let rows_per = (((h as usize) + want - 1) / want + 1) & !1;
+        let y_parts = self.yuv.y.chunks_mut(rows_per * w as usize);
+        let u_parts = self.yuv.u.chunks_mut((rows_per / 2) * cw as usize);
+        let v_parts = self.yuv.v.chunks_mut((rows_per / 2) * cw as usize);
+        let b_parts = bgra.chunks(rows_per * w as usize * 4);
+        let w4 = w * 4;
+        std::thread::scope(|scope| {
+            let mut handles = Vec::new();
+            for (((yp, up), vp), bp) in y_parts.zip(u_parts).zip(v_parts).zip(b_parts) {
+                handles.push(scope.spawn(move || -> Result<()> {
+                    let rows = (yp.len() / w as usize) as u32;
+                    let mut planar = YuvPlanarImageMut {
+                        y_plane: yuvutils_rs::BufferStoreMut::Borrowed(yp),
+                        y_stride: w,
+                        u_plane: yuvutils_rs::BufferStoreMut::Borrowed(up),
+                        u_stride: cw,
+                        v_plane: yuvutils_rs::BufferStoreMut::Borrowed(vp),
+                        v_stride: cw,
+                        width: w,
+                        height: rows,
+                    };
+                    yuvutils_rs::bgra_to_yuv420(
+                        &mut planar,
+                        bp,
+                        w4,
+                        YuvRange::Limited,
+                        YuvStandardMatrix::Bt709,
+                        YuvConversionMode::Balanced,
+                    )
+                    .map_err(|e| anyhow!("color conversion failed: {e:?}"))
+                }));
+            }
+            let mut out = Ok(());
+            for h in handles {
+                match h.join() {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => { out = Err(e); break; }
+                    Err(_) => { out = Err(anyhow!("color conversion thread panicked")); break; }
+                }
+            }
+            out
+        })
+    }
+
+    fn encode(&mut self, bgra: &[u8], force_key: bool) -> Result<Option<EncodedFrame>> {
+        self.convert_bgra_to_i420(bgra)?;
 
         let total = self.yuv.y.len() + self.yuv.u.len() + self.yuv.v.len();
         write_u32(&mut self.stdin, 0)?;

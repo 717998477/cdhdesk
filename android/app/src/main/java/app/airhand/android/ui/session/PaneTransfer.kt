@@ -150,6 +150,8 @@ fun PaneTransfer(session: RemoteSession, onBack: () -> Unit) {
 
     var remotePath by remember { mutableStateOf<List<String>>(emptyList()) }
     var rows by remember { mutableStateOf<List<DiskItem>>(emptyList()) }
+    /** 电脑边盘符层顶部的快捷入口（用户文件夹 / 下载 / 桌面 …） */
+    var quick by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
     var remoteLoading by remember { mutableStateOf(false) }
     var remoteError by remember { mutableStateOf<String?>(null) }
     var remoteTick by remember { mutableIntStateOf(0) }
@@ -228,6 +230,11 @@ fun PaneTransfer(session: RemoteSession, onBack: () -> Unit) {
         remoteLoading = false
         r.onSuccess {
             rows = it.first
+            if (remotePath.isEmpty()) {
+                quick = withContext(Dispatchers.IO) {
+                    runCatching { quickPaths(session) }.getOrDefault(emptyList())
+                }
+            }
         }.onFailure {
             Trace.log("pane", "列电脑目录 ${remotePath.joinToString("/")} 失败", it)
             rows = emptyList()
@@ -615,7 +622,10 @@ fun PaneTransfer(session: RemoteSession, onBack: () -> Unit) {
                             PaneHeader(
                                 title = stringResource(R.string.files_pc),
                                 active = active == Side.REMOTE,
-                                countText = stringResource(R.string.pane_items, sortedRemote.size),
+                                countText = stringResource(
+                                    R.string.pane_items,
+                                    sortedRemote.size + if (remotePath.isEmpty()) quick.size else 0,
+                                ),
                                 onActivate = { active = Side.REMOTE },
                                 onSort = { sortRemote = !sortRemote },
                                 onRefresh = { active = Side.REMOTE; remoteTick++ },
@@ -633,6 +643,24 @@ fun PaneTransfer(session: RemoteSession, onBack: () -> Unit) {
                                         modifier = Modifier.padding(12.dp),
                                     )
                                     else -> LazyColumn(Modifier.fillMaxSize().padding(horizontal = 8.dp)) {
+                                        if (remotePath.isEmpty() && quick.isNotEmpty()) {
+                                            items(quick, key = { "quick:${it.first}" }) { q ->
+                                                PaneRow(
+                                                    name = q.first,
+                                                    subtitle = q.second,
+                                                    isDir = true,
+                                                    checked = null,
+                                                    onClick = { gotoRemote(q.second.split("/")) },
+                                                    onLongClick = {},
+                                                )
+                                                HorizontalDivider(color = PaneDivider, modifier = Modifier.padding(start = 32.dp))
+                                            }
+                                            item(key = "quick-sep") {
+                                                Spacer(Modifier.height(4.dp))
+                                                HorizontalDivider(color = PaneDivider)
+                                                Spacer(Modifier.height(4.dp))
+                                            }
+                                        }
                                         if (remotePath.isNotEmpty()) {
                                             item(key = "remote-up") {
                                                 UpRow(Modifier.clickable { upRemote() })
@@ -1221,6 +1249,36 @@ private fun DetailLine(label: String, value: String) {
         Text(label, fontSize = 11.sp, color = PaneSub)
         Text(value, fontSize = 14.sp, color = PaneText)
     }
+}
+
+/**
+ * 盘符层的快捷入口：找到对面第一个盘下的第一个用户目录，再看它里面有哪些常用文件夹
+ * （中文系统叫「下载/桌面/图片」，英文系统叫 Downloads/Desktop/Pictures，两种都试）。
+ */
+private fun quickPaths(session: RemoteSession): List<Pair<String, String>> {
+    val roots = runCatching { listDir(session, emptyList()).first }.getOrNull().orEmpty()
+    val root = roots.firstOrNull { it.name.endsWith(":") }?.name ?: return emptyList()
+    val users = runCatching { listDir(session, listOf(root, "Users")).first }.getOrNull().orEmpty()
+    val skip = setOf("public", "default", "default user", "all users", "defaultapppool")
+    val user = users.firstOrNull { it.dir && it.name.lowercase() !in skip }?.name ?: return emptyList()
+    val base = listOf(root, "Users", user)
+    val inner = runCatching { listDir(session, base).first }.getOrNull().orEmpty()
+    val dirs = inner.filter { it.dir }.map { it.name }.toSet()
+    val out = ArrayList<Pair<String, String>>()
+    out += "用户文件夹" to base.joinToString("/")
+    val want = listOf(
+        "下载" to listOf("下载", "Downloads"),
+        "桌面" to listOf("桌面", "Desktop"),
+        "图片" to listOf("图片", "Pictures"),
+        "文档" to listOf("文档", "Documents"),
+        "视频" to listOf("视频", "Videos"),
+        "音乐" to listOf("音乐", "Music"),
+    )
+    for ((label, alts) in want) {
+        val hit = alts.firstOrNull { it in dirs } ?: continue
+        out += label to (base + hit).joinToString("/")
+    }
+    return out
 }
 
 // ───────────────────────────── 本地存储与权限 ─────────────────────────────

@@ -374,6 +374,20 @@ impl Encoder {
             }
             match hardware_encoder(codec, size(codec), s.fps, kbps, gpu) {
                 Ok(e) => {
+                    // AMD 的 H.264 MFT（AMDh264Encoder）产出的码流在控制端无法正常解码：
+                    // 即使 LTR 已关闭，P 帧仍会被丢弃/花屏（见 0.6.44 实测日志）。
+                    // 跳过 AMD H.264 硬件，交给下方的 x264 多线程软件编码。
+                    #[cfg(windows)]
+                    if codec == Codec::H264 && mf::is_amd_vendor(&e.info().name) {
+                        airhand_link::trace::line(
+                            "enc",
+                            format!(
+                                "编码器 {}：AMD 的 H.264 硬件码流控制端无法正常解码，跳过，改用软件编码",
+                                e.info().name
+                            ),
+                        );
+                        continue;
+                    }
                     inner = Some(e);
                     break;
                 }
