@@ -303,6 +303,16 @@ fn hardware_encoder(
     )?))
 }
 
+fn codec_name(c: Codec) -> &'static str {
+    match c {
+        Codec::H264 => "H.264",
+        Codec::H265 => "H.265",
+        Codec::AV1 => "AV1",
+        Codec::AV1High => "AV1 4:4:4",
+        Codec::Unknown(_) => "未知",
+    }
+}
+
 /// 缩放 + 编码。持有可复用的缩放缓冲区。
 pub struct Encoder {
     inner: Box<dyn VideoEncoder>,
@@ -364,10 +374,30 @@ impl Encoder {
             }
             match hardware_encoder(codec, size(codec), s.fps, kbps, gpu) {
                 Ok(e) => {
+                    #[cfg(windows)]
+                    if codec == Codec::H264 && mf::h264_hardware_unusable(&e.info().name) {
+                        airhand_link::trace::line(
+                            "enc",
+                            format!(
+                                "编码器 {}：AMD 的 H.264 硬件码流控制端无法正常解码，跳过，改用软件编码",
+                                e.info().name
+                            ),
+                        );
+                        continue;
+                    }
                     inner = Some(e);
                     break;
                 }
-                Err(e) => warn!(?codec, "hardware encoder unavailable: {e:#}"),
+                Err(e) => {
+                    warn!(?codec, "hardware encoder unavailable: {e:#}");
+                    airhand_link::trace::line(
+                        "enc",
+                        format!(
+                            "编码 {} 的硬件编码器不可用，尝试下一个：{e:#}",
+                            codec_name(codec)
+                        ),
+                    );
+                }
             }
         }
         #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
@@ -397,6 +427,19 @@ impl Encoder {
         let i = inner.info();
         let took_ms = started.elapsed().as_millis() as u64;
         info!(encoder = %i.name, hw = i.hardware, gpu, codec = ?i.codec, src_w, src_h, w = i.width, h = i.height, kbps, threads, took_ms, "encoder created");
+        airhand_link::trace::line(
+            "enc",
+            format!(
+                "实际编码器：{}（{}） {}x{}@{}fps {} kbps，耗时 {} ms",
+                i.name,
+                if i.hardware { "硬件" } else { "软件" },
+                i.width,
+                i.height,
+                s.fps,
+                kbps,
+                took_ms
+            ),
+        );
         Ok(Self {
             inner,
             resizers: (0..resize_threads()).map(|_| fir::Resizer::new()).collect(),

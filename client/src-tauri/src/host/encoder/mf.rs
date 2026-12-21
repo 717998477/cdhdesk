@@ -264,13 +264,19 @@ fn friendly_name(a: &IMFActivate) -> String {
 
 /// 驱动/编码器名是不是 AMD（含 Radeon、Advanced Micro Devices）。
 /// 按词匹配 `amd`，避免把名字里碰巧带 `amd` 的别的厂商（如 `amd64`）当成 AMD。
-fn is_amd_vendor(name: &str) -> bool {
+pub(crate) fn is_amd_vendor(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     lower.contains("radeon")
         || lower.contains("advanced micro devices")
         || lower
             .split(|c: char| !c.is_ascii_alphanumeric())
             .any(|word| word == "amd")
+}
+
+/// AMD（Radeon / Polaris 等）的 H.264 Media Foundation 硬件编码器能通过冒烟测试，
+/// 但实际输出在控制端解码会黑屏或花屏（同机 H.265 硬件编码正常）。H.264 不再信任它。
+pub(crate) fn h264_hardware_unusable(name: &str) -> bool {
+    is_amd_vendor(name)
 }
 
 /// 这个编码器的长期参考帧信得过吗。恢复帧在报告里说只参考了长期参考帧、实际上却还参考了被放弃的短期参考帧的话，
@@ -1281,7 +1287,10 @@ mod tests {
         ] {
             assert!(is_amd_vendor(name), "{name}");
             assert!(!ltr_trusted(Codec::H264, name), "{name}");
+            assert!(h264_hardware_unusable(name), "{name}");
         }
+        assert!(!h264_hardware_unusable("NVIDIA H.264 Encoder MFT"));
+        assert!(!h264_hardware_unusable("Intel(R) Quick Sync H.264 Encoder MFT"));
         // 别的厂商名字里碰巧有 amd 字样（如 amd64）不算 AMD，H.264 仍然信任 LTR
         assert!(!is_amd_vendor("x264 amd64 software encoder"));
         assert!(ltr_trusted(Codec::H264, "x264 amd64 software encoder"));
