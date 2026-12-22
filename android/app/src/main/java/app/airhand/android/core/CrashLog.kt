@@ -2,7 +2,6 @@ package app.airhand.android.core
 
 import android.annotation.SuppressLint
 import android.app.ActivityManager
-import android.annotation.SuppressLint
 import android.app.ActivityManager.RunningAppProcessInfo
 import android.app.ApplicationExitInfo
 import android.content.ContentValues
