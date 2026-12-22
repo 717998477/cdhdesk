@@ -36,12 +36,13 @@ class ControllerClient(private val settings: SettingsStore, val address: String,
     @Volatile
     private var handle = 0L
     private var foreground = false
+    private var keepAlive = false
     private var disposed = false
     private var users = 0
     private val main = Handler(Looper.getMainLooper())
     private val stopLater = Runnable {
         synchronized(lock) {
-            if (!foreground && users == 0) stopLocked()
+            if (!foreground && !keepAlive && users == 0) stopLocked()
         }
     }
 
@@ -54,7 +55,7 @@ class ControllerClient(private val settings: SettingsStore, val address: String,
 
     /** watchDevices 只更新 Rust 本地订阅，不等待网络。在锁内提交，避免新旧列表乱序。 */
     private fun refreshPresenceLocked() {
-        val active = handle != 0L && foreground && _server.value == ServerState.Connected
+        val active = handle != 0L && (foreground || keepAlive) && _server.value == ServerState.Connected
         val command = presence.replace(if (active) devices.flow.value else emptyList()) ?: return
         if (handle != 0L) Native.ctlCall(handle, command.toString())
     }
@@ -98,7 +99,21 @@ class ControllerClient(private val settings: SettingsStore, val address: String,
         if (fg) {
             main.removeCallbacks(stopLater)
             startLocked()
-        } else if (users == 0) {
+        } else if (users == 0 && !keepAlive) {
+            main.removeCallbacks(stopLater)
+            main.postDelayed(stopLater, IDLE_STOP_MS)
+        }
+        refreshPresenceLocked()
+    }
+
+    /** 常驻前台服务开关：开着时即使应用在后台 / 锁屏也保持连接，不执行空闲断开 */
+    fun setKeepAlive(on: Boolean) = synchronized(lock) {
+        if (disposed) return
+        keepAlive = on
+        if (on) {
+            main.removeCallbacks(stopLater)
+            startLocked()
+        } else if (!foreground && users == 0) {
             main.removeCallbacks(stopLater)
             main.postDelayed(stopLater, IDLE_STOP_MS)
         }
@@ -114,7 +129,7 @@ class ControllerClient(private val settings: SettingsStore, val address: String,
 
     fun release() = synchronized(lock) {
         users = (users - 1).coerceAtLeast(0)
-        if (users == 0 && !foreground) {
+        if (users == 0 && !foreground && !keepAlive) {
             main.removeCallbacks(stopLater)
             main.postDelayed(stopLater, IDLE_STOP_MS)
         }

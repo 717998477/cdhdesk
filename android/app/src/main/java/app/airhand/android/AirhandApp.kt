@@ -74,6 +74,7 @@ class AirhandApp : Application() {
         private set
     private val controllers = mutableMapOf<String, ControllerClient>()
     private var foreground = false
+    private var controllerKeepAlive = false
     /** 远程页选中的连接。会话自己持有启动时的 ControllerClient。 */
     lateinit var controller: ControllerClient
         private set
@@ -298,6 +299,12 @@ class AirhandApp : Application() {
         if (!HostService.forgetPaired()) pairing.forget()
     }
 
+    /** 控制端常驻服务开关：让当前选中的服务器连接在后台 / 锁屏时也保持 */
+    fun setControllerKeepAlive(on: Boolean) {
+        controllerKeepAlive = on
+        controller.setKeepAlive(on)
+    }
+
     private fun selectedController(): ControllerClient {
         val address = settings.value.selectedRelay.server
         return controllers.getOrPut(address) { ControllerClient(settings, address, devices) }
@@ -336,8 +343,10 @@ class AirhandApp : Application() {
         val next = selectedController()
         if (controller !== next) {
             controller.setForeground(false)
+            controller.setKeepAlive(false)
             controller = next
             if (foreground) next.setForeground(true)
+            if (controllerKeepAlive) next.setKeepAlive(true)
         }
     }
 

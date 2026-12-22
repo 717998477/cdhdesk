@@ -7,6 +7,9 @@
     <!-- 被控端：前台服务 + 屏幕录制 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <!-- 控制端：常驻保持与服务器的连接（锁屏 / 后台不掉线） -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- 被控端：共享手机正在播放的声音（AudioPlaybackCapture 需要录音权限，不会录麦克风） -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
@@ -137,6 +140,12 @@
             android:name=".host.HostService"
             android:exported="false"
             android:foregroundServiceType="mediaProjection" />
+
+        <!-- 控制端：常驻连接（锁屏 / 切到后台时不掉线） -->
+        <service
+            android:name=".controller.ControllerService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
 
         <!-- 被控端：远程操作（注入点击、滑动、文字） -->
         <service

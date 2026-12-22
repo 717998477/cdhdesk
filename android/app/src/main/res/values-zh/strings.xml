@@ -178,6 +178,10 @@
     <string name="accessibility_description">开启后，通过 Airhand 连接到本机的设备可以在这台手机上点击、滑动、返回和输入文字。Airhand 不读取屏幕上的内容，只在有人远程操作时执行操作。只在“共享本机”时有效，可以随时关闭。</string>
 
     <!-- 通知 -->
+    <string name="keepalive_channel">后台连接</string>
+    <string name="keepalive_title">Airhand 正在保持连接</string>
+    <string name="keepalive_text">锁屏或切到后台时保持与服务器的连接</string>
+    <string name="keepalive_stop">停止常驻</string>
     <string name="notification_channel">屏幕共享</string>
     <string name="notification_sharing">正在共享屏幕</string>
     <plurals name="notification_viewers">

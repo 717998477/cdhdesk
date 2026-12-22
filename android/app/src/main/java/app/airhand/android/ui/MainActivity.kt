@@ -45,6 +45,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import app.airhand.android.AirhandApp
 import app.airhand.android.R
+import app.airhand.android.controller.ControllerService
 import app.airhand.android.controller.RemoteSession
 import app.airhand.android.core.CrashLog
 import app.airhand.android.core.UpdateState
@@ -87,6 +88,8 @@ class MainActivity : AirhandActivity() {
             if (it.action == ACTION_SHARE_REQUEST) (application as AirhandApp).account.askToShare()
         }
         enableEdgeToEdge()
+        // 控制端常驻：锁屏 / 切后台时保持与服务器的连接
+        ControllerService.start(this)
         setContent {
             AirhandTheme {
                 PhoneHome(tab.intValue) { tab.intValue = it }

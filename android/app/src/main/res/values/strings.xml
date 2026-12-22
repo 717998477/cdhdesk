@@ -182,6 +182,10 @@
     <string name="accessibility_description">When this is on, devices connected to this phone through Airhand can tap, swipe, go back and type text on it. Airhand doesn\'t read what\'s on the screen; it only performs actions while someone is controlling the phone remotely. It only works while you share the screen, and you can turn it off at any time.</string>
 
     <!-- Notification -->
+    <string name="keepalive_channel">Background connection</string>
+    <string name="keepalive_title">Airhand is staying connected</string>
+    <string name="keepalive_text">Keeps the server connection alive while locked or in the background</string>
+    <string name="keepalive_stop">Stop keeping alive</string>
     <string name="notification_channel">Screen sharing</string>
     <string name="notification_sharing">Sharing the screen</string>
     <plurals name="notification_viewers">
