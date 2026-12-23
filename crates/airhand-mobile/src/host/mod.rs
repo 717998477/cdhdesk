@@ -280,8 +280,35 @@ pub struct Host {
     task: JoinHandle<()>,
 }
 
+/// 安卓被控端共享给控制端的手机存储根（双栏互传用）
+#[cfg(target_os = "android")]
+pub(crate) const STORAGE_LABEL: &str = "手机存储";
+
+/// 手机存储的绝对路径：优先 `/storage/emulated/0`，没有就退到 `/sdcard`
+#[cfg(target_os = "android")]
+pub(crate) fn storage_root() -> std::path::PathBuf {
+    for p in ["/storage/emulated/0", "/sdcard"] {
+        if std::path::Path::new(p).is_dir() {
+            return std::path::PathBuf::from(p);
+        }
+    }
+    std::path::PathBuf::from("/storage/emulated/0")
+}
+
 impl Host {
     pub fn start(cfg: HostConfig) -> Result<Arc<Host>> {
+        // 双栏互传：把手机存储作为共享磁盘给控制端读写（与桌面版共享盘符同一条协议）
+        #[cfg(target_os = "android")]
+        {
+            let root = storage_root();
+            if root.is_dir() {
+                airhand_link::disk::share(vec![airhand_link::disk::ShareRoot {
+                    label: STORAGE_LABEL.to_string(),
+                    base: root,
+                    write: true,
+                }]);
+            }
+        }
         let events = Arc::new(Queue::new(1024));
         let link = Arc::new(cfg.link.link(events.clone())?);
         let identity = cfg.link.identity(&events);

@@ -87,14 +87,87 @@ pub(crate) struct Phone {
     broadcasts: Option<broadcast::Receiver<Encoded>>,
     /// 控制端确认了握手时在列表里显示的（[`Platform::confirmed`]）
     publish: Option<(std::net::IpAddr, Admitted)>,
+    /// 能不能按路径给控制端建文件公告（双栏互传下载方向）
+    files_capable: bool,
+}
+
+/// 把双栏互传的共享根（`["手机存储", "Download", ...]`）还原成本机路径，供 [`airhand_link::files::Roots`] 用
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+struct PhoneRoots {
+    base: std::path::PathBuf,
+    label: String,
+}
+
+impl airhand_link::files::Roots for PhoneRoots {
+    fn provider(
+        &self,
+        paths: Vec<Vec<String>>,
+    ) -> Result<Arc<dyn airhand_link::files::Provider>, airhand_link::files::FileError> {
+        let base = self.base.clone();
+        let base_real = std::fs::canonicalize(&base).unwrap_or_else(|_| base.clone());
+        let mut roots: Vec<(std::path::PathBuf, String)> = Vec::new();
+        for segs in paths {
+            if segs.first().map(String::as_str) != Some(self.label.as_str()) {
+                continue;
+            }
+            let mut p = base.clone();
+            let mut ok = true;
+            for seg in &segs[1..] {
+                if seg.is_empty()
+                    || seg == "."
+                    || seg == ".."
+                    || seg.contains('/')
+                    || seg.contains('\\')
+                {
+                    ok = false;
+                    break;
+                }
+                p.push(seg);
+            }
+            if !ok {
+                continue;
+            }
+            let Ok(real) = std::fs::canonicalize(&p) else {
+                continue;
+            };
+            if !real.starts_with(&base_real) {
+                continue;
+            }
+            let Some(name) = segs.last().cloned() else {
+                continue;
+            };
+            roots.push((real, name));
+        }
+        if roots.is_empty() {
+            return Err(airhand_link::files::FileError::Invalid);
+        }
+        let local = airhand_link::files::LocalFs::new_named(&roots);
+        if local.is_empty() {
+            return Err(airhand_link::files::FileError::NotFound);
+        }
+        Ok(Arc::new(local))
+    }
 }
 
 impl Phone {
     pub(crate) fn new(shared: Arc<Shared>, id: u64, senders: Senders, view_only: bool) -> Self {
         // 剪贴板里的文件（控制端也支持时）：手机分享给 Airhand 的文件公告给这个会话的控制端（见 crate::files）
-        if let Some(f) = &senders.files {
+        let files_capable = if let Some(f) = &senders.files {
+            #[cfg(target_os = "android")]
+            let capable = {
+                f.set_roots(Arc::new(PhoneRoots {
+                    base: super::storage_root(),
+                    label: super::STORAGE_LABEL.to_string(),
+                }));
+                true
+            };
+            #[cfg(not(target_os = "android"))]
+            let capable = false;
             shared.files.lock().unwrap().insert(id, f.clone());
-        }
+            capable
+        } else {
+            false
+        };
         Self {
             shared,
             id,
@@ -109,6 +182,7 @@ impl Phone {
             audio: senders.audio,
             broadcasts: None,
             publish: None,
+            files_capable,
         }
     }
 }
@@ -196,8 +270,8 @@ impl Platform for Phone {
                 // 只有一块屏幕：一路画面
                 shown: vec![0],
                 streams: 1,
-                // 手机被控端还没有按路径建公告那套（见 HostHello::pane_ask）
-                pane_ask: false,
+                // 安卓被控端装上了 PhoneRoots，可以按路径给控制端建文件公告（双栏互传下载）
+                pane_ask: self.files_capable,
             }))?;
             // iOS 本来就只能看（系统不允许注入触摸），不是缺了什么权限
             if !self.view_only
@@ -535,4 +609,32 @@ mod tests {
             assert_ne!(v["type"], "input");
         }
     }
+
+    #[test]
+    fn phone_roots_maps_shared_root_and_blocks_escape() {
+        use airhand_link::files::{Provider, Roots};
+        use airhand_proto::files::FileKind;
+        let base = std::env::temp_dir().join(format!("airhand-phone-roots-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("Download")).unwrap();
+        std::fs::write(base.join("Download/a.txt"), b"hi").unwrap();
+        let roots = PhoneRoots {
+            base: base.clone(),
+            label: "手机存储".into(),
+        };
+        let provider = roots
+            .provider(vec![vec!["手机存储".into(), "Download".into()]])
+            .unwrap();
+        let items = provider.items();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].name(), "Download");
+        assert_eq!(items[0].kind, FileKind::Dir);
+        let listed = provider.read_dir(&["Download".into()]).unwrap();
+        assert!(listed.iter().any(|e| e.name() == "a.txt"));
+        assert!(roots
+            .provider(vec![vec!["手机存储".into(), "..".into()]])
+            .is_err());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
 }

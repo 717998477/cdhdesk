@@ -32,8 +32,28 @@ pub struct LocalFs {
 impl LocalFs {
     /// 用户选中的这些路径（剪贴板里的）。不存在的、名字不是 UTF-8 的、重名的不要
     pub fn new(paths: &[PathBuf]) -> Self {
+        let named: Vec<(PathBuf, String)> = paths
+            .iter()
+            .filter_map(|p| {
+                let name = p
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(str::to_string)
+                    .or_else(|| {
+                        std::fs::canonicalize(p)
+                            .ok()
+                            .and_then(|r| r.file_name().and_then(|n| n.to_str()).map(str::to_string))
+                    })?;
+                Some((p.clone(), name))
+            })
+            .collect();
+        Self::new_named(&named)
+    }
+
+    /// 指定公告里的顶层名字（手机上共享根目录的显示名不一定是目录名，比如 `/storage/emulated/0`）
+    pub fn new_named(paths: &[(PathBuf, String)]) -> Self {
         let mut roots: Vec<(PathBuf, FileEntry)> = Vec::new();
-        for p in paths {
+        for (p, wanted) in paths {
             // 用户选中的是链接：跟随它（见模块说明）
             let Ok(real) = std::fs::canonicalize(p) else {
                 continue;
@@ -41,14 +61,7 @@ impl LocalFs {
             let Ok(meta) = std::fs::metadata(&real) else {
                 continue;
             };
-            let Some(name) = p
-                .file_name()
-                .or_else(|| real.file_name())
-                .and_then(|n| n.to_str())
-                .map(str::to_string)
-            else {
-                continue;
-            };
+            let name = wanted.clone();
             if !valid_local_name(&name) || roots.iter().any(|(_, e)| e.name() == name) {
                 continue;
             }

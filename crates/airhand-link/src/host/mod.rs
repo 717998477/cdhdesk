@@ -289,6 +289,11 @@ where
     id.rekey = false;
     *reclaim = Some(got);
     events.registered(got, changed).await;
+    // 注册时已经带了配对码；注册成功后再主动补一条 SetPairing，防止中继在绑定旧状态时漏掉展示
+    let reported = pairing.borrow_and_update().clone();
+    if let Some(p) = airhand_proto::parse_pairing(&reported) {
+        let _ = write_msg(&mut sig.send, &ClientMsg::SetPairing { pairing: p }).await;
+    }
     info!(code, "host connected to the server");
     events.server(ServerState::Connected);
     // 控制端的通道和数据报按会话交给会话；控制端连过来的直连（见 crate::direct），建不了就只走中转
