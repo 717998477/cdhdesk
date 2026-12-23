@@ -432,16 +432,22 @@ impl Inner {
         if !airhand_proto::disk::valid_path(path) {
             return Err(DiskError::Invalid);
         }
-        let root_label = root_of(path);
+        let first = path.split('/').next().unwrap_or("");
         let roots = self.state.lock().unwrap().roots.clone();
+        // 先按路径第一段直接找共享根（安卓的“手机存储”不是盘符）；找不到再按盘符/`/` 的旧规则找
         let root = roots
             .iter()
-            .find(|r| r.label == root_label)
+            .find(|r| r.label == first)
+            .or_else(|| {
+                let fallback = root_of(path);
+                roots.iter().find(|r| r.label == fallback)
+            })
             .ok_or(DiskError::NotFound)?;
         // 空的相对路径是根自己：`resolve` 传进来的是 `""`，段里的 `C:` 单独处理
         let mut p = root.base.clone();
-        for seg in path.split('/') {
-            if seg.is_empty() || is_drive(seg) {
+        for (i, seg) in path.split('/').enumerate() {
+            // 盘符/共享根名字本身不算目录段（`手机存储/Download` 里的第一段）
+            if seg.is_empty() || is_drive(seg) || (i == 0 && seg == root.label) {
                 continue;
             }
             p.push(seg);
@@ -761,5 +767,27 @@ pub fn local_roots() -> Vec<(String, PathBuf)> {
     #[cfg(not(windows))]
     {
         vec![("/".to_string(), PathBuf::from("/"))]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_named_non_drive_root() {
+        let disk = Disk::start_with(
+            vec![ShareRoot {
+                label: "手机存储".into(),
+                base: PathBuf::from("/storage/emulated/0"),
+                write: true,
+            }],
+            Arc::new(|_: DiskMsg| Ok(())),
+        );
+        assert_eq!(
+            disk.inner.resolve("手机存储/Download").unwrap(),
+            PathBuf::from("/storage/emulated/0/Download")
+        );
+        assert!(disk.inner.resolve("别处/Download").is_err());
     }
 }
