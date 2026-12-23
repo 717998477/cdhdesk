@@ -4,6 +4,7 @@
 // 只在网页版（api.kind === "web"）出现：这些接口在 /admin/api 下，靠控制台的访问密码（Cookie / Basic）鉴权。
 import { useState } from "react";
 import { useT } from "../lib/i18n";
+import { normalizeFingerprint } from "../lib/server-config";
 import { IconRefresh, IconTrash } from "./Icons";
 
 interface AdminDevice {
@@ -32,6 +33,7 @@ interface AdminView {
 
 interface RelayCode {
   code: string;
+  pairing?: string | null;
   last_seen: number;
   in_accounts: boolean;
 }
@@ -56,6 +58,7 @@ async function post<T>(path: string, body: unknown): Promise<T> {
 
 interface Fingerprints {
   relay: string | null;
+  relay_pinned: boolean;
   console: string;
 }
 
@@ -90,6 +93,9 @@ export function AdminPanel() {
   const [token, setToken] = useState<string | null>(null);
   const [tokenEdit, setTokenEdit] = useState("");
   const [tokenHint, setTokenHint] = useState<string | null>(null);
+  // 网页控制台信任的中继证书指纹（可以固定成自定义值，留空则自动记住）
+  const [fpEdit, setFpEdit] = useState("");
+  const [fpHint, setFpHint] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -114,6 +120,7 @@ export function AdminPanel() {
       setView(r.view);
       setCodes(r.codes);
       setFingerprints(r.fingerprints);
+      setFpEdit(r.fingerprints?.relay ?? "");
       setToken(r.token);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -274,6 +281,28 @@ export function AdminPanel() {
     }
   };
 
+  const saveFingerprint = async () => {
+    setFpHint(null);
+    const fp = normalizeFingerprint(fpEdit);
+    if (fp === null) {
+      setFpHint(t("admin.fingerprintInvalid"));
+      return;
+    }
+    setBusy(true);
+    try {
+      const r = await post<Fingerprints>("/admin/api/fingerprint", { fingerprint: fp });
+      setFingerprints(r);
+      setFpEdit(r.relay ?? "");
+      setFpHint(t("admin.fingerprintSaved"));
+      // 控制台的中继连接在服务端，刷新页面后新开的 WebSocket 就会使用新指纹
+      window.setTimeout(() => window.location.reload(), 800);
+    } catch (e) {
+      setFpHint(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const copy = async (value: string) => {
     try {
       await navigator.clipboard.writeText(value);
@@ -407,6 +436,7 @@ export function AdminPanel() {
           <h2>{t("admin.relayTitle")}</h2>
         </div>
         <p className="note">{t("admin.relayHint")}</p>
+        <p className="note">{t("admin.relayPairingHint")}</p>
         {codes === null && <p className="note">{t("admin.relayOffline")}</p>}
         {codes !== null && loose.length === 0 && <p className="note">{t("admin.relayEmpty")}</p>}
         {loose.length > 0 && (
@@ -414,6 +444,7 @@ export function AdminPanel() {
             <thead>
               <tr>
                 <th>{t("admin.code")}</th>
+                <th>{t("admin.pairing")}</th>
                 <th>{t("admin.lastSeen")}</th>
                 <th />
               </tr>
@@ -422,6 +453,9 @@ export function AdminPanel() {
               {loose.map((c) => (
                 <tr key={c.code}>
                   <td className="mono">{c.code}</td>
+                  <td className={c.pairing ? "mono" : "note"}>
+                    {c.pairing || <span title={t("admin.pairingNotUploadedHint")}>{t("admin.pairingNotUploaded")}</span>}
+                  </td>
                   <td className="note">{when(c.last_seen)}</td>
                   <td>
                     <button
@@ -487,6 +521,9 @@ export function AdminPanel() {
       <section className="group">
         <div className="group-head">
           <h2>{t("admin.fingerprintTitle")}</h2>
+          {fpHint && (
+            <span className={`badge ${fpHint === t("admin.fingerprintSaved") ? "ok" : "warn"}`}>{fpHint}</span>
+          )}
         </div>
         <p className="note">{t("admin.fingerprintHint")}</p>
         {[
@@ -509,6 +546,37 @@ export function AdminPanel() {
             </p>
           ),
         )}
+        {fingerprints && (
+          <div className="row admin-password">
+            <label className="field">
+              <span>
+                {t("admin.fingerprintNew")}{" "}
+                <span className="note">
+                  {fingerprints.relay_pinned ? t("admin.fingerprintPinned") : t("admin.fingerprintRemembered")}
+                </span>
+              </span>
+              <input
+                className="mono"
+                value={fpEdit}
+                onChange={(e) => setFpEdit(e.target.value)}
+                placeholder={t("server.fingerprintPlaceholder")}
+                spellCheck={false}
+                autoComplete="off"
+                autoCapitalize="off"
+                disabled={busy}
+              />
+            </label>
+            <button
+              className="btn"
+              onClick={() => void saveFingerprint()}
+              disabled={busy || normalizeFingerprint(fpEdit) === null || normalizeFingerprint(fpEdit) === (fingerprints.relay ?? "")}
+            >
+              {t("admin.fingerprintSave")}
+            </button>
+          </div>
+        )}
+        <p className="note">{t("admin.fingerprintEditHint")}</p>
+        <p className="note">{t("admin.fingerprintConsoleHint")}</p>
       </section>
 
       <section className="group">

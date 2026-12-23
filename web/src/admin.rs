@@ -5,12 +5,12 @@
 
 use std::sync::Arc;
 
+use axum::Router;
 use axum::body::Bytes;
 use axum::extract::State;
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::Router;
 use serde::{Deserialize, Serialize};
 use tracing::info;
 
@@ -25,8 +25,11 @@ pub fn router() -> Router<Arc<App>> {
         // 控制台的账号和密码（账号名 + 密码都要对才能登录）
         .route("/admin/api/console", get(console_state))
         .route("/admin/api/console/account", post(set_console_account))
-        // 证书指纹：中继服务器的、控制台自己的（显示在"管理"页里，可复制到客户端设置里）
-        .route("/admin/api/fingerprint", get(fingerprints))
+        // 证书指纹：中继服务器的、控制台自己的（显示在"管理"页里，可复制或改固定指纹）
+        .route(
+            "/admin/api/fingerprint",
+            get(fingerprints).post(set_fingerprint),
+        )
         // 网页控制台连接的中转服务器地址和固定指纹（保存后新标签页立即使用新设置）
         .route(
             "/admin/api/server",
@@ -187,26 +190,42 @@ async fn codes(State(app): State<Arc<App>>) -> Response {
         Ok(list) => list,
         Err(e) => return fail(StatusCode::BAD_GATEWAY, format!("中继没有回答：{e}")),
     };
-    let known: Vec<String> = app
-        .accounts
-        .admin_users()
-        .into_iter()
-        .flat_map(|u| u.devices.into_iter().map(|d| d.code.replace(' ', "")))
-        .filter(|c| !c.is_empty())
-        .collect();
+    // 账号心跳里带着配对码，所以登录账号的设备能对出来；没登录账号的设备按设计不上报配对码
+    let mut known: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for u in app.accounts.admin_users() {
+        for d in u.devices {
+            let c = d.code.replace(' ', "");
+            if c.is_empty() {
+                continue;
+            }
+            let pairing = d.pairing.trim().to_string();
+            if !pairing.is_empty() {
+                known.insert(c, pairing);
+            } else {
+                known.entry(c).or_default();
+            }
+        }
+    }
     #[derive(Serialize)]
     struct Row {
         code: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pairing: Option<String>,
         last_seen: i64,
         /// 这个码在账号的列表里有没有对应的设备（没有就是"没登录账号、只连了中继"的）
         in_accounts: bool,
     }
     let rows: Vec<Row> = list
         .into_iter()
-        .map(|(code, last_seen)| Row {
-            in_accounts: known.contains(&code.replace(' ', "")),
-            code,
-            last_seen,
+        .map(|(code, last_seen)| {
+            let key = code.replace(' ', "");
+            let pairing = known.get(&key).filter(|p| !p.is_empty()).cloned();
+            Row {
+                in_accounts: known.contains_key(&key),
+                pairing,
+                code,
+                last_seen,
+            }
         })
         .collect();
     reply(StatusCode::OK, rows)
@@ -396,18 +415,48 @@ async fn set_server_config(State(app): State<Arc<App>>, body: Bytes) -> Response
 struct Fingerprints {
     /// 中继服务器的证书指纹（客户端"服务器设置"里填的那个）。第一次连接时记下的也算
     relay: Option<String>,
+    /// 是否固定了指纹（false = 第一次连接记下的）
+    relay_pinned: bool,
     /// 控制台自己的 HTTPS 证书指纹
     console: String,
 }
 
+fn current_fingerprints(app: &App) -> Fingerprints {
+    let link = app.server.current();
+    Fingerprints {
+        relay: link.trusted_fingerprint(),
+        relay_pinned: link.pinned(),
+        console: app.console_fp.clone(),
+    }
+}
+
 async fn fingerprints(State(app): State<Arc<App>>) -> Response {
-    reply(
-        StatusCode::OK,
-        Fingerprints {
-            relay: app.server.current().trusted_fingerprint(),
-            console: app.console_fp.clone(),
-        },
-    )
+    reply(StatusCode::OK, current_fingerprints(&app))
+}
+
+/// 改网页控制台信任的中继证书指纹：只改固定指纹，不会更换中继服务器自己的证书。
+/// 空字符串 = 不固定，清掉自动记住的记录，下次连接重新记。
+async fn set_fingerprint(State(app): State<Arc<App>>, body: Bytes) -> Response {
+    #[derive(Deserialize)]
+    struct Set {
+        #[serde(default)]
+        fingerprint: String,
+    }
+    let s: Set = match read(&body) {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let current = app.server.config();
+    match app
+        .server
+        .set(&current.server, s.fingerprint.trim(), &current.token)
+    {
+        Ok(_) => {
+            info!("relay certificate fingerprint changed from the web console");
+            reply(StatusCode::OK, current_fingerprints(&app))
+        }
+        Err(e) => fail(StatusCode::BAD_REQUEST, e),
+    }
 }
 
 /// 中继现在的接入令牌
@@ -455,7 +504,10 @@ async fn set_access_token(State(app): State<Arc<App>>, body: Bytes) -> Response 
         Ok(_) => {
             // 网页控制台自己也是客户端：跟着保存新令牌，刷新页面后自动用新令牌重连
             let current = app.server.config();
-            if let Err(e) = app.server.set(&current.server, &current.fingerprint, &token) {
+            if let Err(e) = app
+                .server
+                .set(&current.server, &current.fingerprint, &token)
+            {
                 return fail(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     format!("中继已换上新令牌，但网页控制台保存它失败：{e}"),

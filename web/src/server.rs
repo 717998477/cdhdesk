@@ -65,7 +65,8 @@ impl ServerState {
         file: Option<PathBuf>,
         trust_file: Option<PathBuf>,
     ) -> Result<Self> {
-        let default_choice = Choice::parse(server, fingerprint, token).map_err(anyhow::Error::msg)?;
+        let default_choice =
+            Choice::parse(server, fingerprint, token).map_err(anyhow::Error::msg)?;
 
         let mut choice = default_choice.clone();
         if let Some(path) = &file {
@@ -173,6 +174,25 @@ impl ServerState {
     ) -> std::result::Result<ServerConfig, String> {
         let choice = Choice::parse(server, fingerprint, token)?;
         let link = self.build_link(&choice).map_err(|e| format!("{e:#}"))?;
+        // 不固定指纹（留空）时清掉上次自动记住的证书，让新证书能在第一次连接时重新被记住。
+        // 只删 trust 文件，不改服务器地址或令牌。
+        if choice.fingerprint.is_empty() {
+            if let Some(path) = &self.trust_file {
+                match std::fs::remove_file(path) {
+                    Ok(()) => info!(
+                        path = %path.display(),
+                        "cleared the remembered relay certificate fingerprint"
+                    ),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => {
+                        return Err(format!(
+                            "清掉上次记住的中继证书失败（{}）：{e}",
+                            path.display()
+                        ));
+                    }
+                }
+            }
+        }
         if let Some(path) = &self.file {
             write_choice(path, &choice).map_err(|e| format!("保存服务器设置失败：{e:#}"))?;
         } else {
@@ -317,8 +337,13 @@ mod tests {
         )
         .unwrap();
         assert_eq!(state.config().server, "old.invalid:6677");
+        // 固定过一次指纹，再改成留空时应该把记住的 trust 文件清掉
+        state.set("cdhwan.pw:6677", &"AB".repeat(32), "").unwrap();
+        std::fs::write(&trust, "cdhwan.pw:6677 old\n").unwrap();
+        assert!(trust.exists());
 
         let updated = state.set("cdhwan.pw:6677", "", "my-relay-token").unwrap();
+        assert!(!trust.exists());
         assert_eq!(updated.server, "cdhwan.pw:6677");
         assert_eq!(updated.token, "my-relay-token");
         assert_eq!(updated.default_server, "old.invalid:6677");
