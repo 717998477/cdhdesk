@@ -285,7 +285,7 @@ fn run() {
         {
             let changed = topology::apply_mode(target);
             let unregistered = settings.width != 0
-                && !configured.is_some_and(|base| {
+                && !configured.is_some_and(|(base, _)| {
                     device::modes(base, Some(mode))
                         .any(|size| size == (target.width, target.height))
                 });
