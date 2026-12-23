@@ -555,7 +555,13 @@ mod tests {
     #[test]
     fn pairing_state_goes_to_kotlin() {
         let events = Arc::new(Queue::new(16));
-        let pairing = Pairing::new(None, KotlinStore(events.clone()));
+        let pairing = Pairing::new(
+            None,
+            KotlinStore {
+                events: events.clone(),
+                pairing_code: watch::channel(String::new()).0,
+            },
+        );
         let next = |events: &Queue<String>| -> PairingState {
             let v: serde_json::Value =
                 serde_json::from_str(&events.pop(Duration::ZERO).unwrap()).unwrap();
