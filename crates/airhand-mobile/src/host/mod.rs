@@ -96,26 +96,46 @@ pub enum Op {
     /// 断开所有控制端并更换控制码
     NewCode,
     /// 屏幕尺寸变了（旋转）
-    Displays { displays: Vec<DisplayInfo> },
+    Displays {
+        displays: Vec<DisplayInfo>,
+    },
     /// 编码器（重新）创建了
-    Encoder { info: EncoderInfo },
+    Encoder {
+        info: EncoderInfo,
+    },
     /// 无障碍服务开关变了
-    Permissions { input: bool },
-    ViewOnly { on: bool },
+    Permissions {
+        input: bool,
+    },
+    ViewOnly {
+        on: bool,
+    },
     /// 屏幕采集失败（`None` 表示恢复了）
-    Capture { failure: Option<String> },
+    Capture {
+        failure: Option<String>,
+    },
     /// 声音采集失败（`None` 表示恢复了）
-    Audio { failure: Option<String> },
+    Audio {
+        failure: Option<String>,
+    },
     /// 手机的剪贴板有新文本（Android 10 起应用在后台读不到剪贴板，只有前台时才会有）
-    Clipboard { text: String },
+    Clipboard {
+        text: String,
+    },
     /// 手机上分享给 Airhand 的文件（打开着的文件描述符）：公告给所有控制端，它们粘贴时才来取（见 crate::files）
-    OfferFiles { files: Vec<crate::files::FdFile> },
+    OfferFiles {
+        files: Vec<crate::files::FdFile>,
+    },
     /// 换一个配对码（暂停了的配对随之恢复）
     NewPairingCode,
     /// 指定一个控制码（6 位数字；`null`：让服务器随机分配）
-    SetCustomCode { code: Option<u32> },
+    SetCustomCode {
+        code: Option<u32>,
+    },
     /// 指定一个配对码（6 位数字）
-    SetPairingCode { code: String },
+    SetPairingCode {
+        code: String,
+    },
     /// 忘掉所有配对过的控制端
     ForgetPaired,
 }
@@ -157,13 +177,17 @@ pub(crate) struct Shared {
 }
 
 /// 配对状态交给 Kotlin：`{"type":"pairing","state":{code, locked, paired}}`，它保存下来、显示在"共享本机"页，
-/// 下次开始共享时放在 [`HostConfig::pairing`] 里传回来
-struct KotlinStore(Arc<Queue<String>>);
+/// 下次开始共享时放在 [`HostConfig::pairing`] 里传回来；配对码同时通知被控端连接上报给中继（网页后台显示）
+struct KotlinStore {
+    events: Arc<Queue<String>>,
+    pairing_code: watch::Sender<String>,
+}
 
 impl PairingStore for KotlinStore {
     fn changed(&self, state: &PairingState) {
-        self.0
+        self.events
             .push(json!({ "type": "pairing", "state": state }).to_string());
+        self.pairing_code.send_replace(state.code.clone());
     }
 }
 
@@ -261,9 +285,18 @@ impl Host {
         let events = Arc::new(Queue::new(1024));
         let link = Arc::new(cfg.link.link(events.clone())?);
         let identity = cfg.link.identity(&events);
-        let pairing = Pairing::new(cfg.pairing, KotlinStore(events.clone()));
+        let (pairing_code, pairing_rx) = watch::channel(String::new());
+        let pairing = Pairing::new(
+            cfg.pairing,
+            KotlinStore {
+                events: events.clone(),
+                pairing_code: pairing_code.clone(),
+            },
+        );
         // 现在的配对状态给"共享本机"页显示（新生成的配对码上面已经发过一次，再发一次也没关系）
-        KotlinStore(events.clone()).changed(&pairing.state());
+        let state = pairing.state();
+        pairing_code.send_replace(state.code.clone());
+        events.push(json!({ "type": "pairing", "state": state }).to_string());
         let (broadcast, _) = broadcast::channel(32);
         let shared = Arc::new(Shared {
             info: Mutex::new(Info {
@@ -303,6 +336,7 @@ impl Host {
             true,
             reclaim,
             shared.want.clone(),
+            pairing_rx,
             shared.clone(),
             move |inc| {
                 let sh = sh.clone();

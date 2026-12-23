@@ -264,6 +264,7 @@ async fn a_signal_version_mismatch_cannot_register() {
                 reclaim: None,
                 keep: false,
                 rekey: false,
+                pairing: None,
             },
         );
         send.write_all(&out).await.unwrap();
@@ -369,6 +370,7 @@ async fn register_full(
         reclaim,
         keep,
         rekey,
+        pairing: None,
     };
     let mut sig = connect_signal(cfg, Role::Host, Some(&register))
         .await
@@ -1223,6 +1225,7 @@ async fn host_service_rekeys_on_kick_all() {
         true,
         None,
         Default::default(),
+        tokio::sync::watch::channel(String::new()).1,
         Arc::new(Events(tx)),
         |_inc| async {},
         cmd_rx,
@@ -1275,6 +1278,7 @@ async fn host_service_retries_an_unanswered_rekey() {
         false,
         None,
         Default::default(),
+        tokio::sync::watch::channel(String::new()).1,
         Arc::new(Events),
         |_inc| async {},
         cmd_rx,
@@ -1359,7 +1363,7 @@ async fn host_service_retries_an_unanswered_rekey() {
     conn.close(VarInt::from_u32(0), b"gone");
     let (_conn, _send, _recv, reg) = accept().await;
     assert!(
-        matches!(reg, ClientMsg::Register { reclaim: Some(r), keep: false, rekey: true } if r == (Reclaim { code: id.code, secret: [8; 16] })),
+        matches!(reg, ClientMsg::Register { reclaim: Some(r), keep: false, rekey: true, .. } if r == (Reclaim { code: id.code, secret: [8; 16] })),
         "{reg:?}"
     );
     reader.abort();
@@ -2087,6 +2091,7 @@ async fn new_codes_are_limited_per_network() {
             reclaim: None,
             keep: false,
             rekey: false,
+            pairing: None,
         },
     )
     .await

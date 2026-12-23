@@ -26,7 +26,7 @@ use tracing::{info, warn};
 pub const BINDING_TTL: Duration = Duration::from_secs(180 * 24 * 3600);
 /// 作废了的控制码（[`Bindings::retire`]）多久之内不分给别人
 pub const RETIRED_HOLD: Duration = Duration::from_secs(7 * 24 * 3600);
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 /// 绑定（`fixed_codes` 表的一行）：控制码绑定给了持有某个密钥的被控端
 #[derive(Clone)]
@@ -36,6 +36,8 @@ struct Binding {
     /// 换过密钥、但还没确认被控端已经保存了新密钥时，旧密钥的哈希（见 [`Owner::Previous`]）
     prev: Option<Vec<u8>>,
     last_seen: i64,
+    /// 被控端上报的配对码（网页后台显示；老客户端没上报时为空）
+    pairing: String,
 }
 
 /// 一个控制码在数据库里的样子（写入队列按控制码合并，只写最新的）
@@ -153,6 +155,14 @@ fn open(path: &Path) -> Result<Connection> {
             PRAGMA user_version = 3; COMMIT;",
         )?;
     }
+    if version < 4 {
+        // 4：被控端上报的配对码（网页后台"服务器上占着的控制码"里显示）
+        db.execute_batch(
+            "BEGIN;
+            ALTER TABLE fixed_codes ADD COLUMN pairing TEXT;
+            PRAGMA user_version = 4; COMMIT;",
+        )?;
+    }
     Ok(db)
 }
 
@@ -160,7 +170,8 @@ fn open(path: &Path) -> Result<Connection> {
 type Loaded = (HashMap<u32, Binding>, HashMap<u32, i64>);
 
 fn load(db: &Connection) -> Result<Loaded> {
-    let mut stmt = db.prepare("SELECT code, secret_hash, prev_hash, last_seen FROM fixed_codes")?;
+    let mut stmt =
+        db.prepare("SELECT code, secret_hash, prev_hash, last_seen, pairing FROM fixed_codes")?;
     let bound = stmt
         .query_map([], |r| {
             Ok((
@@ -169,6 +180,7 @@ fn load(db: &Connection) -> Result<Loaded> {
                     hash: r.get(1)?,
                     prev: r.get(2)?,
                     last_seen: r.get(3)?,
+                    pairing: r.get::<_, Option<String>>(4)?.unwrap_or_default(),
                 },
             ))
         })?
@@ -224,10 +236,10 @@ fn writer(mut db: Connection, store: Arc<Store>) {
                 match row {
                     Some(Row::Bound(b)) => {
                         tx.execute(
-                        "INSERT INTO fixed_codes (code, secret_hash, prev_hash, last_seen) VALUES (?1, ?2, ?3, ?4)
+                        "INSERT INTO fixed_codes (code, secret_hash, prev_hash, last_seen, pairing) VALUES (?1, ?2, ?3, ?4, ?5)
                          ON CONFLICT (code) DO UPDATE SET secret_hash = excluded.secret_hash,
-                           prev_hash = excluded.prev_hash, last_seen = excluded.last_seen",
-                        params![code, &b.hash, &b.prev, b.last_seen])?;
+                           prev_hash = excluded.prev_hash, last_seen = excluded.last_seen, pairing = excluded.pairing",
+                        params![code, &b.hash, &b.prev, b.last_seen, &b.pairing])?;
                     }
                     Some(Row::Retired(at)) => {
                         tx.execute(
@@ -382,22 +394,49 @@ impl Bindings {
     }
 
     /// 把 `code` 绑定给持有 `secret` 的被控端；`prev`：换了密钥、被控端可能还没保存时的旧密钥。
-    /// 返回绑定有没有实质的变化（新绑定、换了密钥）：有的话调用方要等它落盘（[`Bindings::barrier`]）
+    /// `pairing`：被控端上报的配对码；`None` 表示这次没报（老客户端），保留原来的值。
+    /// 返回绑定有没有实质的变化（新绑定、换了密钥、配对码变了）：有的话调用方要等它落盘（[`Bindings::barrier`]）
     /// 再告诉被控端，否则服务器崩溃之后被控端拿着新密钥也取不回控制码。作废了的控制码分给它时，作废的记录随之去掉
-    pub fn bind(&mut self, code: u32, secret: &[u8; 16], prev: Option<&[u8; 16]>) -> bool {
+    pub fn bind(
+        &mut self,
+        code: u32,
+        secret: &[u8; 16],
+        prev: Option<&[u8; 16]>,
+        pairing: Option<&str>,
+    ) -> bool {
         self.retired.remove(&code);
         let hash = secret_hash(secret);
-        let changed = self.entries.get(&code).is_none_or(|b| b.hash != hash);
+        let old = self.entries.get(&code);
+        let changed_key = old.is_none_or(|b| b.hash != hash);
+        let pairing = match pairing {
+            Some(p) => p.to_string(),
+            None => old.map(|b| b.pairing.clone()).unwrap_or_default(),
+        };
+        let changed_pairing = old.is_some_and(|b| b.pairing != pairing);
         self.entries.insert(
             code,
             Binding {
                 hash,
                 prev: prev.map(secret_hash),
                 last_seen: now(),
+                pairing,
             },
         );
         self.persist(code);
-        changed
+        changed_key || changed_pairing
+    }
+
+    /// 被控端换了配对码：只更新显示用的值，返回有没有变化
+    pub fn set_pairing(&mut self, code: u32, pairing: &str) -> bool {
+        let Some(b) = self.entries.get_mut(&code) else {
+            return false;
+        };
+        if b.pairing == pairing {
+            return false;
+        }
+        b.pairing = pairing.to_string();
+        self.persist(code);
+        true
     }
 
     /// 后台管理"立即释放"：把绑定和作废记录一起删掉，这个控制码马上能给别人用。
@@ -416,11 +455,11 @@ impl Bindings {
         }
     }
 
-    /// 现在绑定着的控制码和它们最后露面的时候（后台管理列"占着码但没登记在账号里"的设备用）
-    pub fn bound_codes(&self) -> Vec<(u32, i64)> {
+    /// 现在绑定着的控制码、它们最后露面的时候和上报的配对码（后台管理用）
+    pub fn bound_codes(&self) -> Vec<(u32, i64, String)> {
         self.entries
             .iter()
-            .map(|(code, b)| (*code, b.last_seen))
+            .map(|(code, b)| (*code, b.last_seen, b.pairing.clone()))
             .collect()
     }
 
@@ -523,10 +562,10 @@ mod tests {
         let path = temp();
         let mut b = Bindings::open(Some(&path)).unwrap();
         let key = b.server_key();
-        assert!(b.bind(123456, &[1; 16], None));
-        assert!(b.bind(654321, &[2; 16], None));
+        assert!(b.bind(123456, &[1; 16], None, None));
+        assert!(b.bind(654321, &[2; 16], None, None));
         // 同一个密钥再绑一次（被控端取回控制码）不算变化
-        assert!(!b.bind(654321, &[2; 16], None));
+        assert!(!b.bind(654321, &[2; 16], None, None));
         b.entries.get_mut(&654321).unwrap().last_seen = 1;
         b.persist(654321);
         assert!(b.barrier().wait(Duration::from_secs(5)).await);
@@ -540,7 +579,7 @@ mod tests {
         b.expire(|_| false);
         assert!(!b.contains(654321));
         b.remove(123456);
-        b.bind(123456, &[3; 16], None); // latest write wins, including remove/rebind
+        b.bind(123456, &[3; 16], None, None); // latest write wins, including remove/rebind
         assert!(b.barrier().wait(Duration::from_secs(5)).await);
         let again = Bindings::open(Some(&path)).unwrap();
         assert_eq!(again.check(123456, &[3; 16]), Owner::Current);
@@ -551,15 +590,15 @@ mod tests {
     async fn rekey_keeps_the_previous_secret_until_confirmed() {
         let path = temp();
         let mut b = Bindings::open(Some(&path)).unwrap();
-        b.bind(123456, &[1; 16], None);
-        assert!(b.bind(123456, &[2; 16], Some(&[1; 16])));
+        b.bind(123456, &[1; 16], None, None);
+        assert!(b.bind(123456, &[2; 16], Some(&[1; 16]), None));
         assert!(b.barrier().wait(Duration::from_secs(5)).await);
         let mut again = Bindings::open(Some(&path)).unwrap();
         assert_eq!(again.check(123456, &[2; 16]), Owner::Current);
         assert_eq!(again.check(123456, &[1; 16]), Owner::Previous);
         assert_eq!(again.check(123456, &[3; 16]), Owner::Other);
         // 被控端拿着新密钥回来了：旧的不再认
-        again.bind(123456, &[2; 16], None);
+        again.bind(123456, &[2; 16], None, None);
         assert_eq!(again.check(123456, &[1; 16]), Owner::Other);
     }
 
@@ -569,7 +608,7 @@ mod tests {
     async fn retired_codes_accept_no_secret() {
         let path = temp();
         let mut b = Bindings::open(Some(&path)).unwrap();
-        b.bind(123456, &[2; 16], Some(&[1; 16]));
+        b.bind(123456, &[2; 16], Some(&[1; 16]), None);
         b.retire(123456);
         assert!(!b.contains(123456) && b.is_retired(123456));
         for secret in [[1; 16], [2; 16], [3; 16]] {
@@ -603,13 +642,13 @@ mod tests {
         );
         assert_eq!(again.check(123456, &[2; 16]), Owner::Other);
         // 别的绑定一样久没上线也不分给别人；什么都没有的可以分
-        again.bind(111111, &[4; 16], None);
+        again.bind(111111, &[4; 16], None, None);
         again.entries.get_mut(&111111).unwrap().last_seen = held;
         assert!(!again.assignable()(111111));
         assert!(again.assignable()(222222));
 
         // 分给了新的被控端：保存控制码的绑定给它，不保存的去掉作废的记录；数据库里跟着变
-        assert!(again.bind(123456, &[5; 16], None));
+        assert!(again.bind(123456, &[5; 16], None, None));
         assert!(!again.is_retired(123456));
         assert_eq!(again.check(123456, &[5; 16]), Owner::Current);
         assert_eq!(again.check(123456, &[2; 16]), Owner::Other);
@@ -633,14 +672,14 @@ mod tests {
     fn barrier_does_not_wait_for_later_writes() {
         let path = temp();
         let mut b = Bindings::open(Some(&path)).unwrap();
-        b.bind(100000, &[1; 16], None);
+        b.bind(100000, &[1; 16], None, None);
         let barrier = b.barrier();
         let writes = std::thread::scope(|s| {
             let busy = s.spawn(|| {
                 let start = Instant::now();
                 let mut n = 0u32;
                 while start.elapsed() < Duration::from_millis(300) {
-                    b.bind(200000 + n % 1000, &[n as u8; 16], None);
+                    b.bind(200000 + n % 1000, &[n as u8; 16], None, None);
                     n += 1;
                 }
                 n
@@ -664,7 +703,7 @@ mod tests {
         let db = Connection::open(&path).unwrap();
         db.execute_batch("BEGIN IMMEDIATE").unwrap();
         let start = Instant::now();
-        b.bind(123456, &[1; 16], None);
+        b.bind(123456, &[1; 16], None, None);
         assert_eq!(b.check(123456, &[2; 16]), Owner::Other);
         assert!(start.elapsed() < Duration::from_millis(100));
         assert!(!b.barrier().wait(Duration::from_millis(20)).await);
@@ -711,6 +750,34 @@ mod tests {
         assert!(Bindings::open(Some(&invalid)).is_err());
         assert!(Bindings::open(Some(path.parent().unwrap())).is_err());
         assert_eq!(Bindings::open(None).unwrap().len(), 0);
+    }
+
+    /// 配对码随绑定落盘；被控端换配对码后重开数据库仍是新值；换密钥时没带配对码则保留旧值
+    #[tokio::test]
+    async fn pairing_is_saved_and_updated_after_reopen() {
+        let path = temp();
+        let mut b = Bindings::open(Some(&path)).unwrap();
+        assert!(b.bind(123456, &[7; 16], None, Some("ABC123")));
+        assert!(b.barrier().wait(Duration::from_secs(5)).await);
+        drop(b);
+
+        let mut b = Bindings::open(Some(&path)).unwrap();
+        let rows = b.bound_codes();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].0, 123456);
+        assert_eq!(rows[0].2, "ABC123");
+        assert!(b.set_pairing(123456, "XYZ789"));
+        assert!(b.barrier().wait(Duration::from_secs(5)).await);
+        drop(b);
+
+        let mut b = Bindings::open(Some(&path)).unwrap();
+        assert_eq!(b.bound_codes()[0].2, "XYZ789");
+        // 换密钥（例如撤销重连）时没报配对码：保留上次的值
+        assert!(b.bind(123456, &[8; 16], Some(&[7; 16]), None));
+        assert!(b.barrier().wait(Duration::from_secs(5)).await);
+        drop(b);
+        let b = Bindings::open(Some(&path)).unwrap();
+        assert_eq!(b.bound_codes()[0].2, "XYZ789");
     }
 
     /// 版本 1 的数据库（之前的服务器建的）一路升级到现在的版本，原来的绑定都还在，有了记作废的表

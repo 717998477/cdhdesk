@@ -68,8 +68,7 @@ async fn main() -> Result<()> {
     let name = env_or("AIRHAND_NAME", "Airhand Web");
     let os = format!("{} (web console)", std::env::consts::OS);
     let trust_file = env("AIRHAND_SERVER_TRUST").map(PathBuf::from).or_else(|| {
-        env("AIRHAND_WEB_CERT")
-            .and_then(|c| Some(Path::new(&c).parent()?.join("server-trust.txt")))
+        env("AIRHAND_WEB_CERT").and_then(|c| Some(Path::new(&c).parent()?.join("server-trust.txt")))
     });
 
     let listen: SocketAddr = env_or("AIRHAND_WEB_LISTEN", "0.0.0.0:8080")
@@ -87,14 +86,17 @@ async fn main() -> Result<()> {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .collect();
-    let tls = match (env("AIRHAND_WEB_CERT"), env("AIRHAND_WEB_KEY")) {
+    let certs = Arc::new(match (env("AIRHAND_WEB_CERT"), env("AIRHAND_WEB_KEY")) {
         (Some(cert), Some(key)) => {
-            tls::load_or_generate(Path::new(&cert), Path::new(&key), &names)?
+            tls::CertStore::load_or_generate(Path::new(&cert), Path::new(&key), &names)?
         }
-        (None, None) => tls::generate(&names)?,
+        (None, None) => tls::CertStore::ephemeral(&names)?,
         _ => bail!("set both AIRHAND_WEB_CERT and AIRHAND_WEB_KEY, or neither"),
-    };
-    info!("HTTPS certificate SHA-256 fingerprint: {}", tls.fingerprint);
+    });
+    info!(
+        "HTTPS certificate SHA-256 fingerprint: {}",
+        certs.fingerprint()
+    );
 
     let data = env("AIRHAND_WEB_DATA").map(PathBuf::from);
     let server_file = server::store_path(
@@ -155,7 +157,9 @@ async fn main() -> Result<()> {
         env("AIRHAND_WEB_CERT").as_deref().map(Path::new),
         data.as_deref(),
     ));
-    let admin_url = env("AIRHAND_ADMIN_URL").map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+    let admin_url = env("AIRHAND_ADMIN_URL")
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty());
     let admin_token = env("AIRHAND_ADMIN_TOKEN").unwrap_or_default();
     if admin_url.is_some() {
         info!("admin page can list and release control codes on the relay");
@@ -164,11 +168,9 @@ async fn main() -> Result<()> {
         server: relay.clone(),
         admin_url,
         admin_token,
-        auth: std::sync::Mutex::new(
-            account.map(|(u, p)| Arc::new(auth::Auth::new(u, p))),
-        ),
+        auth: std::sync::Mutex::new(account.map(|(u, p)| Arc::new(auth::Auth::new(u, p)))),
         account_file,
-        console_fp: tls.fingerprint.clone(),
+        certs: certs.clone(),
         accounts,
         identity: identity::load(identity_file.as_deref()),
     });
@@ -184,7 +186,7 @@ async fn main() -> Result<()> {
         port = listen.port(),
     );
 
-    http::serve(listener, router, tls.acceptor, shutdown_signal()).await;
+    http::serve(listener, router, certs, shutdown_signal()).await;
     info!("shutting down…");
     Ok(())
 }

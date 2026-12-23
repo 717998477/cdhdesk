@@ -25,6 +25,10 @@ pub fn router() -> Router<Arc<App>> {
         // 控制台的账号和密码（账号名 + 密码都要对才能登录）
         .route("/admin/api/console", get(console_state))
         .route("/admin/api/console/account", post(set_console_account))
+        .route(
+            "/admin/api/console-certificate/regenerate",
+            post(regenerate_console_certificate),
+        )
         // 证书指纹：中继服务器的、控制台自己的（显示在"管理"页里，可复制或改固定指纹）
         .route(
             "/admin/api/fingerprint",
@@ -158,7 +162,7 @@ async fn rename_user(State(app): State<Arc<App>>, body: Bytes) -> Response {
     };
     match app.accounts.admin_rename_user(r.id.trim(), &r.name) {
         Ok(_) => view(&app),
-        Err(e) => fail(StatusCode::BAD_REQUEST, e),
+        Err(e) => fail(StatusCode::BAD_REQUEST, format!("{e:#}")),
     }
 }
 
@@ -174,7 +178,7 @@ async fn set_user_password(State(app): State<Arc<App>>, body: Bytes) -> Response
     };
     match app.accounts.admin_set_password(r.id.trim(), &r.next) {
         Ok(()) => view(&app),
-        Err(e) => fail(StatusCode::BAD_REQUEST, e),
+        Err(e) => fail(StatusCode::BAD_REQUEST, format!("{e:#}")),
     }
 }
 
@@ -190,7 +194,7 @@ async fn codes(State(app): State<Arc<App>>) -> Response {
         Ok(list) => list,
         Err(e) => return fail(StatusCode::BAD_GATEWAY, format!("中继没有回答：{e}")),
     };
-    // 账号心跳里带着配对码，所以登录账号的设备能对出来；没登录账号的设备按设计不上报配对码
+    // 中继现在也会保存被控端上报的配对码；账号列表里的配对码作为旧版中继/客户端的兜底
     let mut known: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     for u in app.accounts.admin_users() {
         for d in u.devices {
@@ -217,9 +221,11 @@ async fn codes(State(app): State<Arc<App>>) -> Response {
     }
     let rows: Vec<Row> = list
         .into_iter()
-        .map(|(code, last_seen)| {
+        .map(|(code, last_seen, relay_pairing)| {
             let key = code.replace(' ', "");
-            let pairing = known.get(&key).filter(|p| !p.is_empty()).cloned();
+            let pairing = Some(relay_pairing.trim().to_string())
+                .filter(|p| !p.is_empty())
+                .or_else(|| known.get(&key).filter(|p| !p.is_empty()).cloned());
             Row {
                 in_accounts: known.contains_key(&key),
                 pairing,
@@ -407,7 +413,7 @@ async fn set_server_config(State(app): State<Arc<App>>, body: Bytes) -> Response
     };
     match app.server.set(&s.server, &s.fingerprint, &s.token) {
         Ok(cfg) => reply(StatusCode::OK, cfg),
-        Err(e) => fail(StatusCode::BAD_REQUEST, e),
+        Err(e) => fail(StatusCode::BAD_REQUEST, format!("{e:#}")),
     }
 }
 
@@ -426,7 +432,24 @@ fn current_fingerprints(app: &App) -> Fingerprints {
     Fingerprints {
         relay: link.trusted_fingerprint(),
         relay_pinned: link.pinned(),
-        console: app.console_fp.clone(),
+        console: app.certs.fingerprint(),
+    }
+}
+
+/// 重新生成网页控制台自己的 HTTPS 证书（cert.pem / key.pem），并让新连接立即生效。
+async fn regenerate_console_certificate(State(app): State<Arc<App>>) -> Response {
+    match app.certs.regenerate() {
+        Ok(fingerprint) => {
+            info!(%fingerprint, "web console HTTPS certificate regenerated from the admin page");
+            reply(
+                StatusCode::OK,
+                serde_json::json!({
+                    "fingerprint": fingerprint,
+                    "fingerprints": current_fingerprints(&app),
+                }),
+            )
+        }
+        Err(e) => fail(StatusCode::BAD_REQUEST, format!("{e:#}")),
     }
 }
 
@@ -455,7 +478,7 @@ async fn set_fingerprint(State(app): State<Arc<App>>, body: Bytes) -> Response {
             info!("relay certificate fingerprint changed from the web console");
             reply(StatusCode::OK, current_fingerprints(&app))
         }
-        Err(e) => fail(StatusCode::BAD_REQUEST, e),
+        Err(e) => fail(StatusCode::BAD_REQUEST, format!("{e:#}")),
     }
 }
 
@@ -598,16 +621,25 @@ async fn relay_call(
 }
 
 /// 中继上绑定着的控制码（`code` 已格式化成 6 位字符）
-async fn relay_get(url: &str, token: &str, path: &str) -> Result<Vec<(String, i64)>, String> {
+async fn relay_get(
+    url: &str,
+    token: &str,
+    path: &str,
+) -> Result<Vec<(String, i64, String)>, String> {
     let body = relay_call(url, token, "GET", path, None).await?;
     #[derive(serde::Deserialize)]
     struct Row {
         code: String,
         #[serde(default)]
+        pairing: String,
+        #[serde(default)]
         last_seen: i64,
     }
     let rows: Vec<Row> = serde_json::from_str(&body).map_err(|e| e.to_string())?;
-    Ok(rows.into_iter().map(|r| (r.code, r.last_seen)).collect())
+    Ok(rows
+        .into_iter()
+        .map(|r| (r.code, r.last_seen, r.pairing))
+        .collect())
 }
 
 async fn relay_post(url: &str, token: &str, path: &str, body: &str) -> Result<bool, String> {

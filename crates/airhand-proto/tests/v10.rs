@@ -49,6 +49,7 @@ fn signal_and_handshake_layout() {
             reclaim: None,
             keep: true,
             rekey: false,
+            pairing: None,
         },
         "820183f6f5f4",
     );

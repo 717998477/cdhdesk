@@ -188,9 +188,10 @@ async fn handle(mut stream: TcpStream, token: &str, broker: Arc<Broker>) -> Resu
             let list: Vec<serde_json::Value> = broker
                 .bound_codes()
                 .into_iter()
-                .map(|(code, last_seen)| {
+                .map(|(code, last_seen, pairing)| {
                     serde_json::json!({
                         "code": airhand_proto::code_chars(code),
+                        "pairing": pairing,
                         "last_seen": last_seen,
                     })
                 })

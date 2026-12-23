@@ -528,7 +528,7 @@ export function AccountSettings() {
                   className="row-input"
                   value={url}
                   onChange={(e) => setUrl(e.target.value)}
-                  placeholder="https://192.168.88.2:6688"
+                  placeholder="https://cdhwan.pw:6688"
                 />
                 <button className="primary small" disabled={busy} onClick={() => void save()}>
                   {t("common.save")}

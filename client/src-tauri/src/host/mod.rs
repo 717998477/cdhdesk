@@ -356,8 +356,9 @@ impl HostService {
         let gate = DesktopGate::load(hub.clone());
         let want = code.want();
         let current = code.clone();
+        let pairing = gate.pairing_code();
         let (cmd, rx) = mpsc::unbounded_channel();
-        let task = tauri::async_runtime::spawn(run(hub, gate.clone(), code, rx));
+        let task = tauri::async_runtime::spawn(run(hub, gate.clone(), code, pairing, rx));
         Self {
             task,
             cmd,
@@ -419,6 +420,7 @@ async fn run(
     hub: StatusHub,
     gate: Arc<DesktopGate>,
     code: HostCode,
+    pairing: tokio::sync::watch::Receiver<String>,
     mut cmds: mpsc::UnboundedReceiver<HostCmd>,
 ) {
     // 上次意外退出时虚拟显示器还启用着、防窥撤下的本机显示器还没放回来：先恢复，再接会话
@@ -444,6 +446,7 @@ async fn run(
                 config::persistent(),
                 reclaim,
                 code.want(),
+                pairing.clone(),
                 events.clone(),
                 move |inc| {
                     let gate = gate.clone();

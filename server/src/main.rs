@@ -19,7 +19,7 @@
 //!   能列出/立即释放控制码，见 [`admin`]；要同时设 `AIRHAND_ADMIN_TOKEN`（两边一样的口令）
 //! * `AIRHAND_ADMIN_TOKEN`   后台管理端口的令牌
 //! * `AIRHAND_ACCESS_TOKEN`  接入令牌：客户端 Hello 里必须带着同一个才让它注册 / 发起会话。
-//!   不设就用默认值（`cdhdesk-relay-token`，和客户端编译进去的默认值一样）；设成空字符串等于不检查。
+//!   不设就用默认值（`cdhwm`，和客户端编译进去的默认值一样）；设成空字符串等于不检查。
 //!   网页控制台里可以查看、修改，见 [`admin`]
 //! * `AIRHAND_ACCESS_TOKEN_FILE` 接入令牌存在哪个文件里（网页控制台改令牌时写它，重启后还是新的），
 //!   默认是证书旁边的 `access-token.txt`
@@ -220,13 +220,35 @@ async fn main() -> Result<()> {
             .unwrap_or(&data_dir)
             .join("access-token.txt"),
     );
-    let access_token = match std::fs::read_to_string(&token_file) {
-        Ok(text) if !text.trim().is_empty() => text.trim().to_string(),
-        _ => {
+    const DEFAULT_ACCESS_TOKEN: &str = "cdhwm";
+    const LEGACY_ACCESS_TOKEN: &str = "cdhdesk-relay-token";
+    let saved = std::fs::read_to_string(&token_file)
+        .ok()
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty());
+    let access_token = match saved {
+        Some(token) if token == LEGACY_ACCESS_TOKEN => {
+            // 旧版默认令牌自动换成新的默认值，已有安装不用手动去网页后台改令牌
+            let token = DEFAULT_ACCESS_TOKEN.to_string();
+            if let Err(e) = std::fs::write(&token_file, format!("{token}\n")) {
+                tracing::warn!(
+                    "can't migrate the access token in {}: {e}",
+                    token_file.display()
+                );
+            }
+            token
+        }
+        Some(token) => token,
+        None => {
             let token = std::env::var("AIRHAND_ACCESS_TOKEN")
                 .ok()
                 .map(|v| v.trim().to_string())
-                .unwrap_or_else(|| "cdhdesk-relay-token".to_string());
+                .unwrap_or_else(|| DEFAULT_ACCESS_TOKEN.to_string());
+            let token = if token == LEGACY_ACCESS_TOKEN {
+                DEFAULT_ACCESS_TOKEN.to_string()
+            } else {
+                token
+            };
             if !token.is_empty() {
                 let _ = std::fs::create_dir_all(token_file.parent().unwrap_or(&data_dir));
                 if let Err(e) = std::fs::write(&token_file, format!("{token}\n")) {

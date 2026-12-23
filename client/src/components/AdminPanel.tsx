@@ -303,6 +303,27 @@ export function AdminPanel() {
     }
   };
 
+  const regenerateConsoleCertificate = async () => {
+    if (!window.confirm(t("admin.consoleCertConfirm"))) return;
+    setFpHint(null);
+    setBusy(true);
+    try {
+      const r = await post<{ fingerprint: string; fingerprints: Fingerprints }>(
+        "/admin/api/console-certificate/regenerate",
+        {},
+      );
+      setFingerprints(r.fingerprints);
+      setFpEdit(r.fingerprints.relay ?? "");
+      setFpHint(t("admin.consoleCertRegenerated"));
+      // 新证书已经对新的 TLS 握手生效；刷新后会走新证书
+      window.setTimeout(() => window.location.reload(), 1200);
+    } catch (e) {
+      setFpHint(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const copy = async (value: string) => {
     try {
       await navigator.clipboard.writeText(value);
@@ -539,6 +560,11 @@ export function AdminPanel() {
               <button className="btn ghost" onClick={() => void copy(f.value)}>
                 {copied === f.value ? t("admin.fingerprintCopied") : t("admin.fingerprintCopy")}
               </button>
+              {f.label === t("admin.fingerprintConsole") && (
+                <button className="btn" onClick={() => void regenerateConsoleCertificate()} disabled={busy}>
+                  {t("admin.consoleCertRegenerate")}
+                </button>
+              )}
             </div>
           ) : (
             <p className="note" key={f.label}>

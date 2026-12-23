@@ -9,8 +9,11 @@ import org.json.JSONObject
 import java.io.File
 import java.util.UUID
 
-/** 默认的账号服务器：网页控制台（NAS 上那个） */
-const val DEFAULT_ACCOUNT_URL = "https://192.168.88.2:6688"
+/** 默认的账号服务器：网页控制台（cdhwan.pw） */
+const val DEFAULT_ACCOUNT_URL = "https://cdhwan.pw:6688"
+
+/** 以前写死的内网默认地址：读到它时自动迁到新域名 */
+private const val OLD_DEFAULT_ACCOUNT_URL = "https://192.168.88.2:6688"
 
 /** 账号（见 core/AccountApi.kt）：登录同一个账号的手机和电脑互相看得见 */
 data class AccountState(
@@ -72,8 +75,14 @@ class AccountStore(context: Context) {
         val text = JsonFile.read(file) ?: return AccountState()
         return runCatching {
             val o = JSONObject(text)
+            val savedUrl = o.optString("url").trim()
+            val url = if (savedUrl.isBlank() || savedUrl.trimEnd('/') == OLD_DEFAULT_ACCOUNT_URL) {
+                DEFAULT_ACCOUNT_URL
+            } else {
+                savedUrl
+            }
             AccountState(
-                url = o.optString("url").ifBlank { DEFAULT_ACCOUNT_URL },
+                url = url,
                 token = o.optStringOrNull("token"),
                 username = o.optStringOrNull("username"),
                 device = o.optString("device").ifBlank { UUID.randomUUID().toString() },

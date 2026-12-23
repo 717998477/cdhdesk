@@ -185,11 +185,13 @@ impl Broker {
                     keep,
                     rekey,
                     want,
+                    pairing,
                 } => (
                     ClientMsg::Register {
                         reclaim,
                         keep,
                         rekey,
+                        pairing,
                     },
                     Some(want),
                 ),
@@ -201,18 +203,24 @@ impl Broker {
                         reclaim,
                         keep,
                         rekey,
+                        pairing,
                     },
                     None,
                 ) => {
-                    let (got, barrier) = match self.register(host, reclaim, keep, rekey, wanted) {
-                        Ok(r) => r,
-                        Err(refused) => {
-                            info!(%peer, conn_id, ?refused, "registration refused");
-                            host.conn
-                                .close(VarInt::from_u32(close::REGISTER_REFUSED), refused.reason());
-                            return Ok(());
-                        }
-                    };
+                    let pairing = pairing.as_deref().and_then(airhand_proto::parse_pairing);
+                    let (got, barrier) =
+                        match self.register(host, reclaim, keep, rekey, wanted, pairing.as_deref())
+                        {
+                            Ok(r) => r,
+                            Err(refused) => {
+                                info!(%peer, conn_id, ?refused, "registration refused");
+                                host.conn.close(
+                                    VarInt::from_u32(close::REGISTER_REFUSED),
+                                    refused.reason(),
+                                );
+                                return Ok(());
+                            }
+                        };
                     *code = Some(got);
                     // 绑定有实质变化（新绑定、换了密钥）时，落盘之后才告诉被控端（在所有 broker 锁之外等）
                     if let Some(barrier) = barrier {
@@ -255,6 +263,17 @@ impl Broker {
                     let _ = host.tx.send(ServerMsg::Rekeyed { secret });
                     info!(%peer, conn_id, code = c, "host disconnected all its controllers: gave it a new secret, earlier reconnect tokens no longer work");
                 }
+                (ClientMsg::SetPairing { pairing }, Some(c)) => {
+                    if let Some(p) = airhand_proto::parse_pairing(&pairing) {
+                        if let Some(barrier) = self.set_pairing(c, &p) {
+                            self.persisted(barrier).await;
+                            info!(%peer, conn_id, code = c, "host updated the pairing code shown to the admin");
+                        }
+                    }
+                }
+                (ClientMsg::SetPairing { .. }, None) => {
+                    warn!(%peer, conn_id, "pairing code received before registering; ignored");
+                }
                 (other, _) => warn!(%peer, "invalid message from host: {other:?}"),
             }
         }
@@ -271,6 +290,7 @@ impl Broker {
         keep: bool,
         rekey: bool,
         want: Option<u32>,
+        pairing: Option<&str>,
     ) -> Result<(u32, Option<Barrier>), Refused> {
         let mut hosts = self.hosts.lock();
         let mut reserved = self.reserved.lock();
@@ -355,7 +375,7 @@ impl Broker {
         };
         let barrier = if keep {
             bindings
-                .bind(code, &secrets.cur, secrets.prev.as_ref())
+                .bind(code, &secrets.cur, secrets.prev.as_ref(), pairing)
                 .then(|| bindings.barrier())
         } else {
             // 这个控制码是它的（取回的或者新分配的），它不再保存控制码了：解除绑定
@@ -394,8 +414,16 @@ impl Broker {
         online || gone
     }
 
-    /// 后台管理：现在绑定着的控制码和最后露面的时候（最近的在前）
-    pub(super) fn codes(&self) -> Vec<(u32, i64)> {
+    /// 被控端换了配对码：更新网页后台里显示的值，返回要等它落盘的屏障
+    fn set_pairing(&self, code: u32, pairing: &str) -> Option<Barrier> {
+        let mut bindings = self.bindings.lock();
+        bindings
+            .set_pairing(code, pairing)
+            .then(|| bindings.barrier())
+    }
+
+    /// 后台管理：现在绑定着的控制码、最后露面的时候和上报的配对码（最近的在前）
+    pub(super) fn codes(&self) -> Vec<(u32, i64, String)> {
         let mut list = self.bindings.lock().bound_codes();
         list.sort_by(|a, b| b.1.cmp(&a.1));
         list
@@ -508,7 +536,7 @@ impl Broker {
         let mut bindings = self.bindings.lock();
         let barrier = bindings.contains(code).then(|| {
             if owner == Owner::Current {
-                bindings.bind(code, &secrets.cur, secrets.prev.as_ref());
+                bindings.bind(code, &secrets.cur, secrets.prev.as_ref(), None);
             }
             bindings.barrier()
         });

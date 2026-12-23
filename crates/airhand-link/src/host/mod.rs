@@ -146,12 +146,14 @@ pub struct Incoming {
 ///
 /// * `keep`：让服务器一直为本机保留控制码（被控端会保存控制码，见 `airhand_proto::signal` 的"固定控制码"）；
 /// * `reclaim`：上次保存的控制码，第一次连接就取回它；
+/// * `pairing`：现在的配对码（注册时带给中继，供网页后台展示；变化时发 [`ClientMsg::SetPairing`]）；
 /// * `session`：开始一个会话（[`serve`]）。
 pub async fn run<E, S, F>(
     link: Arc<LinkConfig>,
     keep: bool,
     reclaim: Option<Reclaim>,
     want: WantCode,
+    mut pairing: watch::Receiver<String>,
     events: Arc<E>,
     session: S,
     mut cmds: mpsc::UnboundedReceiver<HostCmd>,
@@ -171,7 +173,17 @@ pub async fn run<E, S, F>(
     };
     loop {
         reconnect.begin();
-        let result = connect_once(&link, keep, &mut id, &want, &*events, &session, &mut cmds).await;
+        let result = connect_once(
+            &link,
+            keep,
+            &mut id,
+            &want,
+            &mut pairing,
+            &*events,
+            &session,
+            &mut cmds,
+        )
+        .await;
         events.offline();
         reconnect.end("host", result).await;
     }
@@ -186,12 +198,20 @@ struct Identity {
     rekey: bool,
 }
 
+/// 配对码变了；发送端被丢掉时一直等（不再触发这个分支）
+async fn pairing_changed(rx: &mut watch::Receiver<String>) {
+    if rx.changed().await.is_err() {
+        std::future::pending::<()>().await;
+    }
+}
+
 /// 返回 `Ok(())` 表示需要立即重连（更换控制码），`Err` 表示掉线。
 async fn connect_once<E, S, F>(
     link: &LinkConfig,
     keep: bool,
     id: &mut Identity,
     want: &WantCode,
+    pairing: &mut watch::Receiver<String>,
     events: &E,
     session: &S,
     cmds: &mut mpsc::UnboundedReceiver<HostCmd>,
@@ -205,17 +225,20 @@ where
     // 有自定义控制码、且和要取回的不一样时，用带 want 的注册消息（见 ClientMsg::RegisterWithCode）。
     // 每次都从 WantCode 读：本机用户改了之后发 HostCmd::NewCode 重连，这里就能拿到新值
     let wanted = *want.lock().unwrap_or_else(|e| e.into_inner());
+    let reported_pairing = airhand_proto::parse_pairing(&pairing.borrow_and_update());
     let register = match wanted.filter(|w| id.reclaim.map(|r| r.code) != Some(*w)) {
         Some(want) => ClientMsg::RegisterWithCode {
             reclaim: id.reclaim,
             keep,
             rekey: id.rekey && id.reclaim.is_some(),
             want,
+            pairing: reported_pairing,
         },
         None => ClientMsg::Register {
             reclaim: id.reclaim,
             keep,
             rekey: id.rekey && id.reclaim.is_some(),
+            pairing: reported_pairing,
         },
     };
     let mut sig = net::connect_signal(link, Role::Host, Some(&register)).await?;
@@ -327,6 +350,14 @@ where
                 if let Ok(id) = done {
                     active.remove(&id);
                     events.ended(id);
+                }
+            }
+            () = pairing_changed(pairing) => {
+                let next = { pairing.borrow_and_update().clone() };
+                if let Some(p) = airhand_proto::parse_pairing(&next) {
+                    write_msg(&mut sig.send, &ClientMsg::SetPairing { pairing: p.clone() }).await?;
+                    let _ = code;
+                    info!(pairing = %p, "reported the new pairing code to the relay");
                 }
             }
             Some(cmd) = cmds.recv() => {

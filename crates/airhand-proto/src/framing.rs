@@ -373,6 +373,7 @@ mod tests {
                 reclaim: Some(reclaim),
                 keep: false,
                 rekey: true,
+                pairing: Some("ABC123".into()),
             },
         ];
         for m in client {
@@ -631,6 +632,7 @@ mod tests {
                 }),
                 keep: true,
                 rekey: false,
+                pairing: None,
             },
             ClientMsg::Connect {
                 req_id: 4,

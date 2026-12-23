@@ -23,17 +23,23 @@ pub struct DesktopGate {
     identity: Identity,
     pairing: Pairing,
     hub: StatusHub,
+    /// 配对码变化时通知被控端连接，把新配对码上报给中继（网页后台显示用）
+    pairing_code: watch::Sender<String>,
 }
 
 /// 配对状态写进 config.toml，托盘里显示配对码、暂停了没有、配对过几个
-struct ConfigStore(StatusHub);
+struct ConfigStore {
+    hub: StatusHub,
+    pairing_code: watch::Sender<String>,
+}
 
 impl PairingStore for ConfigStore {
     fn changed(&self, state: &PairingState) {
         if let Err(e) = config::save_pairing_state(state) {
             warn!("can't save the pairing state: {e:#}");
         }
-        publish(&self.0, state);
+        publish(&self.hub, state);
+        self.pairing_code.send_replace(state.code.clone());
     }
 }
 
@@ -68,15 +74,29 @@ impl DesktopGate {
                 id
             }
         };
-        let pairing = Pairing::new(Some(saved.pairing), ConfigStore(hub.clone()));
+        let (pairing_code, _rx) = watch::channel(String::new());
+        let pairing = Pairing::new(
+            Some(saved.pairing),
+            ConfigStore {
+                hub: hub.clone(),
+                pairing_code: pairing_code.clone(),
+            },
+        );
         let state = pairing.state();
+        pairing_code.send_replace(state.code.clone());
         info!(key = %hex(identity.public()), paired = state.paired.len(), "host identity loaded");
         publish(&hub, &state);
         Arc::new(Self {
             identity,
             pairing,
             hub,
+            pairing_code,
         })
+    }
+
+    /// 现在的配对码变化通知（被控端连接用来上报中继）
+    pub fn pairing_code(&self) -> watch::Receiver<String> {
+        self.pairing_code.subscribe()
     }
 
     /// 本机用户换一个配对码（托盘菜单）：暂停的配对也随之恢复。配对过的控制端不受影响

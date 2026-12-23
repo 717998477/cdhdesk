@@ -161,6 +161,10 @@ pub enum ClientMsg {
         keep: bool,
         #[n(2)]
         rekey: bool,
+        /// 本机的配对码：随注册报给中继，网页后台的"服务器上占着的控制码"里也能看到。
+        /// 老客户端不发这个字段，`None` 就是"没报"
+        #[cbor(n(3), default, skip_if = "Option::is_none")]
+        pairing: Option<String>,
     },
     /// 和 [`ClientMsg::Register`] 一样，但请求服务器分配**指定的**控制码 `want`（自定义控制码）。
     ///
@@ -176,6 +180,8 @@ pub enum ClientMsg {
         rekey: bool,
         #[n(3)]
         want: u32,
+        #[cbor(n(4), default, skip_if = "Option::is_none")]
+        pairing: Option<String>,
     },
     /// 控制端请求连接某个控制码对应的被控端。
     ///
@@ -212,6 +218,12 @@ pub enum ClientMsg {
         generation: u32,
         #[n(1)]
         devices: Vec<WatchedDevice>,
+    },
+    /// 被控端换了配对码：让中继更新网页后台里显示的那个配对码。
+    #[n(7)]
+    SetPairing {
+        #[n(0)]
+        pairing: String,
     },
 }
 

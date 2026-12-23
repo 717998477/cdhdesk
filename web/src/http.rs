@@ -9,16 +9,16 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::Router;
 use axum::extract::{ConnectInfo, Request};
+use axum::http::HeaderValue;
 use axum::http::header::{
     CACHE_CONTROL, CONTENT_SECURITY_POLICY, REFERRER_POLICY, X_CONTENT_TYPE_OPTIONS,
     X_FRAME_OPTIONS,
 };
-use axum::http::HeaderValue;
 use axum::middleware::{self, Next};
 use axum::response::Response;
 use axum::routing::get;
-use axum::Router;
 use hyper::body::Incoming;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
@@ -33,6 +33,7 @@ use crate::account;
 use crate::admin;
 use crate::auth::{self, Auth};
 use crate::console;
+use crate::tls::CertStore;
 
 pub struct App {
     /// 中转服务器设置（可以在网页控制台的"设置 → 服务器"里修改）
@@ -41,8 +42,8 @@ pub struct App {
     pub auth: std::sync::Mutex<Option<Arc<Auth>>>,
     /// 改过的账号和密码写在这里（`账号\n密码`，重启之后还是新的）；`None`：不改（只用环境变量）
     pub account_file: Option<std::path::PathBuf>,
-    /// 控制台自己的 HTTPS 证书指纹（显示在"管理"页里）
-    pub console_fp: String,
+    /// 控制台自己的 HTTPS 证书（显示指纹，并可在"管理"页里重新生成）
+    pub certs: Arc<CertStore>,
     /// 中继的后台管理端口（`airhand-server:6679`）和令牌；都没设时后台管理页看不到中继上的控制码
     pub admin_url: Option<String>,
     pub admin_token: String,
@@ -100,7 +101,7 @@ async fn headers(req: Request, next: Next) -> Response {
 pub async fn serve(
     listener: TcpListener,
     router: Router,
-    tls: TlsAcceptor,
+    certs: Arc<CertStore>,
     shutdown: impl Future<Output = ()>,
 ) {
     tokio::pin!(shutdown);
@@ -117,7 +118,7 @@ pub async fn serve(
             },
             _ = &mut shutdown => return,
         };
-        tokio::spawn(connection(tcp, peer, router.clone(), tls.clone()));
+        tokio::spawn(connection(tcp, peer, router.clone(), certs.acceptor()));
     }
 }
 

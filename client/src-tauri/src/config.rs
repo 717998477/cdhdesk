@@ -621,6 +621,8 @@ fn new_link(server: &str, fp: &str, token: &str) -> Arc<LinkConfig> {
         }
     };
     let token = token.trim();
+    // 旧版默认令牌已经换成新默认值：以前把旧默认值存成自定义令牌的，也自动回到默认值
+    let token = if token == "cdhdesk-relay-token" { "" } else { token };
     let effective_token = if token.is_empty() {
         airhand_link::net::default_access_token()
     } else {
@@ -717,7 +719,10 @@ impl ServerChoice {
 /// 接入令牌和默认值一样时当成空（跟着编译进程序的值走）；否则必须是 4 到 128 个字符且不含控制字符
 pub fn normalize_token(token: &str) -> Result<String> {
     let token = token.trim();
-    if token.is_empty() || token == airhand_link::net::default_access_token() {
+    if token.is_empty()
+        || token == airhand_link::net::default_access_token()
+        || token == "cdhdesk-relay-token"
+    {
         return Ok(String::new());
     }
     ensure!(

@@ -224,8 +224,8 @@ impl Broker {
         self.forget(code)
     }
 
-    /// 后台管理：现在绑定着的控制码和最后露面的时候
-    pub fn bound_codes(self: &Arc<Self>) -> Vec<(u32, i64)> {
+    /// 后台管理：现在绑定着的控制码、最后露面的时候和上报的配对码
+    pub fn bound_codes(self: &Arc<Self>) -> Vec<(u32, i64, String)> {
         self.codes()
     }
 

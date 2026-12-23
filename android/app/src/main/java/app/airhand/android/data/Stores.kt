@@ -249,7 +249,7 @@ data class Settings(
                 selectedServer = relays.firstOrNull { it.server == o.optString("selectedServer") }?.server.orEmpty(),
                 route = RoutePolicy.of(o.optStringOrNull("route")),
                 fingerprint = o.optString("fingerprint", d.fingerprint),
-                token = o.optString("token", ""),
+                token = o.optString("token", "").let { if (it.trim() == "cdhdesk-relay-token") "" else it },
                 trustedServer = o.optString("trustedServer", ""),
                 trustedFp = o.optString("trustedFp", ""),
                 deviceName = o.optString("deviceName", ""),

@@ -14,8 +14,10 @@ use anyhow::{Result, bail, ensure};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-/// 默认的账号服务器：网页控制台的地址（NAS 上的那个）
-const DEFAULT_URL: &str = "https://192.168.88.2:6688";
+/// 默认的账号服务器：网页控制台的地址（cdhwan.pw）
+const DEFAULT_URL: &str = "https://cdhwan.pw:6688";
+/// 以前写死的内网默认地址：读到它时自动迁到新域名
+const OLD_DEFAULT_URL: &str = "https://192.168.88.2:6688";
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
@@ -97,7 +99,7 @@ pub fn attach(dir: PathBuf) {
     if let Ok(text) = std::fs::read_to_string(&path) {
         match serde_json::from_str::<Saved>(&text) {
             Ok(mut s) => {
-                if s.url.trim().is_empty() {
+                if s.url.trim().is_empty() || s.url.trim().trim_end_matches('/') == OLD_DEFAULT_URL {
                     s.url = DEFAULT_URL.to_string();
                 }
                 if s.device.is_empty() {
