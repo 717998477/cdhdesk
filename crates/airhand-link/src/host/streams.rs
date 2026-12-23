@@ -315,6 +315,7 @@ pub(crate) fn request(m: ControllerMsg) -> Option<Request> {
         ControllerMsg::Extend { on } => Request::Extend(on),
         ControllerMsg::OrientExtension { landscape } => Request::OrientExtension(landscape),
         ControllerMsg::PositionExtension(position) => Request::PositionExtension(position),
+        ControllerMsg::VirtualDisplays { count } => Request::VirtualDisplays(count),
         ControllerMsg::VirtualDisplay(settings) => {
             if !settings.valid() {
                 return None;
@@ -853,7 +854,9 @@ async fn read_all(r: Readers) -> Result<()> {
                 ControllerMsg::Input { t, events } => {
                     let stale = clock.lock().unwrap().stale(t, Instant::now());
                     if !stale {
-                        input_stat.0.fetch_add(events.len() as u32, Ordering::Relaxed);
+                        input_stat
+                            .0
+                            .fetch_add(events.len() as u32, Ordering::Relaxed);
                         released = false;
                         ControllerMsg::Input { t, events }
                     } else {

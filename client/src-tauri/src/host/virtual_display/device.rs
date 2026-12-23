@@ -211,7 +211,7 @@ pub(super) fn modes(mode: Mode, primary: Option<Mode>) -> impl Iterator<Item = (
 /// 设置文件的内容：一个显示器，`mode` 排第一（首选），再加上几个常见的分辨率（都是 60 Hz）。
 /// `mode` 的刷新率（Windows 虚拟屏默认 120 Hz）排在最前，驱动启用时会把它作为首选模式。
 /// 不写全局的刷新率：驱动会把它们和每个分辨率组合一遍，和单独写的重复
-fn settings_xml(mode: Mode, gpu: &str, primary: Option<Mode>) -> String {
+fn settings_xml(mode: Mode, gpu: &str, primary: Option<Mode>, count: usize) -> String {
     let mut list: Vec<(u32, u32, Vec<u32>)> = Vec::new();
     let mut rates = vec![mode.hz.clamp(24, 240)];
     if rates[0] != 60 {
@@ -230,7 +230,7 @@ fn settings_xml(mode: Mode, gpu: &str, primary: Option<Mode>) -> String {
     let mut out = format!(
         "<?xml version='1.0' encoding='utf-8'?>\n\
          <!-- Written by Airhand before it enables its virtual display: edits are overwritten. -->\n\
-         <vdd_settings>\n    <monitors>\n        <count>1</count>\n    </monitors>\n\
+         <vdd_settings>\n    <monitors>\n        <count>{count}</count>\n    </monitors>\n\
          \x20   <gpu>\n        <friendlyname>{gpu}</friendlyname>\n    </gpu>\n    <resolutions>\n",
     );
     for (w, h, rates) in list {
@@ -287,10 +287,15 @@ fn make_settings_dir() -> Result<PathBuf> {
 }
 
 /// 重写设置文件（启用之前，见模块说明）
-pub(super) fn write_settings(mode: Mode, gpu: &str, primary: Option<Mode>) -> Result<()> {
+pub(super) fn write_settings(
+    mode: Mode,
+    gpu: &str,
+    primary: Option<Mode>,
+    count: usize,
+) -> Result<()> {
     let dir = make_settings_dir()?;
     let path = dir.join("vdd_settings.xml");
-    std::fs::write(&path, settings_xml(mode, gpu, primary))
+    std::fs::write(&path, settings_xml(mode, gpu, primary, count.clamp(1, 4)))
         .with_context(|| format!("writing {}", path.display()))
 }
 
@@ -449,7 +454,7 @@ pub fn install(inf: &Path) -> Result<Installed> {
         return Ok(Installed::Foreign);
     }
     // 设置文件先写好：设备第一次启动时就读到它
-    write_settings(Mode::default(), gpu::DEFAULT, None)?;
+    write_settings(Mode::default(), gpu::DEFAULT, None, 1)?;
     let dir = settings_dir();
     RegKey::predef(HKEY_LOCAL_MACHINE)
         .create_subkey(DRIVER_KEY)
@@ -563,6 +568,7 @@ mod tests {
             },
             "GPU & <test>",
             None,
+            1,
         );
         assert!(xml.contains("<friendlyname>GPU &amp; &lt;test&gt;</friendlyname>"));
         let first = xml.find("<width>").unwrap();
@@ -577,7 +583,7 @@ mod tests {
         assert!(xml.contains("<count>1</count>"));
         // XML 注释里不能有 --
         assert!(!xml.replace("<!--", "").replace("-->", "").contains("--"));
-        let plain = settings_xml(Mode::default(), gpu::DEFAULT, None);
+        let plain = settings_xml(Mode::default(), gpu::DEFAULT, None, 1);
         assert!(plain.contains("<friendlyname>default</friendlyname>"));
         assert_eq!(
             plain.matches("<refresh_rate>60</refresh_rate>").count(),
@@ -595,6 +601,7 @@ mod tests {
                 height: 2000,
                 hz: 120,
             }),
+            1,
         );
         assert!(rotated.contains("<width>2400</width>\n            <height>1080</height>"));
         assert!(rotated.contains("<width>3200</width>\n            <height>2000</height>"));
@@ -606,6 +613,7 @@ mod tests {
             },
             gpu::DEFAULT,
             None,
+            1,
         );
         assert_eq!(
             portrait

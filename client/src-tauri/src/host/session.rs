@@ -374,6 +374,8 @@ struct Desktop {
     )>,
     #[cfg(windows)]
     virtual_sent: Option<airhand_proto::session::VirtualDisplayStatus>,
+    /// 告诉过控制端的额外虚拟屏数量和上限
+    virtual_displays_sent: Option<(u8, u8)>,
     extended_view: ExtendedView,
     /// 独立扩展屏是否已经就绪过一次：首次就绪时重建采集管线，避免早于虚拟显示器激活打开的采集一直黑屏/不刷新
     extension_ready: bool,
@@ -532,6 +534,7 @@ impl Desktop {
             extension_sent: None,
             #[cfg(windows)]
             virtual_sent: None,
+            virtual_displays_sent: None,
             extended_view: ExtendedView::default(),
             extension_ready: false,
             extension_restart: None,
@@ -564,6 +567,21 @@ impl Desktop {
             detail: p.detail.clone(),
         })?;
         self.privacy_sent = Some(p);
+        Ok(())
+    }
+
+    fn send_virtual_displays(&mut self) -> Result<()> {
+        if self.view_only || self.extension.is_some() || self.identity.is_some() {
+            return Ok(());
+        }
+        let status = self.screens.virtual_displays();
+        if self.virtual_displays_sent != Some(status) {
+            self.out.send(&HostMsg::VirtualDisplays {
+                count: status.0,
+                max: status.1,
+            })?;
+            self.virtual_displays_sent = Some(status);
+        }
         Ok(())
     }
 
@@ -1144,6 +1162,9 @@ impl Platform for Desktop {
             gate.admitted(self.session_id, ip, &admitted);
             self.gate = Some(gate);
         }
+        if let Err(e) = self.send_virtual_displays() {
+            warn!(session_id = self.session_id, "can't send virtual display state: {e:#}");
+        }
         #[cfg(target_os = "linux")]
         if let Some(sharing) = &mut self.sharing {
             // 还没同意共享不算远程控制：取消授权不能导致锁屏。
@@ -1367,6 +1388,12 @@ impl Platform for Desktop {
                         .configure_virtual_display(self.extension.is_some(), _settings);
                 }
             }
+            Request::VirtualDisplays(count) => {
+                if self.identity.is_none() && !self.view_only && self.extension.is_none() {
+                    self.screens.set_virtual_displays(count);
+                    self.send_virtual_displays()?;
+                }
+            }
             // 终端会话的请求由会话自己处理（见 airhand_link::host::terminal），到不了这里
             Request::Terminal(_) | Request::Application(_) | Request::ResizeApplication { .. } => {}
             Request::Mic(enabled) => {
@@ -1512,6 +1539,7 @@ impl Platform for Desktop {
                     return Ok(None);
                 }
                 self.refresh_displays().await?;
+                self.send_virtual_displays()?;
             }
             Tick::ExtensionRestart => {
                 if self.extension_restart.take().is_some() && self.extension.is_some() {

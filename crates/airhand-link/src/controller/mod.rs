@@ -310,6 +310,11 @@ pub enum Command {
         sid: u32,
         settings: VirtualDisplaySettings,
     },
+    /// 额外新建的虚拟屏数量（0 表示移除额外虚拟屏）
+    VirtualDisplays {
+        sid: u32,
+        count: u8,
+    },
     /// 把界面复制的文本发给被控端（网页版、Android：剪贴板由界面自己读）。走大块通道，网络慢、
     /// 前面还排着好几次没发完时丢掉这一次
     Clipboard {
@@ -404,6 +409,7 @@ impl Command {
             | Command::OrientExtension { sid, .. }
             | Command::PositionExtension { sid, .. }
             | Command::VirtualDisplay { sid, .. }
+            | Command::VirtualDisplays { sid, .. }
             | Command::Clipboard { sid, .. }
             | Command::ClipboardSync { sid, .. }
             | Command::ClipboardCleared { sid }
@@ -961,6 +967,12 @@ impl ControllerService {
             Command::VirtualDisplay { sid, settings } => {
                 (sid, ControllerMsg::VirtualDisplay(settings))
             }
+            Command::VirtualDisplays { sid, count } => (
+                sid,
+                ControllerMsg::VirtualDisplays {
+                    count: count.min(8),
+                },
+            ),
             Command::Mic { sid, enabled } => {
                 let sessions = self.inner.sessions.lock().unwrap();
                 let s = sessions.get(&sid).ok_or(Problem::NoSession)?;

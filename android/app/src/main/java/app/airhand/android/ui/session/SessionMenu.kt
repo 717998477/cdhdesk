@@ -197,11 +197,17 @@ internal enum class SessionPage(val tab: SessionTab, val title: Int) {
 }
 
 /** 设备能力决定两级页签，只有一个子页时不再显示一排选项。 */
-internal fun sessionPages(mode: RemoteSession.Mode, os: OsKind, displays: Int, gamepads: Boolean) = buildList {
+internal fun sessionPages(
+    mode: RemoteSession.Mode,
+    os: OsKind,
+    displays: Int,
+    gamepads: Boolean,
+    virtualDisplays: Boolean = false,
+) = buildList {
     add(SessionPage.QUICK)
     add(SessionPage.VIDEO)
     add(SessionPage.AUDIO)
-    if (displays > 1 && mode != RemoteSession.Mode.EXTENSION) add(SessionPage.DISPLAYS)
+    if ((displays > 1 || virtualDisplays) && mode != RemoteSession.Mode.EXTENSION) add(SessionPage.DISPLAYS)
     if (mode != RemoteSession.Mode.VIEW_ONLY) {
         add(SessionPage.MOUSE_TOUCH)
         add(SessionPage.KEYBOARD)
@@ -229,7 +235,14 @@ internal fun SessionMenu(
     val pads by session.gamepadState.collectAsState()
     val mouseLock by session.mouseLock.collectAsState()
     val access by session.access.collectAsState()
-    val groups = sessionPages(if (access.viewOnly) RemoteSession.Mode.VIEW_ONLY else session.mode, os, displays.size, pads != null)
+    val virtualDisplayMax by session.virtualDisplayMax.collectAsState()
+    val groups = sessionPages(
+        if (access.viewOnly) RemoteSession.Mode.VIEW_ONLY else session.mode,
+        os,
+        displays.size,
+        pads != null,
+        virtualDisplayMax > 0,
+    )
     var selected by remember { mutableStateOf(SessionTab.QUICK) }
     val lastPage = remember { mutableStateMapOf<SessionTab, SessionPage>() }
     val tab = selected.takeIf { it in groups } ?: SessionTab.QUICK

@@ -324,6 +324,25 @@ export function AdminPanel() {
     }
   };
 
+  const regenerateRelayCertificate = async () => {
+    if (!window.confirm(t("admin.relayCertConfirm"))) return;
+    setFpHint(null);
+    setBusy(true);
+    try {
+      const r = await post<{ fingerprint: string; fingerprints: Fingerprints }>(
+        "/admin/api/relay-certificate/regenerate",
+        {},
+      );
+      setFingerprints(r.fingerprints);
+      setFpEdit(r.fingerprints.relay ?? r.fingerprint);
+      setFpHint(t("admin.relayCertRegenerated"));
+    } catch (e) {
+      setFpHint(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const copy = async (value: string) => {
     try {
       await navigator.clipboard.writeText(value);
@@ -560,6 +579,11 @@ export function AdminPanel() {
               <button className="btn ghost" onClick={() => void copy(f.value)}>
                 {copied === f.value ? t("admin.fingerprintCopied") : t("admin.fingerprintCopy")}
               </button>
+              {f.label === t("admin.fingerprintRelay") && (
+                <button className="btn" onClick={() => void regenerateRelayCertificate()} disabled={busy}>
+                  {t("admin.relayCertRegenerate")}
+                </button>
+              )}
               {f.label === t("admin.fingerprintConsole") && (
                 <button className="btn" onClick={() => void regenerateConsoleCertificate()} disabled={busy}>
                   {t("admin.consoleCertRegenerate")}

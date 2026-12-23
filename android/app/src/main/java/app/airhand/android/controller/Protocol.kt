@@ -195,6 +195,7 @@ object Commands {
     fun orientExtension(sid: Int, landscape: Boolean): JSONObject = cmd("orientExtension", sid).put("landscape", landscape)
     fun positionExtension(sid: Int, position: ExtensionPosition): JSONObject =
         cmd("positionExtension", sid).put("position", position.wire)
+    fun virtualDisplays(sid: Int, count: Int): JSONObject = cmd("virtualDisplays", sid).put("count", count)
     fun virtualDisplay(sid: Int, size: ExtensionResolution, scale: Int): JSONObject =
         cmd("virtualDisplay", sid).put("settings", JSONObject()
             .put("width", size.width).put("height", size.height).put("follow", size.follow).put("scale", scale))

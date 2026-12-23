@@ -256,6 +256,9 @@ export class RemoteSession implements GamepadTarget {
   /** 要防窥模式（开关）：重连时在连接选项里带上，对方就一直保持防窥。跟着对方说的状态变 */
   privacyWanted = false;
   virtualDisplay: VirtualDisplayStatus | null = null;
+  /** 额外新建的虚拟屏数量与上限（上限 0 表示不支持） */
+  virtualDisplayCount = 0;
+  virtualDisplayMax = 0;
   /** 用户的选择和被控端的报告分开。每次连接只恢复一次，不用读回值覆盖偏好。 */
   private virtualDisplayChoice: VirtualDisplaySettings | null = null;
   private restoreDisplayPending = false;
@@ -597,6 +600,8 @@ export class RemoteSession implements GamepadTarget {
     this.privacyWarning = false;
     this.extensionState = null;
     this.syncVirtualDisplay(null);
+    this.virtualDisplayCount = 0;
+    this.virtualDisplayMax = 0;
     this.restoreDisplayPending = !!this.virtualDisplayChoice;
     this.extensionRotatable = this.extensionShared = false;
     this.extensionPositionSupported = false;
@@ -952,6 +957,11 @@ export class RemoteSession implements GamepadTarget {
         if (this.viewOnly || this.application) return;
         this.syncVirtualDisplay(ev.status);
         break;
+      case "virtualDisplays":
+        if (this.viewOnly || this.application || this.mode !== "desktop") return;
+        this.virtualDisplayCount = ev.count;
+        this.virtualDisplayMax = ev.max;
+        break;
       case "extension": {
         if (!this.extension) return;
         this.extensionState = ev.state;
@@ -1023,6 +1033,8 @@ export class RemoteSession implements GamepadTarget {
         this.annotationGeneration = 0;
         this.annotating = false;
         this.syncVirtualDisplay(null);
+        this.virtualDisplayCount = 0;
+        this.virtualDisplayMax = 0;
         this.attempt.invalidate();
         clearTimeout(this.retryTimer);
         for (const input of this.inputs) input.reset();
@@ -1817,6 +1829,20 @@ export class RemoteSession implements GamepadTarget {
   }
 
   /** Hello、sid 和虚拟屏能力可能按不同顺序到达。只在独占且可编辑时恢复，之后不追着 Windows 的读数重发。 */
+  /** 新建一块额外虚拟屏（加到当前物理屏旁边，随后可在显示器菜单里切换） */
+  addVirtualDisplay() {
+    if (this.sid === null || this.viewOnly || this.mode !== "desktop") return;
+    if (this.virtualDisplayMax <= 0 || this.virtualDisplayCount >= this.virtualDisplayMax) return;
+    this.command({ cmd: "virtualDisplays", sid: this.sid, count: this.virtualDisplayCount + 1 });
+  }
+
+  /** 移除最后新建的一块额外虚拟屏 */
+  removeVirtualDisplay() {
+    if (this.sid === null || this.viewOnly || this.mode !== "desktop") return;
+    if (this.virtualDisplayMax <= 0 || this.virtualDisplayCount <= 0) return;
+    this.command({ cmd: "virtualDisplays", sid: this.sid, count: this.virtualDisplayCount - 1 });
+  }
+
   private syncVirtualDisplay(status = this.virtualDisplay) {
     this.stopDisplayFollow?.();
     this.stopDisplayFollow = undefined;

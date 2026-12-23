@@ -710,6 +710,8 @@ export type SessionEvent =
   | { type: "annotation"; generation: number }
   | { type: "viewOnly"; on: boolean; locked: boolean }
   | { type: "virtualDisplay"; status: VirtualDisplayStatus | null }
+  /** 被控端额外新建的虚拟屏数量（count）和上限（max，0=当前不支持） */
+  | { type: "virtualDisplays"; count: number; max: number }
   /** 被控端的防窥模式：会话开始时一次，之后有变化再来；对方不支持（Linux、手机、版本旧）时没有。detail：没能打开的原因 */
   | { type: "privacy"; state: PrivacyState; detail: string | null }
   | { type: "extension"; state: ExtensionState; landscape?: boolean; shared?: boolean; position?: ExtensionPosition }
@@ -795,6 +797,7 @@ export type Command =
   | { cmd: "orientExtension"; sid: number; landscape: boolean }
   | { cmd: "positionExtension"; sid: number; position: ExtensionPosition }
   | { cmd: "virtualDisplay"; sid: number; settings: VirtualDisplaySettings }
+  | { cmd: "virtualDisplays"; sid: number; count: number }
   /** 打开 / 关闭本机的麦克风（打开之后 Worker 把编好的声音包发给控制端服务，见 media.ts 的 micMessage） */
   | { cmd: "mic"; sid: number; enabled: boolean }
   | { cmd: "camera"; sid: number; generation: number }

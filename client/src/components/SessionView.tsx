@@ -395,7 +395,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
               )}
             </div>
           )}
-          {!s.extension && s.displays.length > 1 && (
+          {!s.extension && (s.displays.length > 1 || s.virtualDisplayMax > 0) && (
             <div className="menu-anchor">
               <button className="tb-btn" aria-expanded={menu === "display"} onClick={() => toggleMenu("display")} title={t("session.switchDisplay")}>
                 <IconMonitor size={17} />
@@ -455,6 +455,27 @@ export function SessionView({ s }: { s: RemoteSession }) {
                       </div>
                     );
                   })}
+                  {s.virtualDisplayMax > 0 && (
+                    <>
+                      <div className="dd-sep" />
+                      <button
+                        className="dd-item"
+                        disabled={s.virtualDisplayCount >= s.virtualDisplayMax}
+                        onClick={() => s.addVirtualDisplay()}
+                      >
+                        <span>{t("session.newVirtualDisplay")}</span>
+                        <span className="muted small">
+                          {s.virtualDisplayCount}/{s.virtualDisplayMax}
+                        </span>
+                      </button>
+                      {s.virtualDisplayCount > 0 && (
+                        <button className="dd-item" onClick={() => s.removeVirtualDisplay()}>
+                          <span>{t("session.removeVirtualDisplay")}</span>
+                        </button>
+                      )}
+                      <div className="dd-foot muted small">{t("session.newVirtualDisplayHint")}</div>
+                    </>
+                  )}
                   {s.canShowAll && (
                     <>
                       <div className="dd-sep" />

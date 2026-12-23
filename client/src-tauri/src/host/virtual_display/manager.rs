@@ -60,14 +60,26 @@ fn run() {
     // 这次启用之后已经把虚拟显示器换成了 `mode`
     let mut mode_set = false;
     // 驱动只在启用时读配置。快速换分辨率重连时，上一块虚拟屏可能还没撤掉。
-    let mut configured: Option<Mode> = None;
+    let mut configured: Option<(Mode, usize)> = None;
     loop {
         let now = Instant::now();
-        let (wants, stopping, layout, placement_pending, screen, usable, live, settings, applied) = {
+        let (
+            wants,
+            stopping,
+            layout,
+            placement_pending,
+            screen,
+            usable,
+            live,
+            settings,
+            applied,
+            extra_displays,
+        ) = {
             let w = HUB.wants.lock().unwrap();
+            let extra = w.extra_displays;
             let wants = Wants {
                 privacy: w.privacy(now) && !w.active_saver,
-                extend: w.extending(),
+                extend: w.extending() || extra > 0,
                 sessions: w.sessions(now),
                 always: w.always,
                 capture: w.capture(now),
@@ -88,6 +100,7 @@ fn run() {
                 !w.sessions.is_empty(),
                 settings,
                 applied,
+                extra,
             )
         };
         // 要退出了：什么都不要了，恢复原样
@@ -145,7 +158,8 @@ fn run() {
         }
         let rebuild_now = enabled == Some(false)
             && live
-            && rebuilding_at.is_some_and(|t| now.saturating_duration_since(t) >= Duration::from_secs(1));
+            && rebuilding_at
+                .is_some_and(|t| now.saturating_duration_since(t) >= Duration::from_secs(1));
         let facts = match state.and_then(topology::facts) {
             Ok(f) => {
                 look_failures = 0;
@@ -197,14 +211,27 @@ fn run() {
             mode = m;
             primary_scale = scale;
         }
-        // 只有独立扩展屏通过握手指定宽高。普通桌面的选择不会开启防窥或改变本机分辨率。
+        let target_count = 1 + usize::from(extra_displays);
+        // 只有独立扩展屏通过握手指定宽高。额外虚拟屏沿用主屏大小；旧桌面的选择不会开启防窥或改变本机分辨率。
         let size = layout.map(|l| l.size);
         let target = if wants.extend && physical {
-            size.map_or_else(Mode::default, |s| Mode {
-                width: s.width,
-                height: s.height,
-                hz: super::VIRTUAL_HZ,
-            })
+            size.map_or_else(
+                || {
+                    if extra_displays > 0 {
+                        Mode {
+                            hz: super::VIRTUAL_HZ,
+                            ..mode
+                        }
+                    } else {
+                        Mode::default()
+                    }
+                },
+                |s| Mode {
+                    width: s.width,
+                    height: s.height,
+                    hz: super::VIRTUAL_HZ,
+                },
+            )
         } else if settings.width != 0 {
             Mode {
                 width: settings.width,
@@ -219,20 +246,21 @@ fn run() {
             }
         };
         let reload = wants.extend
-            && size.is_some()
-            && physical
             && enabled == Some(true)
             && !plan.isolated
-            && configured != Some(target);
+            && configured != Some((target, target_count));
         if reload {
             // 只对已经独立的扩展屏原地切换，失败时仍可按新尺寸重建设备。
             if step == Step::Idle
                 && facts.as_ref().is_some_and(|f| f.extended)
-                && configured
-                    .is_some_and(|old| old.width == target.height && old.height == target.width)
+                && configured.is_some_and(|(old, count)| {
+                    count == target_count
+                        && old.width == target.height
+                        && old.height == target.width
+                })
                 && topology::apply_mode(target).is_ok()
             {
-                configured = Some(target);
+                configured = Some((target, target_count));
                 mode_set = false;
                 bump();
                 continue;
@@ -291,6 +319,16 @@ fn run() {
                 }
             }
         }
+        if wants.extend
+            && physical
+            && enabled == Some(true)
+            && step == Step::Idle
+            && facts.as_ref().is_some_and(|f| {
+                f.virtual_connected_count >= target_count && f.virtual_active_count < target_count
+            })
+        {
+            step = Step::Extend;
+        }
         if step == Step::Idle
             && wants.extend
             && physical
@@ -328,7 +366,7 @@ fn run() {
                     continue;
                 }
                 info!(?target, gpu, capture = ?wants.capture, ?facts, "enabling the virtual display");
-                if let Err(e) = device::write_settings(target, &gpu, Some(mode)) {
+                if let Err(e) = device::write_settings(target, &gpu, Some(mode), target_count) {
                     warn!("{e:#}");
                 }
                 let result = device::set_enabled(true);
@@ -338,7 +376,7 @@ fn run() {
                 match result {
                     Ok(()) => {
                         enabled_at = Some(Instant::now());
-                        configured = Some(target);
+                        configured = Some((target, target_count));
                         mode_set = false;
                         rebuilding_at = None;
                         bump();
@@ -377,13 +415,16 @@ fn run() {
             Step::Backoff => {}
             Step::Extend => {
                 // Windows 可能记着“复制”或“断开此显示器”，不能只看驱动是否已启用
-                match topology::extend(layout.unwrap_or(ExtensionLayout {
-                    size: ExtensionResolution {
-                        width: target.width,
-                        height: target.height,
-                    },
-                    position: Default::default(),
-                })) {
+                match topology::extend(
+                    layout.unwrap_or(ExtensionLayout {
+                        size: ExtensionResolution {
+                            width: target.width,
+                            height: target.height,
+                        },
+                        position: Default::default(),
+                    }),
+                    target_count,
+                ) {
                     Ok(()) => {
                         mode_set = false;
                         bump();

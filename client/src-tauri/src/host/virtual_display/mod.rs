@@ -95,6 +95,8 @@ const PRIVACY_HOLD_MAX: Duration = Duration::from_secs(90);
 /// 最后一个会话结束之后，补屏的虚拟显示器再留这么久（等断线重连）
 #[cfg(any(windows, target_os = "macos"))]
 const SESSION_LINGER: Duration = Duration::from_secs(30);
+/// 普通桌面最多额外新建几块虚拟屏（连同物理主屏最多 4 块）。
+pub(crate) const MAX_EXTRA_DISPLAYS: u8 = 3;
 /// 会话开始时没有显示器：最多等虚拟显示器这么久
 pub const APPEAR_WAIT: Duration = Duration::from_secs(15);
 /// 会话启动时每 300ms、之后每 2s 列一次屏。一次空列表可能只是切换显示模式；
@@ -164,6 +166,8 @@ struct Wanted {
     extensions: HashMap<u64, Extension>,
     /// 第一个使用者决定布局，后来者只需尺寸相同。旧桌面开关不指定布局。
     extension_layout: Option<ExtensionLayout>,
+    /// 普通桌面会话额外新建的虚拟屏数量（0..=3），与物理屏一起扩展在桌面上。
+    extra_displays: u8,
     /// 只在建屏、转向、主动移动时排一次，不覆盖用户随后在系统设置中的微调。
     placement_pending: bool,
     /// 本机的连接策略，与当前是否正在防窥分开。
@@ -279,6 +283,7 @@ impl Wanted {
         self.linger = None;
         if on {
             self.extensions.clear();
+            self.extra_displays = 0;
             self.holders.insert(id);
         } else {
             self.holders.clear();
@@ -303,6 +308,7 @@ impl Wanted {
         }
         if self.sessions.is_empty() {
             self.idle_since = Some(now);
+            self.extra_displays = 0;
         }
     }
 
@@ -386,6 +392,41 @@ impl Wanted {
             self.placement_pending = false;
             displays_changed();
         }
+    }
+
+    /// 普通桌面会话请求额外新建的虚拟屏数量。扩展屏独占、防窥或不可用时保持 0。
+    fn set_extra_displays(&mut self, count: u8, now: Instant) {
+        let count = count.min(MAX_EXTRA_DISPLAYS);
+        if count == 0 {
+            self.extra_displays = 0;
+            return;
+        }
+        if !self.usable
+            || !self.running
+            || self.stopping
+            || self.privacy(now)
+            || self.on
+            || self.extending()
+        {
+            return;
+        }
+        self.extra_displays = count;
+    }
+
+    fn virtual_displays(&self, now: Instant) -> (u8, u8) {
+        let max = if self.usable
+            && self.running
+            && !self.stopping
+            && !self.privacy(now)
+            && !self.on
+            && !self.wants_saver(now)
+            && !self.extending()
+        {
+            MAX_EXTRA_DISPLAYS
+        } else {
+            0
+        };
+        (if max == 0 { 0 } else { self.extra_displays }, max)
     }
 
     fn set_extension(&mut self, id: u64, on: bool, layout: Option<ExtensionLayout>, now: Instant) {
@@ -724,6 +765,23 @@ impl Lease {
         w.poke();
     }
 
+    /// 普通桌面会话设置额外新建的虚拟屏数量
+    pub fn set_virtual_displays(&self, count: u8) {
+        let mut w = HUB.wants.lock().unwrap();
+        w.set_extra_displays(count, Instant::now());
+        w.poke();
+        displays_changed();
+    }
+
+    /// 当前额外虚拟屏数量与可新建上限
+    pub fn virtual_displays(&self) -> (u8, u8) {
+        let w = HUB.wants.lock().unwrap();
+        if !w.sessions.contains(&self.session_id) {
+            return (0, 0);
+        }
+        w.virtual_displays(Instant::now())
+    }
+
     /// 为这个会话申请 / 释放无线扩展屏。管理线程改显示设置，会话独立地确认自己能采集到它
     pub(super) fn set_extension(&self, on: bool, layout: Option<ExtensionLayout>) {
         let mut w = HUB.wants.lock().unwrap();
@@ -949,7 +1007,7 @@ pub fn virtual_screen() -> VirtualScreen {
     #[cfg(any(windows, target_os = "macos"))]
     let extending = {
         let w = HUB.wants.lock().unwrap();
-        if w.privacy(Instant::now()) || w.on {
+        if w.privacy(Instant::now()) || w.on || w.extra_displays > 0 {
             return VirtualScreen::default();
         }
         w.extending()

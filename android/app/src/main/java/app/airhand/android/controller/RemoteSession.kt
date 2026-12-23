@@ -139,6 +139,9 @@ class RemoteSession(
         val editable get() = state != "shared" && state != "applying"
     }
     val virtualDisplay = MutableStateFlow<VirtualDisplay?>(null)
+    /** 额外新建的虚拟屏数量，以及上限（0 表示当前不能新建） */
+    val virtualDisplayCount = MutableStateFlow(0)
+    val virtualDisplayMax = MutableStateFlow(0)
     val extension get() = extensionDisplay.value?.size
     val encoder = MutableStateFlow<EncoderInfo?>(null)
     val stats = MutableStateFlow<Stats?>(null)
@@ -657,6 +660,11 @@ class RemoteSession(
                 }
             }
             "fileError" -> Log.w(TAG, "a clipboard file couldn't be transferred: ${e.optString("name")} (${e.optString("error")})")
+            "virtualDisplays" -> {
+                if (viewOnly || extension != null) return
+                virtualDisplayCount.value = e.optInt("count")
+                virtualDisplayMax.value = e.optInt("max")
+            }
             "virtualDisplay" -> {
                 if (viewOnly) return
                 virtualDisplay.value = e.optJSONObject("status")?.let { v ->
@@ -734,6 +742,8 @@ class RemoteSession(
     /** 新的会话、会话断了：对方还没说它的防窥模式（不显示开关）。要不要开着（[privacyWanted]）留着，重连时告诉对方 */
     private fun resetPrivacy() {
         virtualDisplay.value = null
+        virtualDisplayCount.value = 0
+        virtualDisplayMax.value = 0
         privacyDeclined.value = false
         privacyState.value = null
         privacyDetail.value = null
@@ -931,6 +941,23 @@ class RemoteSession(
         val display = extensionDisplay.value ?: return
         if (_phase.value != Phase.Live || !display.canMove || display.size.position == position) return
         command { Commands.positionExtension(it, position) }
+    }
+
+    /** 新建一块额外虚拟屏（加到被控端物理屏旁边，随后可在显示器列表里切换） */
+    fun addVirtualDisplay() {
+        if (viewOnly || extension != null || _phase.value != Phase.Live) return
+        val max = virtualDisplayMax.value
+        val count = virtualDisplayCount.value
+        if (max <= 0 || count >= max) return
+        command { Commands.virtualDisplays(it, count + 1) }
+    }
+
+    /** 移除最后新建的一块额外虚拟屏 */
+    fun removeVirtualDisplay() {
+        if (viewOnly || extension != null || _phase.value != Phase.Live) return
+        val count = virtualDisplayCount.value
+        if (count <= 0) return
+        command { Commands.virtualDisplays(it, count - 1) }
     }
 
     fun selectDisplay(index: Int) {

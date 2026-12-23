@@ -366,6 +366,15 @@ pub enum HostMsg {
         #[n(0)]
         generation: u32,
     },
+    /// Windows 被控端：当前额外新建的虚拟屏数量（不含物理屏），以及本会话最多允许的数量。
+    /// `max = 0` 表示当前不能新建虚拟屏（不是 Windows、没有虚拟显示驱动、正在防窥或扩展屏独占）。
+    #[n(33)]
+    VirtualDisplays {
+        #[n(0)]
+        count: u8,
+        #[n(1)]
+        max: u8,
+    },
 }
 
 open_enum! {
@@ -674,6 +683,7 @@ impl HostMsg {
             | HostMsg::HostMute { .. }
             | HostMsg::ViewOnly { .. }
             | HostMsg::VirtualDisplay(_)
+            | HostMsg::VirtualDisplays { .. }
             | HostMsg::Extension { .. }
             | HostMsg::Gamepad { .. }
             | HostMsg::Rumble { .. }
@@ -1162,6 +1172,12 @@ pub enum ControllerMsg {
     /// 只在独占的独立扩展屏报告了位置后发送。不会移动物理屏。
     #[n(23)]
     PositionExtension(#[n(0)] crate::handshake::ExtensionPosition),
+    /// 仅收到 [`HostMsg::VirtualDisplays`] 且 `max > 0` 后发送：额外新建的虚拟屏数量（0 表示移除这些额外虚拟屏）。
+    #[n(30)]
+    VirtualDisplays {
+        #[n(0)]
+        count: u8,
+    },
 }
 
 impl ControllerMsg {
@@ -1188,6 +1204,7 @@ impl ControllerMsg {
             | Self::Extend { .. }
             | Self::OrientExtension { .. }
             | Self::PositionExtension(_)
+            | Self::VirtualDisplays { .. }
             | Self::VirtualDisplay(_)
             | Self::Terminal(_) => SessionLane::Control,
         }

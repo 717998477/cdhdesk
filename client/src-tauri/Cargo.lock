@@ -54,7 +54,7 @@ dependencies = [
 
 [[package]]
 name = "airhand"
-version = "0.6.50"
+version = "0.6.51"
 dependencies = [
  "airhand-dock",
  "airhand-link",
@@ -141,7 +141,7 @@ dependencies = [
 
 [[package]]
 name = "airhand-link"
-version = "0.6.50"
+version = "0.6.51"
 dependencies = [
  "airhand-proto",
  "anyhow",
@@ -168,7 +168,7 @@ dependencies = [
 
 [[package]]
 name = "airhand-proto"
-version = "0.6.50"
+version = "0.6.51"
 dependencies = [
  "minicbor",
  "serde",
@@ -4020,7 +4020,7 @@ dependencies = [
  "libloading 0.8.9",
  "riv-hybrid",
  "rusty_nvenc",
- "windows",
+ "windows 0.62.2",
 ]
 
 [[package]]

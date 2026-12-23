@@ -36,6 +36,10 @@ pub(super) struct Facts {
     pub virtual_connected: bool,
     /// 虚拟显示器在桌面上
     pub virtual_active: bool,
+    /// 桌面上虚拟显示器的独立源数量（多块虚拟屏时逐个接上）
+    pub virtual_active_count: usize,
+    /// 系统认出来的虚拟显示器源数量
+    pub virtual_connected_count: usize,
     /// 复用本轮 CCD 查询读回的实际宽、高和缩放，不参与拓扑决策。
     pub virtual_mode: Option<(u32, u32, u16)>,
     /// 虚拟显示器是本机桌面上的独立副屏，不是镜像
@@ -492,6 +496,8 @@ mod tests {
             enabled,
             virtual_connected: enabled,
             virtual_active,
+            virtual_active_count: usize::from(virtual_active),
+            virtual_connected_count: usize::from(enabled),
             virtual_mode: None,
             extended: virtual_active && physical_active,
             physical_active,

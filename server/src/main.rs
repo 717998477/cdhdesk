@@ -19,7 +19,7 @@
 //!   能列出/立即释放控制码，见 [`admin`]；要同时设 `AIRHAND_ADMIN_TOKEN`（两边一样的口令）
 //! * `AIRHAND_ADMIN_TOKEN`   后台管理端口的令牌
 //! * `AIRHAND_ACCESS_TOKEN`  接入令牌：客户端 Hello 里必须带着同一个才让它注册 / 发起会话。
-//!   不设就用默认值（`cdhwm`，和客户端编译进去的默认值一样）；设成空字符串等于不检查。
+//!   不设就用默认值（`cdhwan`，和客户端编译进去的默认值一样）；设成空字符串等于不检查。
 //!   网页控制台里可以查看、修改，见 [`admin`]
 //! * `AIRHAND_ACCESS_TOKEN_FILE` 接入令牌存在哪个文件里（网页控制台改令牌时写它，重启后还是新的），
 //!   默认是证书旁边的 `access-token.txt`
@@ -220,7 +220,7 @@ async fn main() -> Result<()> {
             .unwrap_or(&data_dir)
             .join("access-token.txt"),
     );
-    const DEFAULT_ACCESS_TOKEN: &str = "cdhwm";
+    const DEFAULT_ACCESS_TOKEN: &str = "cdhwan";
     const LEGACY_ACCESS_TOKEN: &str = "cdhdesk-relay-token";
     let saved = std::fs::read_to_string(&token_file)
         .ok()
@@ -281,7 +281,8 @@ async fn main() -> Result<()> {
     })?;
     tokio::spawn(broker.clone().janitor());
     // 网页控制台的"管理"页用的后台端口（设了 AIRHAND_ADMIN_LISTEN / AIRHAND_ADMIN_TOKEN 才开）
-    admin::spawn(broker.clone());
+    let (admin_control, mut admin_requests) = tokio::sync::mpsc::channel(4);
+    admin::spawn(broker.clone(), admin_control);
     {
         let broker = broker.clone();
         tokio::spawn(async move {
@@ -311,6 +312,22 @@ async fn main() -> Result<()> {
             incoming = endpoint.accept() => {
                 let Some(incoming) = incoming else { break };
                 tokio::spawn(broker.clone().handle_incoming(incoming));
+            }
+            request = admin_requests.recv() => {
+                let Some(admin::Control::RegenerateCertificate(reply)) = request else {
+                    continue;
+                };
+                let result = tls::regenerate(&cert_path, &key_path, &names)
+                    .and_then(|cert| {
+                        let cfg = server_config(cert.chain, cert.key)?;
+                        endpoint.set_server_config(Some(cfg));
+                        Ok(cert.fingerprint)
+                    })
+                    .map_err(|e| format!("{e:#}"));
+                if let Ok(fingerprint) = &result {
+                    info!(%fingerprint, "the relay is now serving a new certificate for new connections");
+                }
+                let _ = reply.send(result);
             }
             _ = &mut shutdown => {
                 info!("shutting down…");

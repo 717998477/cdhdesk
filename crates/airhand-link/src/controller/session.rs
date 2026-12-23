@@ -339,6 +339,11 @@ pub enum SessionEvent {
     VirtualDisplay {
         status: Option<VirtualDisplayStatus>,
     },
+    /// 被控端可以新建的额外虚拟屏状态：当前数量、上限（0=不支持）
+    VirtualDisplays {
+        count: u8,
+        max: u8,
+    },
     /// 被控端是否支持无线扩展屏、本会话是否正在使用它
     Extension {
         state: ExtensionState,
@@ -1125,6 +1130,9 @@ pub(super) async fn run(
                 HostMsg::VirtualDisplay(status) => {
                     let status = status.filter(|s| s.state.is_known() && s.settings.valid());
                     let _ = out.event(SessionEvent::VirtualDisplay { status });
+                }
+                HostMsg::VirtualDisplays { count, max } => {
+                    let _ = out.event(SessionEvent::VirtualDisplays { count, max });
                 }
                 HostMsg::Privacy { state, detail } => {
                     // 对方版本新增的状态：不知道是什么意思，当作开不了（界面显示开关，但不能打开）

@@ -176,7 +176,7 @@ pub fn default_access_token() -> String {
 }
 
 /// 默认的中继接入令牌：服务器和中继都按这个默认值，改成别的就要两边一起改
-pub const DEFAULT_ACCESS_TOKEN: &str = "cdhwm";
+pub const DEFAULT_ACCESS_TOKEN: &str = "cdhwan";
 
 /// 指纹写成 64 位小写十六进制（保存、日志里用）
 pub fn format_fingerprint(fp: &[u8; 32]) -> String {

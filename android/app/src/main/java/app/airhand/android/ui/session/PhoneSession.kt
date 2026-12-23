@@ -1165,6 +1165,8 @@ private fun SystemActions(actions: List<SystemAction>, onSend: (SystemAction) ->
 private fun Displays(session: RemoteSession, onDone: () -> Unit) {
     val displays by session.displays.collectAsState()
     val current by session.currentDisplay.collectAsState()
+    val virtualCount by session.virtualDisplayCount.collectAsState()
+    val virtualMax by session.virtualDisplayMax.collectAsState()
     displays.forEach { d ->
         Row(
             Modifier
@@ -1185,6 +1187,37 @@ private fun Displays(session: RemoteSession, onDone: () -> Unit) {
                 )
                 Text("${d.width} × ${d.height}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+        }
+    }
+    if (virtualMax > 0) {
+        HorizontalDivider(Modifier.padding(vertical = 8.dp))
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clickable(enabled = virtualCount < virtualMax) { session.addVirtualDisplay() }
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    stringResource(R.string.display_new_virtual),
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = if (virtualCount < virtualMax) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f),
+                )
+                Text(
+                    stringResource(R.string.display_new_virtual_desc),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Text("$virtualCount/$virtualMax", style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (virtualCount > 0) {
+            TextButton(
+                onClick = { session.removeVirtualDisplay() },
+                modifier = Modifier.padding(horizontal = 12.dp),
+            ) { Text(stringResource(R.string.display_remove_virtual)) }
         }
     }
 }

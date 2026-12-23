@@ -187,6 +187,8 @@ pub enum Request {
     OrientExtension(bool),
     PositionExtension(airhand_proto::handshake::ExtensionPosition),
     VirtualDisplay(airhand_proto::session::VirtualDisplaySettings),
+    /// 额外新建的虚拟屏数量（0 表示移除额外虚拟屏）。平台校验范围。
+    VirtualDisplays(u8),
     /// 远程终端的请求：会话自己处理（[`super::terminal`]），不会到平台
     Terminal(TermRequest),
 }

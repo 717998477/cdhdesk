@@ -510,6 +510,9 @@
     <string name="hide_keyboard">收起键盘</string>
     <string name="display_n">显示器 %1$d</string>
     <string name="display_primary">主显示器</string>
+    <string name="display_new_virtual">新建虚拟屏</string>
+    <string name="display_new_virtual_desc">在被控电脑上再创建一块虚拟屏，成功后会在上方列表出现，可随时切换</string>
+    <string name="display_remove_virtual">移除新建的虚拟屏</string>
     <string name="clipboard_send">同步到对方的剪贴板</string>
     <string name="clipboard_send_desc">把本机复制的文字发过去，对方可以粘贴</string>
     <string name="clipboard_sent">已发送到对方的剪贴板</string>

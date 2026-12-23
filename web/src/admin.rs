@@ -29,6 +29,10 @@ pub fn router() -> Router<Arc<App>> {
             "/admin/api/console-certificate/regenerate",
             post(regenerate_console_certificate),
         )
+        .route(
+            "/admin/api/relay-certificate/regenerate",
+            post(regenerate_relay_certificate),
+        )
         // 证书指纹：中继服务器的、控制台自己的（显示在"管理"页里，可复制或改固定指纹）
         .route(
             "/admin/api/fingerprint",
@@ -455,6 +459,54 @@ async fn regenerate_console_certificate(State(app): State<Arc<App>>) -> Response
 
 async fn fingerprints(State(app): State<Arc<App>>) -> Response {
     reply(StatusCode::OK, current_fingerprints(&app))
+}
+
+/// 让中继服务器重新生成它自己的 QUIC 证书（cert.pem / key.pem）并立即用于新连接；
+/// 成功后网页控制台自动记住新指纹，其它已固定的客户端需要同步填入新指纹。
+async fn regenerate_relay_certificate(State(app): State<Arc<App>>) -> Response {
+    let Some(url) = &app.admin_url else {
+        return fail(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "没设中继的管理端口（启动时设 AIRHAND_ADMIN_URL / AIRHAND_ADMIN_TOKEN）",
+        );
+    };
+    let text = match relay_call(
+        url,
+        &app.admin_token,
+        "POST",
+        "/certificate/regenerate",
+        Some("{}"),
+    )
+    .await
+    {
+        Ok(text) => text,
+        Err(e) => return fail(StatusCode::BAD_GATEWAY, format!("中继没有回答：{e}")),
+    };
+    let v: serde_json::Value = match serde_json::from_str(&text) {
+        Ok(v) => v,
+        Err(e) => return fail(StatusCode::BAD_GATEWAY, format!("中继回答格式不对：{e}")),
+    };
+    let Some(fingerprint) = v.get("fingerprint").and_then(|x| x.as_str()) else {
+        return fail(
+            StatusCode::BAD_GATEWAY,
+            format!("中继没有返回新指纹：{text}"),
+        );
+    };
+    let current = app.server.config();
+    if let Err(e) = app.server.set(&current.server, fingerprint, &current.token) {
+        return fail(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("中继证书已更换，但网页控制台保存新指纹失败：{e:#}"),
+        );
+    }
+    info!(%fingerprint, "relay certificate regenerated from the web console");
+    reply(
+        StatusCode::OK,
+        serde_json::json!({
+            "fingerprint": fingerprint,
+            "fingerprints": current_fingerprints(&app),
+        }),
+    )
 }
 
 /// 改网页控制台信任的中继证书指纹：只改固定指纹，不会更换中继服务器自己的证书。

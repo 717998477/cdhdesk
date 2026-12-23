@@ -519,6 +519,9 @@
     <string name="hide_keyboard">Hide keyboard</string>
     <string name="display_n">Display %1$d</string>
     <string name="display_primary">main</string>
+    <string name="display_new_virtual">New virtual display</string>
+    <string name="display_new_virtual_desc">Create another virtual display on the remote computer; it appears above and can be switched to.</string>
+    <string name="display_remove_virtual">Remove new virtual display</string>
     <string name="clipboard_send">Send to the remote clipboard</string>
     <string name="clipboard_send_desc">Sends the text you copied so it can be pasted there</string>
     <string name="clipboard_sent">Sent to the remote clipboard</string>

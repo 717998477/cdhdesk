@@ -7,6 +7,7 @@
 //! * `POST /release {"code":"ZJWSZJ"}`  立即释放一个控制码（断开在线的那个、删掉绑定，马上能给别人用）
 //! * `GET  /access-token`     现在的接入令牌（`{"token":"..."}`，空字符串表示不检查）
 //! * `POST /access-token {"token":"..."}`  改接入令牌（写进 `AIRHAND_ACCESS_TOKEN_FILE`，重启后还是新的）
+//! * `POST /certificate/regenerate`  重新生成中继服务器证书并立即让新连接使用（返回新的 SHA-256 指纹）
 //!
 //! 鉴权：请求头 `x-admin-token` 必须等于 `AIRHAND_ADMIN_TOKEN`。两个都不设就不开这个端口；
 //! 只设了监听地址没设口令时拒绝启动（不能开一个谁都能释放控制码的端口）。
@@ -18,6 +19,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{mpsc, oneshot};
 use tracing::{info, warn};
 
 use crate::broker::Broker;
@@ -27,7 +29,13 @@ const MAX_HEAD: usize = 4 * 1024;
 /// 请求体的上限
 const MAX_BODY: usize = 1024;
 
-pub fn spawn(broker: Arc<Broker>) {
+/// 需要由持有 QUIC endpoint 的主循环执行的运维操作。
+pub enum Control {
+    /// 重新生成证书、替换 TLS 配置，返回新指纹或错误说明。
+    RegenerateCertificate(oneshot::Sender<Result<String, String>>),
+}
+
+pub fn spawn(broker: Arc<Broker>, control: mpsc::Sender<Control>) {
     let listen = match std::env::var("AIRHAND_ADMIN_LISTEN") {
         Ok(v) if !v.trim().is_empty() => v.trim().to_string(),
         _ => return,
@@ -42,13 +50,18 @@ pub fn spawn(broker: Arc<Broker>) {
         }
     };
     tokio::spawn(async move {
-        if let Err(e) = serve(&listen, token, broker).await {
+        if let Err(e) = serve(&listen, token, broker, control).await {
             warn!("admin port: {e:#}");
         }
     });
 }
 
-async fn serve(listen: &str, token: String, broker: Arc<Broker>) -> Result<()> {
+async fn serve(
+    listen: &str,
+    token: String,
+    broker: Arc<Broker>,
+    control: mpsc::Sender<Control>,
+) -> Result<()> {
     let addr: SocketAddr = listen
         .parse()
         .with_context(|| format!("invalid AIRHAND_ADMIN_LISTEN: {listen:?}"))?;
@@ -67,8 +80,9 @@ async fn serve(listen: &str, token: String, broker: Arc<Broker>) -> Result<()> {
         };
         let broker = broker.clone();
         let token = token.clone();
+        let control = control.clone();
         tokio::spawn(async move {
-            if let Err(e) = handle(stream, &token, broker).await {
+            if let Err(e) = handle(stream, &token, broker, control).await {
                 warn!("admin request: {e:#}");
             }
         });
@@ -164,7 +178,12 @@ async fn respond(stream: &mut TcpStream, status: u16, reason: &str, body: &str) 
     Ok(())
 }
 
-async fn handle(mut stream: TcpStream, token: &str, broker: Arc<Broker>) -> Result<()> {
+async fn handle(
+    mut stream: TcpStream,
+    token: &str,
+    broker: Arc<Broker>,
+    control: mpsc::Sender<Control>,
+) -> Result<()> {
     let req = match read_request(&mut stream).await {
         Ok(r) => r,
         Err(e) => {
@@ -292,6 +311,53 @@ async fn handle(mut stream: TcpStream, token: &str, broker: Arc<Broker>) -> Resu
                         500,
                         "Internal Server Error",
                         &serde_json::json!({ "error": e }).to_string(),
+                    )
+                    .await?;
+                }
+            }
+        }
+        ("POST", "/certificate/regenerate") => {
+            let (tx, rx) = oneshot::channel();
+            if control
+                .send(Control::RegenerateCertificate(tx))
+                .await
+                .is_err()
+            {
+                respond(
+                    &mut stream,
+                    503,
+                    "Service Unavailable",
+                    r#"{"error":"relay loop is unavailable"}"#,
+                )
+                .await?;
+                return Ok(());
+            }
+            match tokio::time::timeout(Duration::from_secs(15), rx).await {
+                Ok(Ok(Ok(fingerprint))) => {
+                    info!(%fingerprint, "relay certificate regenerated (admin)");
+                    respond(
+                        &mut stream,
+                        200,
+                        "OK",
+                        &serde_json::json!({ "fingerprint": fingerprint }).to_string(),
+                    )
+                    .await?;
+                }
+                Ok(Ok(Err(e))) => {
+                    respond(
+                        &mut stream,
+                        500,
+                        "Internal Server Error",
+                        &serde_json::json!({ "error": e }).to_string(),
+                    )
+                    .await?;
+                }
+                _ => {
+                    respond(
+                        &mut stream,
+                        504,
+                        "Gateway Timeout",
+                        r#"{"error":"certificate regeneration timed out"}"#,
                     )
                     .await?;
                 }
