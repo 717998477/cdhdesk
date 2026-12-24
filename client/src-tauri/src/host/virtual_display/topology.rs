@@ -758,8 +758,12 @@ fn only_virtual(cfg: Config, want: usize, fallback: (u32, u32)) -> Result<()> {
                 };
                 let mut m = *m;
                 if m.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE {
-                    m.Anonymous.sourceMode.position = POINTL { x, y: 0 };
-                    x += m.Anonymous.sourceMode.width as i32;
+                    let width = unsafe {
+                        let source = &mut m.Anonymous.sourceMode;
+                        source.position = POINTL { x, y: 0 };
+                        source.width
+                    };
+                    x += width as i32;
                 }
                 *idx = modes.len() as u32;
                 modes.push(m);
