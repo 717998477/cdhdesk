@@ -3,12 +3,17 @@ package app.airhand.android.controller
 import app.airhand.android.core.Codec
 
 /** 只在这次远程会话里避开坏的解码器。重连不清空；用户明确选回某个格式才重试它。 */
-internal class CodecSelection(private val local: List<Codec>) {
+internal class CodecSelection(private val local: () -> List<Codec>) {
+    constructor(local: List<Codec>) : this({ local })
+
     @Volatile private var failed = emptySet<Codec>()
 
     fun rejected(codec: Codec) = codec in failed
 
-    fun available(host: List<Codec>) = Codec.PRIORITY.filter { it in local && it in host }
+    fun available(host: List<Codec>): List<Codec> {
+        val mine = local()
+        return Codec.PRIORITY.filter { it in mine && it in host }
+    }
 
     fun pick(host: List<Codec>, preferred: Codec?): Codec {
         val usable = available(host).filterNot { it in failed }

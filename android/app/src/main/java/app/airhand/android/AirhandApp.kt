@@ -22,6 +22,7 @@ import androidx.lifecycle.ProcessLifecycleOwner
 import app.airhand.android.controller.ControllerClient
 import app.airhand.android.controller.RemoteSession
 import app.airhand.android.controller.TerminalSession
+import app.airhand.android.controller.VideoDecoder
 import app.airhand.android.core.AccountApi
 import app.airhand.android.core.Code
 import app.airhand.android.core.CrashLog
@@ -105,6 +106,8 @@ class AirhandApp : Application() {
         Trace.install(this)
         instance = this
         Native.init(if (BuildConfig.DEBUG) "debug,quinn=info,rustls=info" else "info,quinn=warn")
+        // 系统解码器第一次枚举可能要好几个甚至十几个秒，趁启动后台先探测，别让第一次连接等它。
+        VideoDecoder.warmUp()
         settings = SettingsStore(this)
         restoreLanguage()
         val primary = settings.value.primaryRelay.server

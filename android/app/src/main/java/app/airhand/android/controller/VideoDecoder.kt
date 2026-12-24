@@ -15,6 +15,7 @@ import androidx.core.graphics.createBitmap
 import app.airhand.android.core.Codec
 import app.airhand.android.core.DecoderStats
 import java.nio.ByteBuffer
+import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * 会话线程借给 JNI 填充，解码线程用完再还。按需分配，合计不超过 1 MiB；
@@ -568,6 +569,8 @@ class VideoDecoder(
 
         /** 本机解码器支不支持这个尺寸（不知道时算支持）。有的解码器要求 16 对齐，对齐之后也试一次 */
         fun fits(c: Codec, w: Int, h: Int): Boolean {
+            // 解码器能力还没探测完时先算支持，不能让连接线程卡在 MediaCodec 枚举上。
+            if (decodableCache == null) return true
             // 放大/转屏时 fitMaxShort 可能连续试几百个尺寸，复用枚举解码器时拿到的能力表。
             val caps = decoders[c]?.caps ?: return true
             fun ok(a: Int, b: Int) = runCatching { caps.isSizeSupported(a, b) }.getOrDefault(false)
@@ -577,11 +580,50 @@ class VideoDecoder(
         /** 对方屏幕 `w`×`h`：本机解码器放得下的短边上限（放得下 `maxShort` 时原样返回，0 = 不限） */
         fun fitMaxShort(c: Codec, w: Int, h: Int, maxShort: Int): Int = VideoFit.maxShort(w, h, maxShort) { a, b -> fits(c, a, b) }
 
-        /** 本机能硬件解码的格式（H.264 只要有解码器就算） */
-        val decodable: List<Codec> by lazy {
-            Codec.PRIORITY.filter { c ->
-                decoderInfo(c)?.let { c == Codec.H264 || isHardware(it) } == true
-            }.ifEmpty { listOf(Codec.H264) }
+        @Volatile private var decodableCache: List<Codec>? = null
+        @Volatile private var decodableProbeStarted = false
+        private val decodableLock = Any()
+        private val decodableListeners = CopyOnWriteArrayList<() -> Unit>()
+
+        /** 本机能硬件解码的格式（H.264 只要有解码器就算）。第一次枚举系统解码器可能很慢。 */
+        val decodable: List<Codec>
+            get() = decodableCache ?: synchronized(decodableLock) {
+                decodableCache ?: runCatching {
+                    Codec.PRIORITY.filter { c ->
+                        decoderInfo(c)?.let { c == Codec.H264 || isHardware(it) } == true
+                    }.ifEmpty { listOf(Codec.H264) }
+                }.getOrDefault(listOf(Codec.H264)).also { publishDecodable(it) }
+            }
+
+        /** 不阻塞地拿已经探测好的结果；还在探测时返回 null */
+        fun decodableNow(): List<Codec>? = decodableCache
+
+        /** 在后台线程提前枚举解码器，避免第一次连接或打开设置时卡住 */
+        fun warmUp() {
+            if (decodableCache != null || decodableProbeStarted) return
+            synchronized(decodableLock) {
+                if (decodableCache != null || decodableProbeStarted) return
+                decodableProbeStarted = true
+            }
+            Thread({
+                runCatching { decodable }
+                decodableProbeStarted = false
+            }, "codec-probe").apply { isDaemon = true; start() }
+        }
+
+        fun onDecodableReady(listener: () -> Unit) {
+            if (decodableCache != null) {
+                listener()
+                return
+            }
+            decodableListeners.add(listener)
+            warmUp()
+        }
+
+        private fun publishDecodable(list: List<Codec>) {
+            decodableCache = list
+            decodableListeners.forEach { runCatching { it() } }
+            decodableListeners.clear()
         }
 
         fun isHardware(i: MediaCodecInfo): Boolean =

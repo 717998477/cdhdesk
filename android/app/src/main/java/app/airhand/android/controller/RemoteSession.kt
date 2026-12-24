@@ -207,7 +207,9 @@ class RemoteSession(
     /** 游戏让第 pad 个手柄震动（大、小马达 0-255，在会话的线程上）：界面交给 [Gamepads.rumble] */
     @Volatile
     var onRumble: ((pad: Int, large: Int, small: Int) -> Unit)? = null
-    private val selection by lazy { CodecSelection(VideoDecoder.decodable) }
+    private val selection by lazy {
+        CodecSelection { VideoDecoder.decodableNow() ?: listOf(Codec.H264) }
+    }
     val quality = MutableStateFlow(app.settings.value.quality())
     /** 这次会话里失败的格式；与设置里的用户偏好分开。 */
     val decoderFailure = MutableStateFlow<Codec?>(null)
@@ -293,6 +295,12 @@ class RemoteSession(
     private val sender = InputSender { events -> if (!viewOnly) command { Commands.input(it, events) } }
 
     fun start() {
+        // 解码器能力探测很慢：如果这次连接开始后才探测完，拿到结果再重新选一次编码格式。
+        VideoDecoder.onDecodableReady {
+            scope.launch {
+                if (!closed && hello.value != null) negotiate(hello.value?.codecs ?: Codec.PRIORITY)
+            }
+        }
         // 等的被控端上线了 / 与服务器重新连上了：叫醒等待中的连接线程
         scope.launch {
             client.hostOnline.collect { if (it == code) signal() }
@@ -323,7 +331,9 @@ class RemoteSession(
     private fun run() {
         client.acquire()
         try {
-            // 首次枚举系统解码器可能很慢。在会话线程上做，和连接服务器重叠，不挡住点击连接的主线程。
+            // 首次枚举系统解码器可能很慢，放到后台探测；连接先按已知能力（未探测完时用 H.264）走，
+            // 探测完再重新协商，不能让它把“手动输入控制码 -> 弹配对码”卡十几秒。
+            VideoDecoder.warmUp()
             val codec = pickCodec(Codec.PRIORITY)
             quality.value = quality.value.copy(codec = codec)
             var attempts = 0
