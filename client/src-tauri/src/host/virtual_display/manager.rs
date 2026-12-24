@@ -349,10 +349,21 @@ fn run() {
             Step::Wait => {
                 // 不是这里启用的（进程启动之前就启用着）：从现在算起
                 let since = *enabled_at.get_or_insert(now);
-                if wants.privacy && now.duration_since(since) > APPEAR {
+                if now.duration_since(since) > APPEAR {
                     // 看得出是没出来，还是出来了没认出来（#50）
                     info!("displays: {}", topology::describe());
-                    fail("the virtual display didn't show up".into());
+                    if wants.privacy {
+                        fail("the virtual display didn't show up".into());
+                    } else if extra_displays > 0 {
+                        // 驱动没启动、签名/设备异常或被别的虚拟屏软件占用时，启用接口仍可能返回成功。
+                        // 不能一直让控制端显示“已新建 3/3”却一块屏都没有：把请求退回 0，界面恢复可重试。
+                        warn!(
+                            extra_displays,
+                            "extra virtual displays didn't show up; dropping the request"
+                        );
+                        HUB.wants.lock().unwrap().extra_displays = 0;
+                        bump();
+                    }
                 }
             }
             Step::Enable => {

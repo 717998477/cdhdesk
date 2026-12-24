@@ -242,8 +242,8 @@ pub(super) fn facts(enabled: bool) -> Result<Facts> {
         enabled,
         ..Facts::default()
     };
-    let mut connected_sources = HashSet::new();
-    let mut active_sources = HashSet::new();
+    let mut connected_targets = HashSet::new();
+    let mut active_targets = HashSet::new();
     for p in &cfg.paths {
         let available = p.targetInfo.targetAvailable.as_bool();
         if !available && !active(p) {
@@ -252,10 +252,12 @@ pub(super) fn facts(enabled: bool) -> Result<Facts> {
         if displays.is_virtual(p) {
             f.virtual_connected |= available;
             f.virtual_active |= active(p);
-            if available && connected_sources.insert(source(p)) {
+            // 按输出（显示器）计数，不按 source 计数：QDC_ALL_PATHS 会为同一个输出列出多个
+            // source 组合，而有些驱动在虚拟屏尚未激活时给所有输出填同一个 source。
+            if available && connected_targets.insert(target(p)) {
                 f.virtual_connected_count += 1;
             }
-            if active(p) && active_sources.insert(source(p)) {
+            if active(p) && active_targets.insert(target(p)) {
                 f.virtual_active_count += 1;
             }
             if active(p)
@@ -393,31 +395,66 @@ fn extended_config(
     let mut chosen: Vec<DISPLAYCONFIG_PATH_INFO> = Vec::with_capacity(want);
     let mut used_sources: HashSet<Target> = local_source.iter().copied().collect();
     let mut used_targets: HashSet<Target> = HashSet::new();
-    // 已经在桌面上的虚拟屏保留着，不够的再接上新的输出。
-    for pass_active in [true, false] {
-        for p in cfg.paths.iter().filter(|p| {
-            displays.is_virtual(p)
-                && p.targetInfo.targetAvailable.as_bool()
-                && active(p) == pass_active
-        }) {
-            if chosen.len() >= want {
-                break;
-            }
-            let s = source(p);
-            let t = target(p);
-            if used_sources.contains(&s) || used_targets.contains(&t) {
-                continue;
-            }
-            let mut q = *p;
-            if !pass_active {
-                q.flags |= DISPLAYCONFIG_PATH_ACTIVE;
-                q.sourceInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
-                q.targetInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
-            }
-            used_sources.insert(s);
-            used_targets.insert(t);
-            chosen.push(q);
+    // 按虚拟输出（显示器）收集可用路径；已在桌面上的优先保留，其余按输出编号接上。
+    // 不能简单遍历 QDC_ALL_PATHS 的路径：一个输出会带多个 source 组合，而且部分驱动给
+    // 未激活的虚拟输出都报同一个 source，直接取第一条会只接上一块屏。
+    let mut targets: Vec<(Target, Vec<DISPLAYCONFIG_PATH_INFO>)> = Vec::new();
+    for p in cfg
+        .paths
+        .iter()
+        .filter(|p| displays.is_virtual(p) && p.targetInfo.targetAvailable.as_bool())
+    {
+        let t = target(p);
+        if let Some(pair) = targets.iter_mut().find(|pair| pair.0 == t) {
+            pair.1.push(*p);
+        } else {
+            targets.push((t, vec![*p]));
         }
+    }
+    targets.sort_by_key(|pair| (!pair.1.iter().any(active), pair.0.1, pair.0.0));
+    let mut next_source_id = 0u32;
+    for (t, paths) in targets {
+        if chosen.len() >= want {
+            break;
+        }
+        if used_targets.contains(&t) {
+            continue;
+        }
+        let found = paths
+            .iter()
+            .find(|p| active(p) && !used_sources.contains(&source(p)))
+            .or_else(|| paths.iter().find(|p| !used_sources.contains(&source(p))));
+        let mut q = if let Some(p) = found {
+            *p
+        } else {
+            // 这个输出没有带空闲 source 的路径：在同一个虚拟显卡上造一个新的 source 编号。
+            let Some(template) = paths.first() else {
+                continue;
+            };
+            let adapter = template.sourceInfo.adapterId;
+            while used_sources
+                .iter()
+                .any(|s| s.0 == luid_key(adapter) && s.1 == next_source_id)
+            {
+                next_source_id += 1;
+            }
+            let mut q = *template;
+            q.sourceInfo.adapterId = adapter;
+            q.sourceInfo.id = next_source_id;
+            q.sourceInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+            q.targetInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+            q.flags &= !DISPLAYCONFIG_PATH_ACTIVE;
+            next_source_id += 1;
+            q
+        };
+        if !active(&q) {
+            q.flags |= DISPLAYCONFIG_PATH_ACTIVE;
+            q.sourceInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+            q.targetInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+        }
+        used_sources.insert(source(&q));
+        used_targets.insert(target(&q));
+        chosen.push(q);
     }
     ensure!(!chosen.is_empty(), "no free source for the virtual display");
 
@@ -553,13 +590,24 @@ pub(super) fn position_extension(layout: ExtensionLayout) -> Result<()> {
 }
 
 fn apply_extension(c: &Config) -> Result<()> {
-    let r = unsafe {
+    let mut r = unsafe {
         SetDisplayConfig(
             Some(&c.paths),
             Some(&c.modes),
             SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG,
         )
     };
+    if r != 0 {
+        // 驱动/显卡可能需要对提供的路径和模式做少量修正（例如给未激活的虚拟输出补 mode）；
+        // 允许 Windows 自行调整，避免多块虚拟屏只接上其中一块。
+        r = unsafe {
+            SetDisplayConfig(
+                Some(&c.paths),
+                Some(&c.modes),
+                SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES,
+            )
+        };
+    }
     ensure!(r == 0, "SetDisplayConfig(extend) failed ({r})");
     Ok(())
 }
