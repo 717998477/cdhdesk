@@ -849,15 +849,18 @@ fn do_action(app: &AppHandle, action: Action) {
             });
         }
         Action::SetSoftwareThreads { threads } => {
-            let hub = state.hub.clone();
-            std::thread::spawn(move || {
-                if let Err(e) = config::save_software_threads(threads) {
-                    warn!("can't save software_threads: {e:#}");
-                } else {
-                    info!(threads, "software encoder threads changed");
-                    hub.send_modify(|_| {});
+            if let Some(h) = &state.services.lock().unwrap().host {
+                match h {
+                    Hosting::InProcess(_) => {
+                        let hub = state.hub.clone();
+                        std::thread::spawn(move || host::set_software_threads(&hub, threads));
+                    }
+                    #[cfg(windows)]
+                    Hosting::Service(link) => {
+                        link.send(winsvc::ipc::ToAgent::SetSoftwareThreads { threads });
+                    }
                 }
-            });
+            }
         }
         Action::SetKeepDisks { on } => {
             let hub = state.hub.clone();

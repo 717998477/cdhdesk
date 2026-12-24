@@ -136,6 +136,10 @@ pub enum ToAgent {
     SetRemoteTerminal {
         on: bool,
     },
+    /// 设置里的"软件编码线程数"：托盘的安装目录没有写权限，由服务里的被控端写进 config.toml
+    SetSoftwareThreads {
+        threads: u16,
+    },
     /// 设置里的"总是使用 Airhand 的虚拟显示器"（见 `crate::host::virtual_display`）：写进 config.toml，马上生效
     SetAlwaysVirtual {
         on: bool,
@@ -501,6 +505,13 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) -> Option<FromAgen
             let _ =
                 tokio::task::spawn_blocking(move || crate::host::terminal::save_allowed(&hub, on))
                     .await;
+        }
+        ToAgent::SetSoftwareThreads { threads } => {
+            let hub = hub.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                crate::host::set_software_threads(&hub, threads)
+            })
+            .await;
         }
         ToAgent::ReadTerminal { number, offset } => {
             return Some(FromAgent::Terminal {

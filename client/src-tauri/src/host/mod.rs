@@ -145,6 +145,18 @@ impl airhand_link::files::Roots for DesktopRoots {
     }
 }
 
+/// 设置里的"软件编码线程数"：写进 config.toml，被控端编码管线每秒重读配置，改完马上生效。
+/// 要写文件：不在主线程、异步任务里调用
+pub(crate) fn set_software_threads(hub: &StatusHub, threads: u16) {
+    match config::save_software_threads(threads) {
+        Ok(()) => {
+            info!(threads, "software encoder threads changed");
+            hub.send_modify(|_| {});
+        }
+        Err(e) => warn!("can't save software_threads: {e:#}"),
+    }
+}
+
 /// 托盘菜单里切换"结束远程后锁屏"（见 [`ending`]）：写进 config.toml，马上生效，托盘里跟着变。
 /// 写不进去就不改（不然重新启动之后又变回去，和菜单里看到的不一样）。要写文件：不在主线程、异步任务里调用
 pub(crate) fn set_lock_on_end(hub: &StatusHub, on: bool) {

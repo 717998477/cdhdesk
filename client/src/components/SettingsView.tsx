@@ -595,9 +595,9 @@ function HostPage({ host }: { host: HostState }) {
           {host.softwareThreads != null && (
             <Row title={t("softwareThreads.title")} desc={t("softwareThreads.hint")} stack>
               <div className="segmented wrap" role="group" aria-label={t("softwareThreads.title")}>
-                {/* x264 工作进程支持任意线程数（上限取 CPU 核数、最多 16）；OpenH264 兜底时内部仍限制 4 线程 */}
-                {[0, ...Array.from({ length: Math.min(Math.max(host.cpuCores ?? 1, 1), 16) }, (_, i) => i + 1)].map((n) => {
-                  const max = Math.min(Math.max(host.cpuCores ?? 1, 1), 16);
+                {/* x264 工作进程支持任意线程数（上限取 CPU 逻辑核数、最多 64）；OpenH264 兜底时内部仍限制 4 线程 */}
+                {[0, ...Array.from({ length: Math.min(Math.max(host.cpuCores ?? 1, 1), 64) }, (_, i) => i + 1)].map((n) => {
+                  const max = Math.min(Math.max(host.cpuCores ?? 1, 1), 64);
                   const active = host.softwareThreads !== null
                     && (host.softwareThreads === 0 ? n === 0 : n === Math.min(host.softwareThreads, max));
                   return (
