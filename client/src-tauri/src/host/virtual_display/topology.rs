@@ -642,55 +642,113 @@ pub(super) fn attach() -> Result<()> {
     if cfg.paths.iter().any(active) {
         return Ok(());
     }
-    only_virtual(cfg)
+    only_virtual(cfg, 1, (1920, 1080))
 }
 
-/// 只留虚拟显示器在桌面上（防窥或清理拔掉的显示器）。
-pub(super) fn isolate() -> Result<()> {
-    only_virtual(query(QDC_ALL_PATHS)?)
+/// 只留虚拟显示器在桌面上（防窥、始终使用虚拟显示器或清理拔掉的显示器）。
+/// `want` 是需要的虚拟屏数量，`fallback` 是尚未激活的输出在拿不到已有模式时用的尺寸。
+pub(super) fn isolate(want: usize, fallback: (u32, u32)) -> Result<()> {
+    only_virtual(query(QDC_ALL_PATHS)?, want, fallback)
 }
 
-/// 已经在桌面上的接着用，不在的接上一个空着的输出。虚拟显示器从 (0, 0) 起往右排，
-/// 第一个是主显示器。新接上的输出不指定分辨率，由 Windows 选（驱动的首选）。
-fn only_virtual(cfg: Config) -> Result<()> {
-    let mut displays = Displays::new();
-    let mut chosen: Vec<DISPLAYCONFIG_PATH_INFO> = Vec::new();
-    let mut sources: HashSet<Target> = HashSet::new();
-    let mut targets: HashSet<Target> = HashSet::new();
-    for p in &cfg.paths {
-        if active(p) && displays.is_virtual(p) {
-            sources.insert(source(p));
-            targets.insert(target(p));
-            chosen.push(*p);
+/// 从当前拓扑里选出 `want` 块可用虚拟输出，每块分配一个互不冲突的源。
+/// 有些驱动在虚拟屏尚未激活时给多个输出填同一个 source；此时给后续输出克隆路径并分配新的源编号，
+/// 否则会把多块屏叠在同一个源上，Windows 只认出一块。
+fn pick_virtual_paths(
+    cfg: &Config,
+    displays: &mut Displays,
+    want: usize,
+    reserved_sources: &HashSet<Target>,
+) -> Result<Vec<DISPLAYCONFIG_PATH_INFO>> {
+    let mut targets: Vec<(Target, Vec<DISPLAYCONFIG_PATH_INFO>)> = Vec::new();
+    for p in cfg
+        .paths
+        .iter()
+        .filter(|p| displays.is_virtual(p) && p.targetInfo.targetAvailable.as_bool())
+    {
+        let t = target(p);
+        if let Some(pair) = targets.iter_mut().find(|pair| pair.0 == t) {
+            pair.1.push(*p);
+        } else {
+            targets.push((t, vec![*p]));
         }
     }
-    for p in &cfg.paths {
-        if active(p)
-            || !p.targetInfo.targetAvailable.as_bool()
-            || !displays.is_virtual(p)
-            || targets.contains(&target(p))
-            || sources.contains(&source(p))
-        {
-            continue;
+    targets.sort_by_key(|(t, ps)| (!ps.iter().any(active), t.1, t.0));
+    let mut used_sources = reserved_sources.clone();
+    let mut chosen = Vec::with_capacity(want);
+    let mut next_source_id = 0u32;
+    for (_t, paths) in targets {
+        if chosen.len() >= want {
+            break;
         }
-        let mut q = *p;
+        let found = paths
+            .iter()
+            .find(|p| active(p) && !used_sources.contains(&source(p)))
+            .or_else(|| paths.iter().find(|p| !used_sources.contains(&source(p))));
+        let mut q = if let Some(p) = found {
+            *p
+        } else {
+            let Some(template) = paths.first() else {
+                continue;
+            };
+            let adapter = template.sourceInfo.adapterId;
+            while used_sources
+                .iter()
+                .any(|s| s.0 == luid_key(adapter) && s.1 == next_source_id)
+            {
+                next_source_id += 1;
+            }
+            let mut q = *template;
+            q.sourceInfo.adapterId = adapter;
+            q.sourceInfo.id = next_source_id;
+            q.sourceInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+            q.targetInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+            q.flags &= !DISPLAYCONFIG_PATH_ACTIVE;
+            next_source_id += 1;
+            q
+        };
+        used_sources.insert(source(&q));
+        // 即使选到的是之前复制/镜像的路径，也要保证它是当前使用的目标。
         q.flags |= DISPLAYCONFIG_PATH_ACTIVE;
-        q.sourceInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
-        q.targetInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
-        sources.insert(source(&q));
-        targets.insert(target(&q));
         chosen.push(q);
     }
     ensure!(!chosen.is_empty(), "the virtual display isn't connected");
-    // 只带上留下的这几条用到的模式（编号重排）
+    Ok(chosen)
+}
+
+/// 已经在桌面上的虚拟源用的尺寸；用于保留用户当前分辨率。
+fn active_virtual_size(cfg: &Config, displays: &mut Displays) -> Option<(u32, u32)> {
+    cfg.paths
+        .iter()
+        .find(|p| active(p) && displays.is_virtual(p))
+        .and_then(|p| source_mode(cfg, p))
+        .map(|m| (m.width, m.height))
+}
+
+/// 只把选中的虚拟输出接到桌面上，按从左到右排开。每个输出一个独立源和模式。
+fn only_virtual(cfg: Config, want: usize, fallback: (u32, u32)) -> Result<()> {
+    let want = want.max(1);
+    let mut displays = Displays::new();
+    let preferred = active_virtual_size(&cfg, &mut displays).unwrap_or(fallback);
+    let mut chosen = pick_virtual_paths(&cfg, &mut displays, want, &HashSet::new())?;
     let mut modes: Vec<DISPLAYCONFIG_MODE_INFO> = Vec::new();
     let mut x = 0i32;
     for q in &mut chosen {
-        unsafe {
-            for idx in [
-                &mut q.sourceInfo.Anonymous.modeInfoIdx,
-                &mut q.targetInfo.Anonymous.modeInfoIdx,
-            ] {
+        q.flags |= DISPLAYCONFIG_PATH_ACTIVE;
+        // 已经在桌面上的虚拟输出尽量保留原来的模式（包括目标模式/刷新率）；
+        // 新接上的输出没有可用模式，按当前虚拟屏尺寸创建一个源模式。
+        let had_mode = active(q)
+            && cfg
+                .modes
+                .get(source_mode_idx(q) as usize)
+                .is_some_and(|m| m.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE);
+        if had_mode {
+            for idx in unsafe {
+                [
+                    &mut q.sourceInfo.Anonymous.modeInfoIdx,
+                    &mut q.targetInfo.Anonymous.modeInfoIdx,
+                ]
+            } {
                 if *idx == DISPLAYCONFIG_PATH_MODE_IDX_INVALID {
                     continue;
                 }
@@ -706,19 +764,67 @@ fn only_virtual(cfg: Config) -> Result<()> {
                 *idx = modes.len() as u32;
                 modes.push(m);
             }
+            // 没有源模式的话退回到下面创建。
+            if !modes.iter().any(|m| {
+                m.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE
+                    && m.id == q.sourceInfo.id
+                    && luid_key(m.adapterId) == luid_key(q.sourceInfo.adapterId)
+            }) {
+                q.sourceInfo.Anonymous.modeInfoIdx = modes.len() as u32;
+                q.targetInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+                q.targetInfo.rotation = DISPLAYCONFIG_ROTATION_IDENTITY;
+                q.targetInfo.scaling = DISPLAYCONFIG_SCALING_PREFERRED;
+                q.targetInfo.refreshRate = DISPLAYCONFIG_RATIONAL::default();
+                q.targetInfo.scanLineOrdering = DISPLAYCONFIG_SCANLINE_ORDERING_UNSPECIFIED;
+                modes.push(DISPLAYCONFIG_MODE_INFO {
+                    infoType: DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE,
+                    id: q.sourceInfo.id,
+                    adapterId: q.sourceInfo.adapterId,
+                    Anonymous: DISPLAYCONFIG_MODE_INFO_0 {
+                        sourceMode: DISPLAYCONFIG_SOURCE_MODE {
+                            width: preferred.0,
+                            height: preferred.1,
+                            pixelFormat: DISPLAYCONFIG_PIXELFORMAT_32BPP,
+                            position: POINTL { x, y: 0 },
+                        },
+                    },
+                });
+                x += preferred.0 as i32;
+            }
+        } else {
+            q.sourceInfo.Anonymous.modeInfoIdx = modes.len() as u32;
+            q.targetInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+            q.targetInfo.rotation = DISPLAYCONFIG_ROTATION_IDENTITY;
+            q.targetInfo.scaling = DISPLAYCONFIG_SCALING_PREFERRED;
+            q.targetInfo.refreshRate = DISPLAYCONFIG_RATIONAL::default();
+            q.targetInfo.scanLineOrdering = DISPLAYCONFIG_SCANLINE_ORDERING_UNSPECIFIED;
+            modes.push(DISPLAYCONFIG_MODE_INFO {
+                infoType: DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE,
+                id: q.sourceInfo.id,
+                adapterId: q.sourceInfo.adapterId,
+                Anonymous: DISPLAYCONFIG_MODE_INFO_0 {
+                    sourceMode: DISPLAYCONFIG_SOURCE_MODE {
+                        width: preferred.0,
+                        height: preferred.1,
+                        pixelFormat: DISPLAYCONFIG_PIXELFORMAT_32BPP,
+                        position: POINTL { x, y: 0 },
+                    },
+                },
+            });
+            x += preferred.0 as i32;
         }
     }
     let r = unsafe {
         SetDisplayConfig(
             Some(&chosen),
-            (!modes.is_empty()).then_some(modes.as_slice()),
+            Some(&modes),
             SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES,
         )
     };
     if r == 0 {
         return Ok(());
     }
-    // 退一步：只给路径（哪些显示器在桌面上），模式由 Windows 按它记着的或者首选的定
+    // 退一步：只给路径（哪些显示器在桌面上），模式由 Windows 按它记着的或者首选的定。
     for q in &mut chosen {
         q.sourceInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
         q.targetInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;

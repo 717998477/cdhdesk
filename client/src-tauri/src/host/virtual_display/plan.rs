@@ -77,6 +77,8 @@ pub(super) struct Wants {
     pub capture: Capture,
     /// 总是使用虚拟显示器：桌面上只留它，没有会话也留着（见模块说明的"总是使用"）
     pub always: bool,
+    /// 普通桌面额外新建的虚拟屏数量（0..=3）。始终使用虚拟显示器时也要一起保留。
+    pub extra: usize,
 }
 
 /// 下一步
@@ -180,20 +182,21 @@ impl Plan {
     /// 新尺寸不在驱动的模式表中时，只有确定没有物理屏的普通补屏才能重建。
     /// 隔离时即使当前没有一条活动的物理路径，也绝不能靠停用设备来刷新模式。
     /// 设置里打开了"总是使用虚拟显示器"：没有会话也要有虚拟屏，别的屏全撤掉。
-    #[allow(clippy::needless_return)]
-    fn always(&mut self, f: &Facts) -> Step {
+    /// 额外新建的虚拟屏也要一起保留并排开，不能因为开了这个开关就把数量请求忽略。
+    fn always(&mut self, f: &Facts, extra: usize) -> Step {
         self.headless = None;
         self.probing = None;
         self.plugged_since = None;
+        let want = 1 + extra;
         if !f.enabled {
             self.retry_at = None;
             self.isolated = false;
             return Step::Enable;
         }
-        if !f.virtual_connected {
+        if !f.virtual_connected || f.virtual_connected_count < want {
             return Step::Wait;
         }
-        if !f.virtual_active || f.physical_active {
+        if f.virtual_active_count < want || f.physical_active {
             self.isolated = true;
             return Step::Isolate;
         }
@@ -282,7 +285,7 @@ impl Plan {
     pub fn step(&mut self, wants: Wants, f: &Facts, now: Instant) -> Step {
         // 总是使用虚拟显示器：开着就一直留着（不管有没有会话）
         if wants.always && !wants.privacy {
-            return self.always(f);
+            return self.always(f, wants.extra);
         }
         if f.enabled {
             self.enable_retry_at = None;
@@ -516,6 +519,7 @@ mod tests {
         sessions: false,
         capture: Capture::Other,
         always: true,
+        extra: 0,
     };
     const SESSION: Wants = Wants {
         privacy: false,
@@ -523,6 +527,7 @@ mod tests {
         sessions: true,
         capture: Capture::Other,
         always: false,
+        extra: 0,
     };
     const PRIVACY: Wants = Wants {
         privacy: true,
@@ -665,9 +670,49 @@ mod tests {
         let mut p = Plan::default();
         let t0 = Instant::now();
         assert_eq!(p.step(ALWAYS, &facts(false, false, true), t0), Step::Enable);
-        assert_eq!(p.step(ALWAYS, &facts(true, false, true), t0), Step::Wait);
+        // 设备刚启用，虚拟输出还没被 Windows 认出来。
+        let pending = Facts {
+            virtual_connected: false,
+            virtual_connected_count: 0,
+            ..facts(true, false, true)
+        };
+        assert_eq!(p.step(ALWAYS, &pending, t0), Step::Wait);
         assert_eq!(p.step(ALWAYS, &facts(true, true, true), t0), Step::Isolate);
         assert_eq!(p.step(ALWAYS, &facts(true, true, false), t0), Step::Idle);
+    }
+
+    #[test]
+    fn always_keeps_requested_extra_virtual_displays() {
+        let mut p = Plan::default();
+        let t0 = Instant::now();
+        let four = Wants { extra: 3, ..ALWAYS };
+        let connected_one = facts(true, true, false);
+        let connected_four = Facts {
+            virtual_connected_count: 4,
+            virtual_active_count: 1,
+            ..connected_one.clone()
+        };
+        assert_eq!(p.step(four, &connected_one, t0), Step::Wait);
+        assert_eq!(
+            p.step(four, &connected_four, t0),
+            Step::Isolate,
+            "all four virtual outputs must be connected before isolating"
+        );
+        let active_four = Facts {
+            virtual_active_count: 4,
+            physical_active: true,
+            physical_connected: vec![MONITOR],
+            ..connected_four
+        };
+        // 本机屏还在桌面上，即使四块虚拟屏都出来了也继续撤掉。
+        assert_eq!(p.step(four, &active_four, t0), Step::Isolate);
+        // 四块虚拟屏都排开、本机屏撤下后保持。
+        let only_virtual = Facts {
+            physical_active: false,
+            physical_connected: vec![],
+            ..active_four
+        };
+        assert_eq!(p.step(four, &only_virtual, t0), Step::Idle);
     }
 
     #[test]

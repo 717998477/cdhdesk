@@ -83,6 +83,7 @@ fn run() {
                 sessions: w.sessions(now),
                 always: w.always,
                 capture: w.capture(now),
+                extra: usize::from(extra),
             };
             let settings = w.controls.settings(wants.extend);
             let applied = w.controls.result.is_some_and(|(ext, result)| {
@@ -210,6 +211,20 @@ fn run() {
         {
             mode = m;
             primary_scale = scale;
+        } else if !physical
+            && let Some((width, height)) = facts.as_ref().and_then(|f| {
+                f.virtual_mode
+                    .filter(|_| f.virtual_active_count > 0)
+                    .map(|(w, h, _)| (w, h))
+            })
+        {
+            // 只有虚拟屏时（防窥/始终使用虚拟显示器）沿用虚拟屏当前尺寸，
+            // 新增额外虚拟屏时不要退回默认 1920×1080 把主虚拟屏分辨率改掉。
+            mode = Mode {
+                width,
+                height,
+                hz: super::VIRTUAL_HZ,
+            };
         }
         let target_count = 1 + usize::from(extra_displays);
         // 只有独立扩展屏通过握手指定宽高。额外虚拟屏沿用主屏大小；旧桌面的选择不会开启防窥或改变本机分辨率。
@@ -245,10 +260,14 @@ fn run() {
                 ..mode
             }
         };
-        let reload = wants.extend
-            && enabled == Some(true)
-            && !plan.isolated
-            && configured != Some((target, target_count));
+        // 新增虚拟屏数量变化时必须重启驱动让它重新读取 <count>。始终使用虚拟显示器时
+        // 桌面本来就已经只留虚拟屏（plan.isolated 为真），不能因此跳过数量重配。
+        let count_mismatch = configured.is_some_and(|(_, count)| count != target_count);
+        let reload = enabled == Some(true)
+            && !wants.privacy
+            && configured != Some((target, target_count))
+            && ((wants.extend && (!plan.isolated || wants.always))
+                || (wants.always && (extra_displays > 0 || count_mismatch)));
         if reload {
             // 只对已经独立的扩展屏原地切换，失败时仍可按新尺寸重建设备。
             if step == Step::Idle
@@ -449,7 +468,7 @@ fn run() {
                 device::set_isolated(true);
                 // 连着好几次都没改成（报错，或者改完了 Windows 又把本机的显示器放回了桌面）：算失败
                 failures += 1;
-                let r = topology::isolate();
+                let r = topology::isolate(target_count, (target.width, target.height));
                 if r.is_ok() {
                     plan.isolated = true;
                     mode_set = false;
@@ -480,7 +499,7 @@ fn run() {
                     info!(
                         "the local display was unplugged but is still on the desktop, leaving only the virtual display"
                     );
-                    topology::isolate()
+                    topology::isolate(target_count, (target.width, target.height))
                 };
                 match result {
                     Ok(()) => {
