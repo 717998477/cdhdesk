@@ -282,38 +282,42 @@ export function AccountDevices() {
           {t("account.title")}
           <span className="count">{devices.length}</span>
         </h2>
-        <span className="section-hint">
-          {account.username} · {t("account.sameAccount")}
-          <button className="text-btn" onClick={() => void refresh()}>
-            {t("account.refresh")}
-          </button>
-          <button
-            className="text-btn"
-            onClick={() => {
-              setProfile(!profile);
-              store.setAccountProblem(null);
-            }}
-          >
-            {t("account.settings")}
-          </button>
-          <button
-            className="text-btn account-signout"
-            onClick={() => {
-              if (!api.account) return;
-              store.setAccountBusy(true);
-              void api.account
-                .signOut()
-                .then((v) => {
-                  store.setAccount(v);
-                  store.setAccountDevices([]);
-                  store.setAccountProblem(null);
-                })
-                .finally(() => store.setAccountBusy(false));
-            }}
-          >
-            {t("account.signOut")}
-          </button>
-        </span>
+        <div className="account-head-meta">
+          <span className="account-head-user">
+            {account.username} · {t("account.sameAccount")}
+          </span>
+          <div className="account-head-actions">
+            <button className="text-btn" onClick={() => void refresh()}>
+              {t("account.refresh")}
+            </button>
+            <button
+              className="text-btn"
+              onClick={() => {
+                setProfile(!profile);
+                store.setAccountProblem(null);
+              }}
+            >
+              {t("account.settings")}
+            </button>
+            <button
+              className="text-btn account-signout"
+              onClick={() => {
+                if (!api.account) return;
+                store.setAccountBusy(true);
+                void api.account
+                  .signOut()
+                  .then((v) => {
+                    store.setAccount(v);
+                    store.setAccountDevices([]);
+                    store.setAccountProblem(null);
+                  })
+                  .finally(() => store.setAccountBusy(false));
+              }}
+            >
+              {t("account.signOut")}
+            </button>
+          </div>
+        </div>
       </div>
       {profile && (
         <div className="account-form account-profile">
