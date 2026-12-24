@@ -845,7 +845,10 @@
     <string name="pane_rename">重命名</string>
     <string name="pane_delete">删除</string>
     <string name="pane_delete_text">确定删除“%1$s”吗？文件夹会连同里面的内容一起删除。</string>
+    <string name="pane_delete_text_multi">确定删除已选择的 %1$d 项吗？文件夹会连同里面的内容一起删除。</string>
     <string name="pane_deleted">已删除</string>
+    <string name="pane_delete_part">已删除 %1$d 个，%2$d 个失败</string>
+    <string name="pane_selected_count">已选择 %1$d 项</string>
     <string name="pane_menu_copy_right">复制 →</string>
     <string name="pane_menu_cut_right">剪切 →</string>
     <string name="pane_menu_copy_left">复制 ←</string>

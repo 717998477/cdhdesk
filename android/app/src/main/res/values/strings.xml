@@ -854,7 +854,10 @@
     <string name="pane_rename">Rename</string>
     <string name="pane_delete">Delete</string>
     <string name="pane_delete_text">Delete “%1$s”? A folder is deleted together with everything inside it.</string>
+    <string name="pane_delete_text_multi">Delete the %1$d selected items? Folders are deleted together with everything inside them.</string>
     <string name="pane_deleted">Deleted</string>
+    <string name="pane_delete_part">Deleted %1$d, %2$d failed</string>
+    <string name="pane_selected_count">%1$d selected</string>
     <string name="pane_menu_copy_right">Copy →</string>
     <string name="pane_menu_cut_right">Cut →</string>
     <string name="pane_menu_copy_left">Copy ←</string>

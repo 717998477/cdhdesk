@@ -167,9 +167,9 @@ fun PaneTransfer(session: RemoteSession, onBack: () -> Unit) {
 
     var showPath by remember { mutableStateOf(false) }
     var showMkdir by remember { mutableStateOf(false) }
-    var menuTarget by remember { mutableStateOf<PaneTarget?>(null) }
+    var menuItems by remember { mutableStateOf<List<PaneTarget>>(emptyList()) }
     var renameTarget by remember { mutableStateOf<PaneTarget?>(null) }
-    var deleteTarget by remember { mutableStateOf<PaneTarget?>(null) }
+    var deleteTargets by remember { mutableStateOf<List<PaneTarget>>(emptyList()) }
     var permTarget by remember { mutableStateOf<PaneTarget?>(null) }
     var permVersion by remember { mutableIntStateOf(0) }
     var detailTarget by remember { mutableStateOf<PaneTarget?>(null) }
@@ -256,6 +256,17 @@ fun PaneTransfer(session: RemoteSession, onBack: () -> Unit) {
             rows.sortedWith(compareByDescending<DiskItem> { it.dir }.thenBy { it.name.lowercase() })
         }
     }
+
+    fun localTarget(item: LocalItem) = PaneTarget(
+        Side.LOCAL, item.name, item.dir, item.size, item.mtime,
+        readonly = !item.file.canWrite(), hidden = item.name.startsWith("."),
+        localFile = item.file,
+    )
+
+    fun remoteTarget(item: DiskItem) = PaneTarget(
+        Side.REMOTE, item.name, item.dir, item.size, item.mtime,
+        item.readonly, item.hidden,
+    )
 
     fun gotoLocal(dir: File) {
         val canon = runCatching { dir.canonicalFile }.getOrNull() ?: dir
@@ -388,12 +399,13 @@ fun PaneTransfer(session: RemoteSession, onBack: () -> Unit) {
         }
     }
 
-    fun menuCopy(target: PaneTarget, cut: Boolean) {
-        if (target.side == Side.LOCAL) {
-            val f = target.localFile ?: return
-            copyLocalItemsToPc(listOf(f), cut)
+    fun menuCopy(targets: List<PaneTarget>, cut: Boolean) {
+        if (targets.isEmpty()) return
+        if (targets.first().side == Side.LOCAL) {
+            val files = targets.mapNotNull { it.localFile }
+            copyLocalItemsToPc(files, cut)
         } else {
-            copyRemoteItemsToPhone(listOf(target.asDiskItem()), cut)
+            copyRemoteItemsToPhone(targets.map { it.asDiskItem() }, cut)
         }
     }
 
@@ -424,20 +436,40 @@ fun PaneTransfer(session: RemoteSession, onBack: () -> Unit) {
         }) { _, _ -> null }
     }
 
-    fun doDelete(target: PaneTarget) {
-        val isLocal = target.side == Side.LOCAL
-        val localFile = target.localFile
+    fun doDelete(targets: List<PaneTarget>) {
+        if (targets.isEmpty() || busy != null) return
+        val isLocal = targets.first().side == Side.LOCAL
         val remoteParent = remotePath
-        if (isLocal) selLocal = selLocal - target.name else selRemote = selRemote - target.name
-        launchJob(ctx.getString(R.string.files_pane_busy, target.name), { _ ->
-            if (isLocal) {
-                val f = localFile ?: error("找不到文件")
-                if (!f.deleteRecursively()) error("删除失败")
-            } else {
-                deleteRemoteTree(session, remoteParent + target.name, target.dir)
+        val names = targets.map { it.name }.toSet()
+        if (isLocal) selLocal = selLocal - names else selRemote = selRemote - names
+        launchJob(ctx.getString(R.string.files_pane_busy, targets.first().name), { stopped ->
+            var ok = 0
+            var fail = 0
+            for (target in targets) {
+                if (stopped()) throw PaneCancelled()
+                try {
+                    if (isLocal) {
+                        val f = target.localFile ?: error("找不到文件")
+                        if (!f.deleteRecursively()) error("删除失败")
+                    } else {
+                        deleteRemoteTree(session, remoteParent + target.name, target.dir)
+                    }
+                    ok++
+                } catch (e: PaneCancelled) {
+                    throw e
+                } catch (e: Exception) {
+                    fail++
+                    Trace.log("pane", "删除 ${target.name} 失败", e)
+                }
             }
-            1 to 0
-        }) { _, _ -> ctx.getString(R.string.pane_deleted) }
+            ok to fail
+        }) { (ok, fail), wasStopped ->
+            when {
+                wasStopped && ok == 0 -> ctx.getString(R.string.files_pane_cancelled)
+                fail == 0 -> ctx.getString(R.string.pane_deleted)
+                else -> ctx.getString(R.string.pane_delete_part, ok, fail)
+            }
+        }
     }
 
     fun doMkdir(nameRaw: String) {
@@ -582,11 +614,7 @@ fun PaneTransfer(session: RemoteSession, onBack: () -> Unit) {
                                         }
                                     }
                                     items(sortedLocal, key = { it.name }) { item ->
-                                        val target = PaneTarget(
-                                            Side.LOCAL, item.name, item.dir, item.size, item.mtime,
-                                            readonly = !item.file.canWrite(), hidden = item.name.startsWith("."),
-                                            localFile = item.file,
-                                        )
+                                        val target = localTarget(item)
                                         PaneRow(
                                             name = item.name,
                                             subtitle = rowSubtitle(item.dir, item.mtime, item.size, ctx),
@@ -606,7 +634,13 @@ fun PaneTransfer(session: RemoteSession, onBack: () -> Unit) {
                                             },
                                             onLongClick = {
                                                 active = Side.LOCAL
-                                                menuTarget = target
+                                                // 已经勾选了多个，并且长按的是其中一个：菜单针对所有勾选项
+                                                val chosen = if (item.name in selLocal && selLocal.size > 1) {
+                                                    sortedLocal.filter { it.name in selLocal }.map { localTarget(it) }
+                                                } else {
+                                                    emptyList()
+                                                }
+                                                menuItems = if (chosen.size > 1) chosen else listOf(target)
                                             },
                                         )
                                         HorizontalDivider(color = PaneDivider, modifier = Modifier.padding(start = 32.dp))
@@ -678,10 +712,7 @@ fun PaneTransfer(session: RemoteSession, onBack: () -> Unit) {
                                             }
                                         }
                                         items(sortedRemote, key = { it.name }) { item ->
-                                            val target = PaneTarget(
-                                                Side.REMOTE, item.name, item.dir, item.size, item.mtime,
-                                                item.readonly, item.hidden,
-                                            )
+                                            val target = remoteTarget(item)
                                             PaneRow(
                                                 name = item.name,
                                                 subtitle = if (remotePath.isEmpty()) ctx.getString(R.string.pane_drive)
@@ -704,7 +735,15 @@ fun PaneTransfer(session: RemoteSession, onBack: () -> Unit) {
                                                 },
                                                 onLongClick = {
                                                     active = Side.REMOTE
-                                                    if (remotePath.isNotEmpty() || item.dir) menuTarget = target
+                                                    if (remotePath.isNotEmpty() || item.dir) {
+                                                        // 已经勾选了多个，并且长按的是其中一个：菜单针对所有勾选项
+                                                        val chosen = if (remotePath.isNotEmpty() && item.name in selRemote && selRemote.size > 1) {
+                                                            sortedRemote.filter { it.name in selRemote }.map { remoteTarget(it) }
+                                                        } else {
+                                                            emptyList()
+                                                        }
+                                                        menuItems = if (chosen.size > 1) chosen else listOf(target)
+                                                    }
                                                 },
                                             )
                                             HorizontalDivider(color = PaneDivider, modifier = Modifier.padding(start = 32.dp))
@@ -866,18 +905,19 @@ fun PaneTransfer(session: RemoteSession, onBack: () -> Unit) {
         )
     }
 
-    // 长按菜单（图6）
-    val mt = menuTarget
-    if (mt != null) {
+    // 长按菜单（图6）：多选时针对所有勾选项
+    val mi = menuItems
+    if (mi.isNotEmpty()) {
+        val single = mi.singleOrNull()
         PaneMenuDialog(
-            target = mt,
-            onDismiss = { menuTarget = null },
-            onCopy = { menuTarget = null; menuCopy(mt, false) },
-            onCut = { menuTarget = null; menuCopy(mt, true) },
-            onRename = { menuTarget = null; renameTarget = mt },
-            onDelete = { menuTarget = null; deleteTarget = mt },
-            onPermissions = { menuTarget = null; permTarget = mt },
-            onDetails = { menuTarget = null; detailTarget = mt },
+            targets = mi,
+            onDismiss = { menuItems = emptyList() },
+            onCopy = { menuItems = emptyList(); menuCopy(mi, false) },
+            onCut = { menuItems = emptyList(); menuCopy(mi, true) },
+            onRename = { menuItems = emptyList(); single?.let { renameTarget = it } },
+            onDelete = { menuItems = emptyList(); deleteTargets = mi },
+            onPermissions = { menuItems = emptyList(); single?.let { permTarget = it } },
+            onDetails = { menuItems = emptyList(); single?.let { detailTarget = it } },
         )
     }
 
@@ -896,17 +936,22 @@ fun PaneTransfer(session: RemoteSession, onBack: () -> Unit) {
         )
     }
 
-    val dt = deleteTarget
-    if (dt != null) {
+    if (deleteTargets.isNotEmpty()) {
+        val single = deleteTargets.singleOrNull()
         ConfirmDialog(
             title = stringResource(R.string.pane_delete),
-            text = stringResource(R.string.pane_delete_text, dt.name),
+            text = if (single != null) {
+                stringResource(R.string.pane_delete_text, single.name)
+            } else {
+                stringResource(R.string.pane_delete_text_multi, deleteTargets.size)
+            },
             confirm = stringResource(R.string.pane_delete),
             destructive = true,
-            onDismiss = { deleteTarget = null },
+            onDismiss = { deleteTargets = emptyList() },
             onConfirm = {
-                deleteTarget = null
-                doDelete(dt)
+                val targets = deleteTargets
+                deleteTargets = emptyList()
+                doDelete(targets)
             },
         )
     }
@@ -1074,7 +1119,7 @@ private fun PaneRow(
 
 @Composable
 private fun PaneMenuDialog(
-    target: PaneTarget,
+    targets: List<PaneTarget>,
     onDismiss: () -> Unit,
     onCopy: () -> Unit,
     onCut: () -> Unit,
@@ -1083,6 +1128,8 @@ private fun PaneMenuDialog(
     onPermissions: () -> Unit,
     onDetails: () -> Unit,
 ) {
+    val target = targets.first()
+    val single = targets.size == 1
     Dialog(onDismissRequest = onDismiss) {
         Surface(shape = RoundedCornerShape(28.dp), color = Color.White, shadowElevation = 8.dp) {
             Column(
@@ -1090,7 +1137,7 @@ private fun PaneMenuDialog(
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(
-                    target.name,
+                    if (single) target.name else stringResource(R.string.pane_selected_count, targets.size),
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Medium,
                     color = PaneText,
@@ -1112,15 +1159,22 @@ private fun PaneMenuDialog(
                         Modifier.weight(1f),
                     )
                 }
-                Spacer(Modifier.height(10.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    MenuButton(stringResource(R.string.pane_rename), onRename, Modifier.weight(1f))
-                    MenuButton(stringResource(R.string.pane_delete), onDelete, Modifier.weight(1f))
-                }
-                Spacer(Modifier.height(10.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    MenuButton(stringResource(R.string.pane_permissions), onPermissions, Modifier.weight(1f))
-                    MenuButton(stringResource(R.string.pane_details), onDetails, Modifier.weight(1f))
+                if (single) {
+                    Spacer(Modifier.height(10.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        MenuButton(stringResource(R.string.pane_rename), onRename, Modifier.weight(1f))
+                        MenuButton(stringResource(R.string.pane_delete), onDelete, Modifier.weight(1f))
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        MenuButton(stringResource(R.string.pane_permissions), onPermissions, Modifier.weight(1f))
+                        MenuButton(stringResource(R.string.pane_details), onDetails, Modifier.weight(1f))
+                    }
+                } else {
+                    Spacer(Modifier.height(10.dp))
+                    Row(Modifier.fillMaxWidth()) {
+                        MenuButton(stringResource(R.string.pane_delete), onDelete, Modifier.weight(1f))
+                    }
                 }
             }
         }
