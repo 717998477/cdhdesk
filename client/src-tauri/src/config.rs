@@ -99,6 +99,9 @@ const fn fingerprint_is_valid(s: &str) -> bool {
 /// 产品版本
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// 软件编码线程数上限（界面按本机逻辑核数校验，这里再兜底，避免配置里写进异常大的值）
+pub const MAX_SOFTWARE_THREADS: u16 = 256;
+
 /// 配置文件名
 #[cfg_attr(test, allow(dead_code))]
 pub const FILE_NAME: &str = "config.toml";
@@ -499,7 +502,7 @@ fn parse(text: &str) -> Result<Settings> {
         s.keep_disks = v;
     }
     if let Some(v) = doc.get("software_threads").and_then(Item::as_integer) {
-        s.software_threads = v.clamp(0, 64) as u16;
+        s.software_threads = v.clamp(0, i64::from(MAX_SOFTWARE_THREADS)) as u16;
     }
     if let Some(v) = doc.get("share_to_remote_only").and_then(|v| v.as_array()) {
         s.share_to_remote_only = v
@@ -1940,7 +1943,7 @@ pub fn save_share_to_remote(enabled: bool, write: bool, only: &[String]) -> Resu
 }
 
 pub fn save_software_threads(threads: u16) -> Result<()> {
-    let threads = threads.min(64);
+    let threads = threads.min(MAX_SOFTWARE_THREADS);
     edit(|doc| {
         put_setting(
             doc,

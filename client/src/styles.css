@@ -992,6 +992,36 @@ html.os-web .title-actions {
 .segmented button:disabled.active {
   cursor: default;
 }
+.software-threads {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.software-threads-manual {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.software-threads-manual input {
+  width: 92px;
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--border-2);
+  border-radius: var(--r);
+  background: var(--sunken);
+  color: var(--text);
+  font-size: 12.5px;
+  outline: none;
+}
+.software-threads-manual input:focus {
+  border-color: var(--accent);
+}
+.software-threads-max {
+  color: var(--text-2);
+  font-size: 12px;
+  white-space: nowrap;
+}
 
 /* 开关：保留原生 checkbox 的焦点与键盘行为 */
 .switch {

@@ -355,7 +355,7 @@ impl HostView {
             disks: disks(),
             software_threads: crate::config::settings_now().software_threads,
             cpu_cores: std::thread::available_parallelism()
-                .map(|n| n.get().min(64) as u16)
+                .map(|n| n.get().min(crate::config::MAX_SOFTWARE_THREADS as usize) as u16)
                 .unwrap_or(1),
         }
     }

@@ -518,6 +518,24 @@ export function AccessToggle({ viewOnly }: { viewOnly: boolean }) {
 
 function HostPage({ host }: { host: HostState }) {
   const t = useT();
+  const [manualThreads, setManualThreads] = useState("");
+  const [manualThreadsError, setManualThreadsError] = useState<string | null>(null);
+  const maxSoftwareThreads = Math.min(Math.max(host.cpuCores ?? 1, 1), 256);
+  const quickSoftwareThreads = Math.min(maxSoftwareThreads, 8);
+  useEffect(() => {
+    const current = host.softwareThreads ?? 0;
+    if (current > quickSoftwareThreads) setManualThreads(String(current));
+  }, [host.softwareThreads, quickSoftwareThreads]);
+  const applyManualThreads = () => {
+    const raw = manualThreads.trim();
+    const value = Number(raw);
+    if (!/^\d+$/.test(raw) || value < 1 || value > maxSoftwareThreads) {
+      setManualThreadsError(t("softwareThreads.invalid", { max: maxSoftwareThreads }));
+      return;
+    }
+    setManualThreadsError(null);
+    hostAction({ cmd: "setSoftwareThreads", threads: value });
+  };
   const awdl = host.pauseAwdl;
   const autostart = host.autostart;
   const waylandHint = useId();
@@ -594,24 +612,63 @@ function HostPage({ host }: { host: HostState }) {
           )}
           {host.softwareThreads != null && (
             <Row title={t("softwareThreads.title")} desc={t("softwareThreads.hint")} stack>
-              <div className="segmented wrap" role="group" aria-label={t("softwareThreads.title")}>
-                {/* x264 工作进程支持任意线程数（上限取 CPU 逻辑核数、最多 64）；OpenH264 兜底时内部仍限制 4 线程 */}
-                {[0, ...Array.from({ length: Math.min(Math.max(host.cpuCores ?? 1, 1), 64) }, (_, i) => i + 1)].map((n) => {
-                  const max = Math.min(Math.max(host.cpuCores ?? 1, 1), 64);
-                  const active = host.softwareThreads !== null
-                    && (host.softwareThreads === 0 ? n === 0 : n === Math.min(host.softwareThreads, max));
-                  return (
-                    <button
-                      key={n}
-                      type="button"
-                      className={active ? "active" : ""}
-                      aria-pressed={active}
-                      onClick={() => hostAction({ cmd: "setSoftwareThreads", threads: n })}
-                    >
-                      {n === 0 ? t("softwareThreads.auto") : `${n}`}
-                    </button>
-                  );
-                })}
+              <div className="software-threads">
+                <div className="segmented wrap" role="group" aria-label={t("softwareThreads.title")}>
+                  {/* 常用线程数只列出 0（自动）和 1~8；更多线程手动填写，上限取 CPU 逻辑核数 */}
+                  {[0, ...Array.from({ length: quickSoftwareThreads }, (_, i) => i + 1)].map((n) => {
+                    const active = host.softwareThreads !== null
+                      && (host.softwareThreads === 0 ? n === 0 : n === host.softwareThreads);
+                    return (
+                      <button
+                        key={n}
+                        type="button"
+                        className={active ? "active" : ""}
+                        aria-pressed={active}
+                        onClick={() => {
+                          setManualThreads("");
+                          setManualThreadsError(null);
+                          hostAction({ cmd: "setSoftwareThreads", threads: n });
+                        }}
+                      >
+                        {n === 0 ? t("softwareThreads.auto") : `${n}`}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="software-threads-manual">
+                  <input
+                    type="number"
+                    min={1}
+                    max={maxSoftwareThreads}
+                    step={1}
+                    inputMode="numeric"
+                    value={manualThreads}
+                    placeholder={t("softwareThreads.manualPlaceholder")}
+                    aria-label={t("softwareThreads.manual")}
+                    onChange={(e) => {
+                      setManualThreads(e.target.value);
+                      setManualThreadsError(null);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        applyManualThreads();
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="primary-btn small"
+                    disabled={!manualThreads.trim()}
+                    onClick={applyManualThreads}
+                  >
+                    {t("softwareThreads.apply")}
+                  </button>
+                  <span className="software-threads-max">
+                    {t("softwareThreads.max", { n: maxSoftwareThreads })}
+                  </span>
+                </div>
+                {manualThreadsError && <div className="field-error">{manualThreadsError}</div>}
               </div>
             </Row>
           )}
