@@ -44,8 +44,24 @@ pub(super) fn spawn() -> bool {
     true
 }
 
+fn note(msg: impl AsRef<str>) {
+    airhand_link::trace::line("vdd", msg);
+}
+
 fn run() {
     info!("virtual display manager started");
+    note(format!(
+        "manager start: usable={} layout={} was_isolated={} enabled={:?} gpu_pref={:?}",
+        device::usable(),
+        device::supports_layout(),
+        device::was_isolated(),
+        device::enabled(),
+        if gpu::preference().is_empty() {
+            "(auto)".to_owned()
+        } else {
+            gpu::preference()
+        }
+    ));
     let mut plan = Plan::new(device::was_isolated());
     let mut blocker: Option<Blocker> = None;
     let mut enabled_at: Option<Instant> = None;
@@ -63,6 +79,9 @@ fn run() {
     let mut configured: Option<device::Profile> = None;
     let mut layout_wait = None;
     let mut had_local = false;
+    // 只在状态变化时写 stream.log，避免每秒刷屏；布局错误每次不同都记下来。
+    let mut last_state = String::new();
+    let mut last_layout_error = String::new();
     loop {
         let now = Instant::now();
         let (
@@ -214,6 +233,11 @@ fn run() {
                     .is_none_or(|f| !f.enabled || !f.virtual_connected))
             && layout_timed_out(&mut layout_wait, now)
         {
+            note(format!(
+                "layout wait timeout: monitors={} facts={}",
+                request.monitors.len(),
+                facts.as_ref().map_or_else(|| "none".into(), describe_facts)
+            ));
             finish_layout(request, State::Failed, vec![]);
             continue;
         }
@@ -244,6 +268,29 @@ fn run() {
             });
             continue;
         };
+        {
+            let state_desc = format!(
+                "want(prepare always={} layout={} privacy={} extend={} extra={}) enabled={:?} {} monitors={} request={:?} plan_isolated={} step={:?} rebuilding={}",
+                wants.always,
+                wants.layout,
+                wants.privacy,
+                wants.extend,
+                wants.extra,
+                enabled,
+                facts
+                    .as_ref()
+                    .map_or_else(|| "facts=none".into(), describe_facts),
+                monitors.len(),
+                requested.map(|r| r.state),
+                plan.isolated,
+                step,
+                rebuilding_at.is_some(),
+            );
+            if state_desc != last_state {
+                note(format!("state: {state_desc}"));
+                last_state = state_desc;
+            }
+        }
         let physical = facts.as_ref().is_some_and(|f| f.physical_active);
         if physical
             && !plan.isolated
@@ -362,6 +409,16 @@ fn run() {
                 };
                 match result {
                     Ok(actual) => {
+                        note(format!(
+                            "layout ok: apply={apply} isolated={} monitors={} actual={:?}",
+                            plan.isolated || wants.always,
+                            request.monitors.len(),
+                            actual
+                                .iter()
+                                .map(|d| (d.state, d.width, d.height))
+                                .collect::<Vec<_>>()
+                        ));
+                        last_layout_error.clear();
                         layout_wait = None;
                         let state = if actual.iter().any(|d| d.state == State::ScaleFailed) {
                             State::ScaleFailed
@@ -372,7 +429,22 @@ fn run() {
                         mode_set = true;
                     }
                     Err(e) => {
+                        let text = format!("{e:#}");
+                        if last_layout_error != text {
+                            note(format!(
+                                "layout error: apply={apply} isolated={} monitors={:?} facts={} error={text}",
+                                plan.isolated || wants.always,
+                                request
+                                    .monitors
+                                    .iter()
+                                    .map(|m| (m.settings.width, m.settings.height))
+                                    .collect::<Vec<_>>(),
+                                facts.as_ref().map_or_else(|| "none".into(), describe_facts),
+                            ));
+                            last_layout_error = text;
+                        }
                         if layout_timed_out(&mut layout_wait, now) {
+                            note(format!("layout failed after timeout: {e:#}"));
                             warn!("can't configure virtual displays: {e:#}");
                             finish_layout(request, State::Failed, vec![]);
                         } else {
@@ -482,6 +554,14 @@ fn run() {
                     primary: Some(mode),
                     layout: monitors.to_vec(),
                 };
+                note(format!(
+                    "enable: gpu={gpu:?} target={target:?} primary={mode:?} count={} monitors={:?}",
+                    profile.layout.len().max(1),
+                    monitors
+                        .iter()
+                        .map(|m| (m.settings.width, m.settings.height))
+                        .collect::<Vec<_>>(),
+                ));
                 // 不能用上次的文件启用设备：其中可能是另一组输出。
                 if !layout_is_current(&manual) {
                     continue;
@@ -493,6 +573,7 @@ fn run() {
                 }
                 match result {
                     Ok(()) => {
+                        note("enable: ok");
                         enabled_at = Some(Instant::now());
                         configured = Some(profile);
                         had_local = physical;
@@ -501,8 +582,13 @@ fn run() {
                         bump();
                     }
                     Err(e) => {
+                        note(format!("enable: failed: {e:#}"));
                         warn!("{e:#}");
                         if let Some(request) = requested {
+                            note(format!(
+                                "layout failed at enable: monitors={}",
+                                request.monitors.len()
+                            ));
                             finish_layout(request, State::Failed, vec![]);
                         }
                         if wants.privacy {
@@ -528,6 +614,7 @@ fn run() {
                 info!(capture = ?wants.capture, ?facts, "disabling the virtual display");
                 match device::set_enabled(false) {
                     Ok(()) => {
+                        note("disable: ok");
                         enabled_at = None;
                         mode_set = false;
                         configured = None;
@@ -535,6 +622,7 @@ fn run() {
                         bump();
                     }
                     Err(e) => {
+                        note(format!("disable: failed: {e:#}"));
                         warn!("{e:#}, trying again in a moment");
                         plan.disable_failed(Instant::now());
                     }
@@ -565,13 +653,21 @@ fn run() {
                 // 连着好几次都没改成（报错，或者改完了 Windows 又把本机的显示器放回了桌面）：算失败
                 failures += 1;
                 let r = topology::isolate();
-                if r.is_ok() {
-                    plan.isolated = true;
-                    mode_set = false;
-                    bump();
-                }
-                if let Err(e) = &r {
-                    warn!("{e:#}");
+                match &r {
+                    Ok(()) => {
+                        note(format!(
+                            "isolate: ok monitors={} facts={}",
+                            monitors.len(),
+                            facts.as_ref().map_or_else(|| "none".into(), describe_facts)
+                        ));
+                        plan.isolated = true;
+                        mode_set = false;
+                        bump();
+                    }
+                    Err(e) => {
+                        note(format!("isolate: failed: {e:#}"));
+                        warn!("{e:#}");
+                    }
                 }
                 // 改成了的这一次先不算：下一轮看它留没留住
                 let give_up = match &r {
@@ -652,6 +748,21 @@ fn run() {
     super::publish(&w);
     HUB.wake.notify_all();
     info!("virtual display manager stopped");
+}
+
+fn describe_facts(f: &super::plan::Facts) -> String {
+    format!(
+        "facts(enabled={} vconn={} vcount={} vact={} vactive_n={} phys={} phys_n={} stale={} ext={})",
+        f.enabled,
+        f.virtual_connected,
+        f.virtual_connected_count,
+        f.virtual_active,
+        f.virtual_active_count,
+        f.physical_active,
+        f.physical_connected.len(),
+        f.physical_stale,
+        f.extended,
+    )
 }
 
 fn may_rebuild(settings: Settings) -> bool {

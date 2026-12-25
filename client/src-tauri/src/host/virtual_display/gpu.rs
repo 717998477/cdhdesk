@@ -79,6 +79,10 @@ fn detect(configured: Option<&str>) -> Result<String> {
     Ok(select(configured, &adapters, encoder::probe_adapter).to_owned())
 }
 
+fn is_software(name: &str) -> bool {
+    name.to_ascii_lowercase().contains("basic render")
+}
+
 fn select<'a, T>(
     configured: Option<&str>,
     adapters: &'a [(String, T)],
@@ -86,7 +90,7 @@ fn select<'a, T>(
 ) -> &'a str {
     if let Some(requested) = configured {
         if requested.eq_ignore_ascii_case(DEFAULT) {
-            return DEFAULT;
+            return best_hardware(adapters).unwrap_or(DEFAULT);
         }
         // 写 DXGI 返回的原名。驱动找不到指定的卡时会静默改选显存最大的，先在这里报出来。
         let key = requested.to_lowercase();
@@ -99,16 +103,26 @@ fn select<'a, T>(
         warn!(
             requested,
             available = ?adapters.iter().map(|(name, _)| name).collect::<Vec<_>>(),
-            "config.toml: virtual_display_gpu not found, using the driver's default"
+            "config.toml: virtual_display_gpu not found, choosing an available GPU"
         );
-        return DEFAULT;
+        // 以前选的显卡可能已经拔掉/停用。退回驱动默认时它会优先 adapter.txt（可能还留着旧卡），
+        // 或挑显存最大的适配器；这里直接把现有硬件显卡写给它，别再落到软件适配器上。
+        return best_hardware(adapters).unwrap_or(DEFAULT);
     }
-    // 只有一块显卡时驱动本来就会选它，不为此额外启动一次编码器。
-    if adapters.len() < 2 {
+    // 之前一块显卡也交回 default，驱动可能根据旧的 adapter.txt 选中已经不存在/软件适配器。
+    // 只要枚举到真实适配器就明确写出名字；只有完全没有可用显卡时才让驱动自己决定。
+    let Some((first, _)) = best_hardware(adapters) else {
         return DEFAULT;
+    };
+    // 只有一块硬件显卡时不额外启动编码器探测。
+    if adapters.iter().filter(|(n, _)| !is_software(n)).count() < 2 {
+        return first;
     }
     for codec in [Codec::AV1, Codec::H265] {
         for (name, adapter) in adapters {
+            if is_software(name) {
+                continue;
+            }
             match probe(adapter, codec) {
                 Ok(true) => {
                     debug!(gpu = name, ?codec, "encoder probe succeeded");
@@ -119,7 +133,14 @@ fn select<'a, T>(
             }
         }
     }
-    DEFAULT
+    first
+}
+
+fn best_hardware<'a, T>(adapters: &'a [(String, T)]) -> Option<&'a str> {
+    adapters
+        .iter()
+        .find(|(name, _)| !is_software(name))
+        .map(|(name, _)| name.as_str())
 }
 
 #[cfg(test)]
@@ -134,19 +155,45 @@ mod tests {
         ];
         let pick = |name| select(Some(name), &adapters, |_, _| panic!("unexpected probe"));
         assert_eq!(pick("nvidia geforce rtx 4080"), "NVIDIA GeForce RTX 4080");
-        assert_eq!(pick("RTX 4080"), DEFAULT);
-        assert_eq!(pick("default"), DEFAULT);
+        assert_eq!(pick("RTX 4080"), "RTX 3090");
+        // “自动”也明确写出现有硬件卡，避免驱动按旧的 adapter.txt 选到已不存在的卡或软件适配器。
+        assert_eq!(pick("default"), "RTX 3090");
     }
 
     #[test]
     fn no_encoder_probe_without_a_choice() {
         let adapters = [("GPU".into(), ())];
-        for list in [&adapters[..], &adapters[..0]] {
-            assert_eq!(
-                select(None, list, |_, _| panic!("unexpected probe")),
-                DEFAULT
-            );
-        }
+        assert_eq!(
+            select(None, &adapters, |_, _| panic!("unexpected probe")),
+            "GPU"
+        );
+        assert_eq!(
+            select(None, &adapters[..0], |_, _| panic!("unexpected probe")),
+            DEFAULT
+        );
+        let software = [("Microsoft Basic Render Driver".into(), ())];
+        assert_eq!(
+            select(None, &software, |_, _| panic!("unexpected probe")),
+            DEFAULT
+        );
+    }
+
+    #[test]
+    fn a_missing_configured_gpu_falls_back_to_hardware_not_default() {
+        let adapters = [
+            ("Microsoft Basic Render Driver".into(), ()),
+            ("Moore Threads S3000".into(), ()),
+        ];
+        assert_eq!(
+            select(Some("Gone GPU"), &adapters, |_, _| panic!(
+                "unexpected probe"
+            )),
+            "Moore Threads S3000"
+        );
+        assert_eq!(
+            select(None, &adapters, |_, _| panic!("unexpected probe")),
+            "Moore Threads S3000"
+        );
     }
 
     #[test]
@@ -163,7 +210,8 @@ mod tests {
             Ok(id == 1 && codec == Codec::H265)
         });
         assert_eq!(gpu, "RTX 3090");
-        assert_eq!(select(None, &adapters, |_, _| Ok(false)), DEFAULT);
+        // 探测都失败时也明确选第一块硬件显卡，不要退回驱动自行选择（可能挑到软件适配器）。
+        assert_eq!(select(None, &adapters, |_, _| Ok(false)), "RTX 3090");
     }
 
     /// 只探测，不改显示设置：`cargo test --lib virtual_display_gpu_probe -- --ignored --nocapture`

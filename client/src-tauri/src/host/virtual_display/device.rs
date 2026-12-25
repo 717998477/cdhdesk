@@ -280,8 +280,17 @@ fn settings_xml(profile: &Profile, gpu: &str) -> String {
          \x20       <PreventSpoof>false</PreventSpoof>\n        <EdidCeaOverride>false</EdidCeaOverride>\n\
          \x20       <HardwareCursor>true</HardwareCursor>\n        <SDR10bit>false</SDR10bit>\n\
          \x20       <HDRPlus>false</HDRPlus>\n        <logging>false</logging>\n\
-         \x20       <debuglogging>false</debuglogging>\n    </options>\n</vdd_settings>\n",
+         \x20       <debuglogging>false</debuglogging>\n    </options>\n",
     );
+    // 26.12.3 起驱动默认走 D3D12 swap chain；没有可用硬件显卡（只有 Microsoft Basic Render
+    // Driver / WARP）时 D3D12 合成反而更慢，退回成熟的 D3D11 WARP。
+    // 新版驱动按元素名读，不依赖 <options> 层级。
+    if gpu.eq_ignore_ascii_case("default") || gpu.to_ascii_lowercase().contains("basic render") {
+        out.push_str(
+            "    <iddcx>\n        <D3D12SwapChain>false</D3D12SwapChain>\n        <StaticDesktopReencodeFrameCount>0</StaticDesktopReencodeFrameCount>\n    </iddcx>\n",
+        );
+    }
+    out.push_str("</vdd_settings>\n");
     out
 }
 

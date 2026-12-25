@@ -393,14 +393,33 @@ fn layout_config(
         }
     }
     // 每次按目标编号给请求分配屏幕，不依赖会跳动的 GDI 显示器编号或 CCD 返回顺序。
-    ensure!(
-        !layouts.is_empty() && outputs.len() >= layouts.len(),
-        "waiting for virtual outputs"
-    );
+    let outputs_found = outputs.len();
     let mut candidates: Vec<_> = outputs.into_values().take(layouts.len()).collect();
     for choices in &mut candidates {
         choices.sort_by_key(|p| (!active(p), source(p)));
     }
+    let source_sets: Vec<Vec<(i64, u32, bool)>> = candidates
+        .iter()
+        .map(|choices| {
+            let mut v: Vec<_> = choices
+                .iter()
+                .map(|p| (luid_key(p.sourceInfo.adapterId), p.sourceInfo.id, active(p)))
+                .collect();
+            v.sort_unstable();
+            v.dedup();
+            v
+        })
+        .collect();
+    let targets: Vec<_> = candidates
+        .iter()
+        .map(|choices| choices.first().map_or((0, 0), target))
+        .collect();
+    ensure!(
+        !layouts.is_empty() && outputs_found >= layouts.len(),
+        "waiting for virtual outputs (found {outputs_found}, need {}, local={}, isolated={isolated}, targets={targets:?}, sources={source_sets:?})",
+        layouts.len(),
+        paths.len(),
+    );
     let mut local = paths
         .iter()
         .map(|p| bounds(cfg, p))
@@ -448,10 +467,44 @@ fn layout_config(
         }
     }
     let n = paths.len();
-    ensure!(
-        assign_sources(&candidates, &mut paths),
-        "no independent virtual display sources"
-    );
+    if !assign_sources(&candidates, &mut paths) {
+        // 有些 IDD/显卡驱动在虚拟屏尚未激活时，QDC_ALL_PATHS 给所有输出填同一个 source。
+        // 上面按现有路径分配失败时，给每块虚拟屏直接指定一个没被占用的 source id（同一适配器从 0 起），
+        // 再交给 SetDisplayConfig 的 ALLOW_CHANGES 校验。成功与否后面都会重新读回确认。
+        airhand_link::trace::line(
+            "vdd",
+            format!(
+                "layout: no independent sources (targets={targets:?} sources={source_sets:?} local={n}); assigning fresh virtual source ids"
+            ),
+        );
+        paths.truncate(n);
+        let mut used: HashSet<(i64, u32)> = paths
+            .iter()
+            .map(|p| (luid_key(p.sourceInfo.adapterId), p.sourceInfo.id))
+            .collect();
+        for choices in &candidates {
+            let Some(mut p) = choices.first().copied() else {
+                anyhow::bail!("no candidate path for a virtual display");
+            };
+            let adapter = if luid_key(p.sourceInfo.adapterId) != 0 {
+                p.sourceInfo.adapterId
+            } else {
+                p.targetInfo.adapterId
+            };
+            let mut id = 0u32;
+            while used.contains(&(luid_key(adapter), id)) {
+                id += 1;
+                if id > 31 {
+                    anyhow::bail!("no free source id for virtual display");
+                }
+            }
+            used.insert((luid_key(adapter), id));
+            p.sourceInfo.adapterId = adapter;
+            p.sourceInfo.id = id;
+            p.sourceInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+            paths.push(p);
+        }
+    }
     for (vd, &layout) in paths[n..].iter_mut().zip(layouts) {
         let (x, y) = if local.is_empty() {
             (0, 0)
@@ -520,19 +573,70 @@ fn apply_layout(monitors: &[VirtualMonitor], isolated: bool) -> Result<()> {
         })
         .collect();
     let cfg = query(QDC_ALL_PATHS)?;
-    let c = layout_config(&cfg, &mut Displays::new(), &layouts, isolated)?;
+    let c = match layout_config(&cfg, &mut Displays::new(), &layouts, isolated) {
+        Ok(c) => c,
+        Err(e) => {
+            // 驱动报了两块虚拟输出，但 Windows 只激活了其中一块时，后续输出可能和活动输出共用同一个
+            // source，按精确路径分配会一直失败。先让 Windows 自己把已连接的屏全部扩展一次，
+            // 每个目标就会拿到独立 source；下一轮仍按请求的分辨率和位置精确提交。
+            extend_all_if_more_connected(&cfg, layouts.len());
+            return Err(e);
+        }
+    };
     if !same_layout(&cfg, &c) {
         ensure!(
             same_layout(&cfg, &query(QDC_ONLY_ACTIVE_PATHS)?),
             "display topology changed"
         );
-        apply_extension(&c)?;
+        if let Err(e) = apply_extension(&c) {
+            extend_all_if_more_connected(&cfg, layouts.len());
+            return Err(e);
+        }
         ensure!(
             same_layout(&c, &query(QDC_ONLY_ACTIVE_PATHS)?),
             "layout wasn't applied"
         );
     }
     Ok(())
+}
+
+/// 有请求数量的虚拟输出已连接但活动数不够时，用 `SDC_TOPOLOGY_EXTEND` 让 Windows 将它们
+/// 全部接上桌面（带节流，失败一次后 4 秒内不再试，避免反复闪屏）。
+fn extend_all_if_more_connected(cfg: &Config, need: usize) {
+    static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    let mut displays = Displays::new();
+    let mut targets = HashSet::new();
+    let mut active_targets = HashSet::new();
+    for p in &cfg.paths {
+        if p.targetInfo.targetAvailable.as_bool() && displays.is_virtual(p) {
+            let t = target(p);
+            targets.insert(t);
+            if active(p) {
+                active_targets.insert(t);
+            }
+        }
+    }
+    if targets.len() < need || active_targets.len() >= targets.len() {
+        return;
+    }
+    let now = std::time::Instant::now();
+    let Ok(mut last) = LAST.lock() else {
+        return;
+    };
+    if last.is_some_and(|t| now.saturating_duration_since(t) < std::time::Duration::from_secs(4)) {
+        return;
+    }
+    *last = Some(now);
+    drop(last);
+    let r = unsafe { SetDisplayConfig(None, None, SDC_APPLY | SDC_TOPOLOGY_EXTEND) };
+    airhand_link::trace::line(
+        "vdd",
+        format!(
+            "layout: extend-all fallback targets={} active={} need={need} result={r}",
+            targets.len(),
+            active_targets.len()
+        ),
+    );
 }
 
 fn independent_paths<'a>(
@@ -1096,6 +1200,67 @@ mod tests {
         let reduced = layout_config(&isolated, &mut displays, &layouts[..1], true).unwrap();
         assert_eq!(reduced.paths.len(), 1);
         assert_eq!(target(&reduced.paths[0]), (0, 3));
+    }
+
+    #[test]
+    fn layout_assigns_distinct_sources_when_driver_reports_one_for_every_inactive_output() {
+        use airhand_proto::handshake::{ExtensionPosition::*, ExtensionResolution};
+        let path = |src, dst, on| {
+            let mut p = DISPLAYCONFIG_PATH_INFO::default();
+            p.sourceInfo.id = src;
+            p.targetInfo.id = dst;
+            p.targetInfo.targetAvailable = true.into();
+            p.sourceInfo.Anonymous.modeInfoIdx = if on {
+                0
+            } else {
+                DISPLAYCONFIG_PATH_MODE_IDX_INVALID
+            };
+            p.targetInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+            if on {
+                p.flags = DISPLAYCONFIG_PATH_ACTIVE;
+            }
+            p
+        };
+        let mut displays = Displays {
+            airhand_node: None,
+            adapters: HashMap::from([(0, false)]),
+            monitors: HashMap::from([((0, 3), Monitor::Airhand), ((0, 4), Monitor::Airhand)]),
+        };
+        let cfg = Config {
+            paths: vec![path(0, 3, true), path(0, 4, false)],
+            modes: vec![DISPLAYCONFIG_MODE_INFO {
+                infoType: DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE,
+                id: 0,
+                Anonymous: DISPLAYCONFIG_MODE_INFO_0 {
+                    sourceMode: DISPLAYCONFIG_SOURCE_MODE {
+                        width: 1080,
+                        height: 1920,
+                        ..Default::default()
+                    },
+                },
+                ..Default::default()
+            }],
+        };
+        let layouts = [
+            ExtensionLayout {
+                position: Left,
+                size: ExtensionResolution {
+                    width: 1080,
+                    height: 1920,
+                },
+            },
+            ExtensionLayout {
+                position: Right,
+                size: ExtensionResolution {
+                    width: 1920,
+                    height: 1080,
+                },
+            },
+        ];
+        let next = layout_config(&cfg, &mut displays, &layouts, true).unwrap();
+        assert_eq!(next.paths.len(), 2);
+        assert_ne!(source(&next.paths[0]), source(&next.paths[1]));
+        assert!(same_layout(&next, &next));
     }
 
     #[test]
