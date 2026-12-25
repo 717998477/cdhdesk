@@ -111,7 +111,7 @@ fn select<'a, T>(
     }
     // 之前一块显卡也交回 default，驱动可能根据旧的 adapter.txt 选中已经不存在/软件适配器。
     // 只要枚举到真实适配器就明确写出名字；只有完全没有可用显卡时才让驱动自己决定。
-    let Some((first, _)) = best_hardware(adapters) else {
+    let Some(first) = best_hardware(adapters) else {
         return DEFAULT;
     };
     // 只有一块硬件显卡时不额外启动编码器探测。
