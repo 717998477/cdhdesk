@@ -151,7 +151,7 @@ pub(crate) fn set_software_threads(hub: &StatusHub, threads: u16) {
     match config::save_software_threads(threads) {
         Ok(()) => {
             info!(threads, "software encoder threads changed");
-            hub.send_modify(|_| {});
+            hub.send_modify(|s| s.host.software_threads = Some(threads));
         }
         Err(e) => warn!("can't save software_threads: {e:#}"),
     }
@@ -346,15 +346,17 @@ impl HostService {
         let privacy_settings = Some(virtual_display::settings::current());
         #[cfg(not(any(windows, target_os = "macos")))]
         let privacy_settings = None;
+        let software_threads = Some(crate::config::settings().software_threads);
         hub.send_if_modified(|s| {
             let changed = s.host.lock_on_end != lock_on_end
                 || s.host.prevent_sleep != prevent_sleep
                 || s.host.remote_terminal != remote_terminal
-|| s.host.always_virtual != always_virtual
+                || s.host.always_virtual != always_virtual
                 || s.host.virtual_sound != virtual_sound
                 || s.host.usb_keyboard_mouse != usb_keyboard_mouse
                 || s.host.virtual_display_gpu != virtual_display_gpu
-                || s.host.privacy_settings != privacy_settings;
+                || s.host.privacy_settings != privacy_settings
+                || s.host.software_threads != software_threads;
             s.host.lock_on_end = lock_on_end;
             s.host.prevent_sleep = prevent_sleep;
             s.host.remote_terminal = remote_terminal;
@@ -363,6 +365,7 @@ impl HostService {
             s.host.usb_keyboard_mouse = usb_keyboard_mouse;
             s.host.virtual_display_gpu = virtual_display_gpu;
             s.host.privacy_settings = privacy_settings;
+            s.host.software_threads = software_threads;
             changed
         });
         let gate = DesktopGate::load(hub.clone());

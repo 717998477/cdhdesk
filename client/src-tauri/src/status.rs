@@ -85,6 +85,9 @@ pub struct HostStatus {
     /// Windows、macOS：被控端的防窥策略，Windows 还可选择防窥方式。
     #[serde(default)]
     pub privacy_settings: Option<PrivacySettings>,
+    /// 软件编码线程数：0 自动，1 单线程，>1 固定线程数。None：旧版服务没有这一项
+    #[serde(default)]
+    pub software_threads: Option<u16>,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -123,6 +126,7 @@ impl Default for HostStatus {
             usb_keyboard_mouse: None,
             virtual_display_gpu: None,
             privacy_settings: None,
+            software_threads: None,
         }
     }
 }
@@ -353,7 +357,9 @@ impl HostView {
             user_install: user_install(st),
             can_uninstall: can_uninstall(),
             disks: disks(),
-            software_threads: crate::config::settings_now().software_threads,
+            software_threads: h
+                .software_threads
+                .unwrap_or_else(|| crate::config::settings_now().software_threads),
             cpu_cores: std::thread::available_parallelism()
                 .map(|n| n.get().min(crate::config::MAX_SOFTWARE_THREADS as usize) as u16)
                 .unwrap_or(1),
