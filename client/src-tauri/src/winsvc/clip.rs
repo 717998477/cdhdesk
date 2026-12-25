@@ -1,11 +1,13 @@
-//! 剪贴板里的文件（见 `airhand_link::files`、[`crate::clipfiles`]）在 Windows 服务里：被控端是 SYSTEM，交给托盘做。
+//! 剪贴板（文本和文件，见 `airhand_link::files`、[`crate::clipfiles`]）在 Windows 服务里：被控端是 SYSTEM，
+//! 在会话 0 里看不到登录用户的剪贴板，读写都交给托盘做。
 //!
 //! * 控制端复制的文件要放进剪贴板，成为资源管理器（登录的用户）粘贴得了的虚拟文件：SYSTEM 进程里的数据对象
 //!   资源管理器调不了，所以由托盘放（[`place`]），托盘粘贴时经管道向被控端列目录、读文件（被控端再向控制端取）；
 //! * 本机复制的文件要以登录的用户的身份读（不然控制端能借 SYSTEM 读到这个用户读不了的文件）：被控端公告给控制端的
 //!   是 [`TrayFs`]，控制端来取时经管道请托盘读（[`provider`]）；
-//! * 剪贴板里复制了哪些文件也请托盘读（[`copied_files`]）：资源管理器复制的文件 SYSTEM 进程在剪贴板里看不到
-//!   （文字看得到，`CF_HDROP` 这些格式看不到），自己读的话本机复制的文件永远公告不出去。
+//! * 剪贴板里复制了哪些文件也请托盘读（[`copied_files`]）：资源管理器复制的文件 SYSTEM 进程在剪贴板里看不到；
+//! * 文本也一样：控制端复制的文本交给托盘写进登录用户的剪贴板（[`set_text`]），托盘盯着登录用户剪贴板的序号变化，
+//!   把文本快照推给被控端（[`clipboard_state`]），否则远程记事本粘贴不到。
 //!
 //! 管道 `\\.\pipe\airhand-clip-<会话>`，安全设置和 [`super::ipc`] 的一样（只有交互登录的用户能连、不能冒充被控端，
 //! 托盘核对管道的所有者）。被控端是服务端，同一时刻只认最近连上的那个托盘。每条消息是
@@ -97,11 +99,26 @@ enum Msg {
     ReadCopied {
         req: u64,
     },
+    /// 控制端复制的文本：放进登录用户的剪贴板，回答 `TextSet`
+    SetText {
+        req: u64,
+        text: String,
+    },
 
     // ── 托盘 → 被控端 ──
     /// 放进剪贴板了（放不了也说）
     Ready {
         key: u64,
+    },
+    /// 文本放进剪贴板的结果
+    TextSet {
+        req: u64,
+        error: Option<String>,
+    },
+    /// 登录用户的剪贴板文本快照（`text` 为 `None` 表示当前没有文本）
+    LocalText {
+        seq: u32,
+        text: Option<String>,
     },
     Items {
         req: u64,
@@ -161,7 +178,8 @@ impl Msg {
             | Msg::Copied { req, .. }
             | Msg::Opened { req, .. }
             | Msg::Listed { req, .. }
-            | Msg::Data { req, .. } => Some(*req),
+            | Msg::Data { req, .. }
+            | Msg::TextSet { req, .. } => Some(*req),
             _ => None,
         }
     }
@@ -301,6 +319,8 @@ struct AgentSide {
     offers: Mutex<Vec<(u64, RemoteOffer)>>,
     /// 托盘在读的对方的文件
     files: Mutex<HashMap<u64, Arc<tokio::sync::Mutex<RemoteFile>>>>,
+    /// 登录用户的剪贴板文本：托盘推来的最近快照（SYSTEM 会话 0 看不到用户的剪贴板）
+    clipboard: Mutex<(u32, Option<String>)>,
 }
 
 fn agent() -> &'static Arc<AgentSide> {
@@ -361,6 +381,39 @@ pub fn copied_files() -> Option<Result<Option<Vec<PathBuf>>, arboard::Error>> {
         Msg::Copied { paths, .. } => Ok((!paths.is_empty()).then_some(paths)),
         _ => Ok(None),
     })
+}
+
+/// 登录用户的剪贴板文本快照（托盘推进来的）。服务里的被控端用，不直接碰 SYSTEM 会话 0 的剪贴板
+pub fn clipboard_state() -> (u32, Option<String>) {
+    agent().clipboard.lock().unwrap().clone()
+}
+
+/// 控制端复制的文本：交给托盘放进登录用户的剪贴板（SYSTEM 写自己的会话 0 剪贴板，用户粘贴不到）
+pub fn set_text(text: &str) -> Result<(), arboard::Error> {
+    let conn = tray().ok_or_else(|| arboard::Error::Unknown {
+        description: "no tray to set clipboard text".into(),
+    })?;
+    let Some(f) = conn.call(
+        |req| Msg::SetText {
+            req,
+            text: text.to_owned(),
+        },
+        Duration::from_secs(5),
+    ) else {
+        return Err(arboard::Error::Unknown {
+            description: "the tray didn't answer the clipboard text write".into(),
+        });
+    };
+    match f.msg {
+        Msg::TextSet {
+            error: Some(description),
+            ..
+        } => Err(arboard::Error::Unknown { description }),
+        Msg::TextSet { error: None, .. } => Ok(()),
+        _ => Err(arboard::Error::Unknown {
+            description: "unexpected clipboard text reply".into(),
+        }),
+    }
 }
 
 /// 本机复制的这些路径：交给托盘读（见模块说明）。没有托盘、一个都不在了时是 `None`（不公告）
@@ -652,6 +705,9 @@ fn from_tray(conn: &Arc<Conn>, f: Frame) {
         Msg::RemoteClose { file } => {
             agent().files.lock().unwrap().remove(&file);
         }
+        Msg::LocalText { seq, text } => {
+            *agent().clipboard.lock().unwrap() = (seq, text);
+        }
         other => debug!(?other, "unexpected clipboard pipe message from the tray"),
     }
 }
@@ -678,8 +734,29 @@ pub fn start_tray() -> tauri::async_runtime::JoinHandle<()> {
                 let (tx, rx) = mpsc::unbounded_channel();
                 let conn = Conn::new(tx);
                 let side = Arc::new(TraySide::default());
+                // 被控端在 SYSTEM 会话 0 看不到登录用户的剪贴板：由托盘盯着序号变化，把文本快照推过去。
+                let watch_conn = conn.clone();
+                let watch = tauri::async_runtime::spawn(async move {
+                    let mut seq = 0u32;
+                    loop {
+                        let now = crate::clipboard::sequence();
+                        if now != seq {
+                            seq = now;
+                            let text = tokio::task::spawn_blocking(crate::clipboard::get_text)
+                                .await
+                                .ok()
+                                .and_then(|r| r.ok())
+                                .filter(|t| !t.is_empty());
+                            if !watch_conn.send(Msg::LocalText { seq, text }, Vec::new()) {
+                                break;
+                            }
+                        }
+                        tokio::time::sleep(Duration::from_millis(150)).await;
+                    }
+                });
                 let c = conn.clone();
                 pump(pipe, conn, rx, move |f| from_agent(&c, &side, f)).await;
+                watch.abort();
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
@@ -711,6 +788,13 @@ fn from_agent(conn: &Arc<Conn>, side: &Arc<TraySide>, f: Frame) {
                     Err(e) => (Vec::new(), Some(e.to_string())),
                 };
                 conn.send(Msg::Copied { req, paths, error }, Vec::new())
+            });
+        }
+        Msg::SetText { req, text } => {
+            let conn = conn.clone();
+            tokio::task::spawn_blocking(move || {
+                let error = crate::clipboard::set_text(&text).err().map(|e| e.to_string());
+                conn.send(Msg::TextSet { req, error }, Vec::new());
             });
         }
         Msg::Local { req, id, paths } => {

@@ -196,7 +196,8 @@ impl Plan {
         if !f.virtual_connected || f.virtual_connected_count < want {
             return Step::Wait;
         }
-        if f.virtual_active_count < want || f.physical_active {
+        // 多了也要收回来：残留的额外虚拟屏不能因为“数量已经够”就一直留在桌面上。
+        if f.virtual_active_count != want || f.physical_active {
             self.isolated = true;
             return Step::Isolate;
         }
@@ -679,6 +680,13 @@ mod tests {
         assert_eq!(p.step(ALWAYS, &pending, t0), Step::Wait);
         assert_eq!(p.step(ALWAYS, &facts(true, true, true), t0), Step::Isolate);
         assert_eq!(p.step(ALWAYS, &facts(true, true, false), t0), Step::Idle);
+        // 驱动里残留了第二块虚拟屏（例如之前新建过、后来设置变回 1 块）：要收回一块。
+        let extra_virtual = Facts {
+            virtual_connected_count: 2,
+            virtual_active_count: 2,
+            ..facts(true, true, false)
+        };
+        assert_eq!(p.step(ALWAYS, &extra_virtual, t0), Step::Isolate);
     }
 
     #[test]

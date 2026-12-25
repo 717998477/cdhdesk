@@ -83,12 +83,14 @@ pub(super) fn elevated() -> bool {
     }
 }
 
-/// 记下的是 Airhand 装的这个设备
+/// 记下的是 Airhand 装的这个设备。固定实例 ID 本身也能认出是 Airhand 建的设备：
+/// 旧安装包偶尔在写 `Instance` 之前就因为停用设备失败而退出，留下设备却没留下记录。
 fn recorded() -> bool {
-    RegKey::predef(HKEY_LOCAL_MACHINE)
+    let value = RegKey::predef(HKEY_LOCAL_MACHINE)
         .open_subkey_with_flags(RECORD, KEY_READ)
         .and_then(|k| k.get_value::<String, _>("Instance"))
-        .is_ok_and(|i| i.eq_ignore_ascii_case(INSTANCE))
+        .is_ok_and(|i| i.eq_ignore_ascii_case(INSTANCE));
+    value || devnode().is_some()
 }
 
 /// 设备节点（不在时为 `None`）
@@ -492,11 +494,14 @@ pub fn install(inf: &Path) -> Result<Installed> {
             return Err(e).context("installing the virtual display driver");
         }
     }
-    set_enabled(false)?;
+    // 设备和驱动已经装上了，先把安装记录写好；停用失败也要让服务能接管，不能留下半装状态。
     let (record, _) = RegKey::predef(HKEY_LOCAL_MACHINE)
         .create_subkey(RECORD)
         .context("recording the virtual display")?;
     record.set_value("Instance", &INSTANCE)?;
+    if let Err(e) = set_enabled(false) {
+        warn!("can't disable the virtual display after installing the driver: {e:#}");
+    }
     if reboot.as_bool() {
         warn!("Windows needs a restart to finish installing the virtual display driver");
     }

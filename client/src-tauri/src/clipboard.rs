@@ -29,8 +29,12 @@ pub const POLL: Duration = airhand_link::controller::CLIPBOARD_POLL;
 
 pub fn sequence() -> u32 {
     #[cfg(windows)]
-    unsafe {
-        windows::Win32::System::DataExchange::GetClipboardSequenceNumber()
+    {
+        // 服务里的被控端在 SYSTEM 会话 0，看到的是另一个空剪贴板；用托盘推来的登录用户剪贴板快照。
+        if crate::winsvc::is_agent() {
+            return crate::winsvc::clip::clipboard_state().0;
+        }
+        unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() }
     }
     #[cfg(target_os = "linux")]
     {
@@ -69,10 +73,20 @@ fn with_clipboard<T>(
 }
 
 pub fn get_text() -> Result<String, arboard::Error> {
+    #[cfg(windows)]
+    if crate::winsvc::is_agent() {
+        let (_, text) = crate::winsvc::clip::clipboard_state();
+        return text.ok_or(arboard::Error::ContentNotAvailable);
+    }
     with_clipboard(|c| c.get_text())
 }
 
 pub fn set_text(text: &str) -> Result<(), arboard::Error> {
+    #[cfg(windows)]
+    if crate::winsvc::is_agent() {
+        // 写入 SYSTEM 会话 0 的剪贴板，资源管理器/记事本看不到，必须经托盘放进登录用户的剪贴板。
+        return crate::winsvc::clip::set_text(text);
+    }
     with_clipboard(|c| c.set_text(text))
 }
 
