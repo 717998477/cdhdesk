@@ -366,9 +366,12 @@ pub enum HostMsg {
         #[n(0)]
         generation: u32,
     },
-    /// Windows 被控端：当前额外新建的虚拟屏数量（不含物理屏），以及本会话最多允许的数量。
-    /// `max = 0` 表示当前不能新建虚拟屏（不是 Windows、没有虚拟显示驱动、正在防窥或扩展屏独占）。
+    /// 普通桌面可主动创建一组虚拟屏。旧控制端跳过此消息，仍可使用原来的单屏设置。
+    /// 我们的分支给 Disk 占了 21、后面的变体顺延，所以用 33。
     #[n(33)]
+    VirtualLayout(#[n(0)] Option<VirtualLayoutStatus>),
+    /// 旧控制端（本分支 Android 端）兼容：当前额外新建的虚拟屏数量，以及本会话最多允许的数量。
+    #[n(34)]
     VirtualDisplays {
         #[n(0)]
         count: u8,
@@ -446,6 +449,39 @@ pub struct VirtualDisplayStatus {
     pub height: u32,
     #[n(4)]
     pub scale: u16,
+}
+
+/// 显式创建的屏幕按列表顺序向外排列。没有本机屏时，第一块为主屏。
+#[derive(Encode, Decode, Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VirtualMonitor {
+    #[n(0)]
+    pub settings: VirtualDisplaySettings,
+    #[n(1)]
+    pub position: crate::handshake::ExtensionPosition,
+}
+
+/// 空列表恢复自动补屏。限制整组的像素数，不能把单块 8K 的预算乘以屏幕数量。
+pub fn valid_virtual_layout(monitors: &[VirtualMonitor]) -> bool {
+    monitors.len() <= crate::MAX_STREAMS as usize
+        && monitors
+            .iter()
+            .all(|m| m.settings.valid() && m.settings.width != 0 && !m.settings.follow)
+        && monitors
+            .iter()
+            .map(|m| m.settings.width * m.settings.height)
+            .sum::<u32>()
+            <= 8192 * 4320
+}
+
+#[derive(Encode, Decode, Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct VirtualLayoutStatus {
+    #[n(0)]
+    pub monitors: Vec<VirtualMonitor>,
+    #[n(1)]
+    pub state: VirtualDisplayState,
+    /// 与请求同序。尚未应用、无法确认独立输出时留空。
+    #[n(2)]
+    pub actual: Vec<VirtualDisplayStatus>,
 }
 
 open_enum! {
@@ -683,6 +719,7 @@ impl HostMsg {
             | HostMsg::HostMute { .. }
             | HostMsg::ViewOnly { .. }
             | HostMsg::VirtualDisplay(_)
+            | HostMsg::VirtualLayout(_)
             | HostMsg::VirtualDisplays { .. }
             | HostMsg::Extension { .. }
             | HostMsg::Gamepad { .. }
@@ -1172,8 +1209,11 @@ pub enum ControllerMsg {
     /// 只在独占的独立扩展屏报告了位置后发送。不会移动物理屏。
     #[n(23)]
     PositionExtension(#[n(0)] crate::handshake::ExtensionPosition),
-    /// 仅收到 [`HostMsg::VirtualDisplays`] 且 `max > 0` 后发送：额外新建的虚拟屏数量（0 表示移除这些额外虚拟屏）。
+    /// 只在收到 VirtualLayout 能力后发。整体替换本轮布局，不改变防窥开关。
     #[n(30)]
+    VirtualLayout(#[n(0)] Vec<VirtualMonitor>),
+    /// 旧控制端（本分支 Android 端）兼容：额外新建的虚拟屏数量（0 表示移除）。
+    #[n(31)]
     VirtualDisplays {
         #[n(0)]
         count: u8,
@@ -1204,8 +1244,9 @@ impl ControllerMsg {
             | Self::Extend { .. }
             | Self::OrientExtension { .. }
             | Self::PositionExtension(_)
-            | Self::VirtualDisplays { .. }
             | Self::VirtualDisplay(_)
+            | Self::VirtualLayout(_)
+            | Self::VirtualDisplays { .. }
             | Self::Terminal(_) => SessionLane::Control,
         }
     }

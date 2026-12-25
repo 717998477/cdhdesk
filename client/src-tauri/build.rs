@@ -12,6 +12,11 @@ fn main() {
         // 这个函数来自 winfsp 的 build script 库，只有 Windows 上编译这份 build script 时才有（CI 是 windows-latest）
         #[cfg(windows)]
         winfsp::build::winfsp_link_delayload();
+        // WebView2 全屏测试也要链接 tauri-build 生成的 resource.lib（Common Controls v6）。
+        println!(
+            "cargo:rustc-link-search=native={}",
+            std::env::var("OUT_DIR").unwrap()
+        );
     }
     let mic = "src/host/mic";
     match std::env::var("CARGO_CFG_TARGET_OS").as_deref() {

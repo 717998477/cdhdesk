@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use airhand_proto::session::{
     VirtualDisplaySettings as Settings, VirtualDisplayState as State,
-    VirtualDisplayStatus as Status,
+    VirtualDisplayStatus as Status, VirtualLayoutStatus, VirtualMonitor,
 };
 use tracing::{info, warn};
 
@@ -60,7 +60,9 @@ fn run() {
     // 这次启用之后已经把虚拟显示器换成了 `mode`
     let mut mode_set = false;
     // 驱动只在启用时读配置。快速换分辨率重连时，上一块虚拟屏可能还没撤掉。
-    let mut configured: Option<(Mode, usize)> = None;
+    let mut configured: Option<device::Profile> = None;
+    let mut layout_wait = None;
+    let mut had_local = false;
     loop {
         let now = Instant::now();
         let (
@@ -73,17 +75,34 @@ fn run() {
             live,
             settings,
             applied,
-            extra_displays,
+            manual,
         ) = {
-            let w = HUB.wants.lock().unwrap();
-            let extra = w.extra_displays;
+            let mut w = HUB.wants.lock().unwrap();
+            if !w.privacy(now)
+                && w.controls
+                    .layout
+                    .as_ref()
+                    .is_some_and(|s| s.monitors.is_empty())
+            {
+                w.controls.layout = None;
+                bump();
+            }
+            let manual = w.controls.layout.clone();
+            // 总是使用虚拟显示器时也要保留手动布局请求的屏幕数量（第一块算主虚拟屏）。
+            let extra = manual
+                .as_ref()
+                .filter(|s| !s.monitors.is_empty() && s.state != State::Failed)
+                .map_or(0, |s| s.monitors.len().saturating_sub(1));
             let wants = Wants {
                 privacy: w.privacy(now) && !w.active_saver,
-                extend: w.extending() || extra > 0,
+                extend: w.extending(),
+                layout: manual
+                    .as_ref()
+                    .is_some_and(|s| !s.monitors.is_empty() && s.state != State::Failed),
                 sessions: w.sessions(now),
                 always: w.always,
                 capture: w.capture(now),
-                extra: usize::from(extra),
+                extra,
             };
             let settings = w.controls.settings(wants.extend);
             let applied = w.controls.result.is_some_and(|(ext, result)| {
@@ -98,14 +117,24 @@ fn run() {
                 w.placement_pending,
                 w.wants_saver(now),
                 w.usable,
-                !w.sessions.is_empty(),
+                // 只剩观看者或普通桌面正等重连时，保留已有布局，不继续建屏。
+                if manual.is_some() {
+                    !w.controls.desktops.is_empty()
+                } else {
+                    !w.sessions.is_empty()
+                },
                 settings,
                 applied,
-                extra,
+                manual,
             )
         };
         // 要退出了：什么都不要了，恢复原样
         let mut wants = if stopping { Wants::default() } else { wants };
+        let requested = manual.as_ref().filter(|_| wants.layout);
+        let monitors = requested.map_or(&[][..], |s| s.monitors.as_slice());
+        if requested.is_none() || !live {
+            layout_wait = None;
+        }
         if !wants.privacy || !usable {
             blocker = None;
         }
@@ -151,16 +180,8 @@ fn run() {
         // 断线重连只保留已有的补屏。恢复过程中最后一个会话走了就不用再启用。
         if !live && enabled == Some(false) {
             wants.sessions = false;
+            wants.layout = false;
         }
-        // 重建虚拟屏没有完成前，即使会话报告了 GDI/远程伪桌面、CCD 还残留物理路径，
-        // 甚至 CCD 查询失败，也要在设备确实停用后按退避节奏重新启用，避免永久黑屏。
-        if rebuilding_at.is_some() && (!live || wants.privacy || wants.extend) {
-            rebuilding_at = None;
-        }
-        let rebuild_now = enabled == Some(false)
-            && live
-            && rebuilding_at
-                .is_some_and(|t| now.saturating_duration_since(t) >= Duration::from_secs(1));
         let facts = match state.and_then(topology::facts) {
             Ok(f) => {
                 look_failures = 0;
@@ -185,6 +206,26 @@ fn run() {
         if wants.capture == Capture::Empty && !still_empty() {
             continue;
         }
+        if let Some(request) = requested
+            && live
+            && (request.state == State::Applying
+                || facts
+                    .as_ref()
+                    .is_none_or(|f| !f.enabled || !f.virtual_connected))
+            && layout_timed_out(&mut layout_wait, now)
+        {
+            finish_layout(request, State::Failed, vec![]);
+            continue;
+        }
+        // 重建虚拟屏没有完成前，即使会话报告了 GDI/远程伪桌面、CCD 还残留物理路径，
+        // 甚至 CCD 查询失败，也要在设备确实停用后按退避节奏重新启用，避免永久黑屏。
+        if rebuilding_at.is_some() && (!live || wants.privacy || wants.extend) {
+            rebuilding_at = None;
+        }
+        let rebuild_now = enabled == Some(false)
+            && live
+            && rebuilding_at
+                .is_some_and(|t| now.saturating_duration_since(t) >= Duration::from_secs(1));
         let mut step = if rebuild_now {
             plan.rebuild_enable(now)
         } else if let Some(f) = &facts {
@@ -211,35 +252,20 @@ fn run() {
         {
             mode = m;
             primary_scale = scale;
-        } else if !physical
-            && let Some((width, height)) = facts.as_ref().and_then(|f| {
-                f.virtual_mode
-                    .filter(|_| f.virtual_active_count > 0)
-                    .map(|(w, h, _)| (w, h))
-            })
-        {
-            // 只有虚拟屏时（防窥/始终使用虚拟显示器）沿用虚拟屏当前尺寸，
-            // 新增额外虚拟屏时不要退回默认 1920×1080 把主虚拟屏分辨率改掉。
-            mode = Mode {
-                width,
-                height,
-                hz: super::VIRTUAL_HZ,
-            };
         }
-        let target_count = 1 + usize::from(extra_displays);
-        // 只有独立扩展屏通过握手指定宽高。额外虚拟屏沿用主屏大小；旧桌面的选择不会开启防窥或改变本机分辨率。
+        // 只有独立扩展屏通过握手指定宽高。普通桌面的选择不会开启防窥或改变本机分辨率。
         let size = layout.map(|l| l.size);
-        let target = if wants.extend && physical {
+        let target = if let Some(first) = monitors.first() {
+            Mode {
+                width: first.settings.width,
+                height: first.settings.height,
+                hz: super::VIRTUAL_HZ,
+            }
+        } else if wants.extend && physical {
             size.map_or_else(
-                || {
-                    if extra_displays > 0 {
-                        Mode {
-                            hz: super::VIRTUAL_HZ,
-                            ..mode
-                        }
-                    } else {
-                        Mode::default()
-                    }
+                || Mode {
+                    hz: super::VIRTUAL_HZ,
+                    ..Mode::default()
                 },
                 |s| Mode {
                     width: s.width,
@@ -254,32 +280,40 @@ fn run() {
                 hz: super::VIRTUAL_HZ,
             }
         } else {
-            // 虚拟显示器自己跑满 120 Hz，不跟着 60 Hz 的物理屏
             Mode {
                 hz: super::VIRTUAL_HZ,
                 ..mode
             }
         };
-        // 新增虚拟屏数量变化时必须重启驱动让它重新读取 <count>。始终使用虚拟显示器时
-        // 桌面本来就已经只留虚拟屏（plan.isolated 为真），不能因此跳过数量重配。
-        let count_mismatch = configured.is_some_and(|(_, count)| count != target_count);
-        let reload = enabled == Some(true)
-            && !wants.privacy
-            && configured != Some((target, target_count))
-            && ((wants.extend && (!plan.isolated || wants.always))
-                || (wants.always && (extra_displays > 0 || count_mismatch)));
-        if reload {
+        let reload = wants.extend
+            && size.is_some()
+            && physical
+            && enabled == Some(true)
+            && !plan.isolated
+            && configured.as_ref().map(|p| p.mode) != Some(target);
+        // 不把手动创建的屏当成临时补屏。撤销布局或变更驱动输出数量时只重建一次；
+        // 隔离期间已有的输出只允许原地调整，绝不在这里停用设备。
+        let change = layout_change(
+            configured.as_ref(),
+            monitors,
+            plan.isolated || wants.privacy,
+        );
+        let rebuild = enabled == Some(true)
+            && (live || requested.is_none())
+            && change == LayoutChange::Restart;
+        if rebuild {
+            step = plan.disable(now);
+        }
+        if reload && !rebuild {
             // 只对已经独立的扩展屏原地切换，失败时仍可按新尺寸重建设备。
             if step == Step::Idle
                 && facts.as_ref().is_some_and(|f| f.extended)
-                && configured.is_some_and(|(old, count)| {
-                    count == target_count
-                        && old.width == target.height
-                        && old.height == target.width
-                })
+                && let Some(old) = configured.as_mut()
+                && old.mode.width == target.height
+                && old.mode.height == target.width
                 && topology::apply_mode(target).is_ok()
             {
-                configured = Some((target, target_count));
+                old.mode = target;
                 mode_set = false;
                 bump();
                 continue;
@@ -288,6 +322,57 @@ fn run() {
         }
         if step == Step::Idle
             && live
+            && let Some(request) = requested
+        {
+            let apply = !mode_set || request.state == State::Applying;
+            if change == LayoutChange::Defer {
+                finish_layout(request, State::Deferred, vec![]);
+                mode_set = true;
+                layout_wait = None;
+            } else {
+                if apply && !layout_is_current(&manual) {
+                    continue;
+                }
+                // Windows 有时为新的显示器组合记着“仅虚拟屏”。不能将其当成扩展成功。
+                let lost_local = had_local
+                    && !plan.isolated
+                    && !physical
+                    && facts
+                        .as_ref()
+                        .is_some_and(|f| !f.physical_connected.is_empty());
+                let result = if lost_local && apply {
+                    Err(anyhow::anyhow!(
+                        "local display disappeared while adding virtual displays"
+                    ))
+                } else {
+                    topology::sync_layout(request, apply, plan.isolated, primary_scale)
+                };
+                match result {
+                    Ok(actual) => {
+                        layout_wait = None;
+                        let state = if actual.iter().any(|d| d.state == State::ScaleFailed) {
+                            State::ScaleFailed
+                        } else {
+                            State::Ready
+                        };
+                        finish_layout(request, state, actual);
+                        mode_set = true;
+                    }
+                    Err(e) => {
+                        if layout_timed_out(&mut layout_wait, now) {
+                            warn!("can't configure virtual displays: {e:#}");
+                            finish_layout(request, State::Failed, vec![]);
+                        } else {
+                            // Windows 逐个报告输出；拓扑变化后也可能需要重新拆开镜像。
+                            mode_set = false;
+                        }
+                    }
+                }
+            }
+        }
+        if step == Step::Idle
+            && live
+            && manual.is_none()
             && mode_set
             && applied
             && let Some(actual) = facts.as_ref().and_then(|f| f.virtual_mode)
@@ -297,6 +382,7 @@ fn run() {
         }
         if step == Step::Idle
             && live
+            && manual.is_none()
             && (!mode_set || !applied)
             && let Some(f) = &facts
             && f.virtual_active
@@ -304,8 +390,8 @@ fn run() {
         {
             let changed = topology::apply_mode(target);
             let unregistered = settings.width != 0
-                && !configured.is_some_and(|(base, _)| {
-                    device::modes(base, Some(mode))
+                && !configured.as_ref().is_some_and(|base| {
+                    device::modes(base.mode, base.primary)
                         .any(|size| size == (target.width, target.height))
                 });
             // 驱动只在启用时读模式表。无屏补屏可为新尺寸重建一次；隔离时
@@ -331,22 +417,15 @@ fn run() {
                 };
                 let result = scale_and_read(settings, primary_scale, state);
                 let mut w = HUB.wants.lock().unwrap();
-                if settings == w.controls.settings(wants.extend) && wants.extend == w.extending() {
+                if w.controls.layout.is_none()
+                    && settings == w.controls.settings(wants.extend)
+                    && wants.extend == w.extending()
+                {
                     w.controls.result = Some((wants.extend, result));
                     mode_set = true;
                     bump();
                 }
             }
-        }
-        if wants.extend
-            && physical
-            && enabled == Some(true)
-            && step == Step::Idle
-            && facts.as_ref().is_some_and(|f| {
-                f.virtual_connected_count >= target_count && f.virtual_active_count < target_count
-            })
-        {
-            step = Step::Extend;
         }
         if step == Step::Idle
             && wants.extend
@@ -368,21 +447,10 @@ fn run() {
             Step::Wait => {
                 // 不是这里启用的（进程启动之前就启用着）：从现在算起
                 let since = *enabled_at.get_or_insert(now);
-                if now.duration_since(since) > APPEAR {
+                if wants.privacy && now.duration_since(since) > APPEAR {
                     // 看得出是没出来，还是出来了没认出来（#50）
                     info!("displays: {}", topology::describe());
-                    if wants.privacy {
-                        fail("the virtual display didn't show up".into());
-                    } else if extra_displays > 0 {
-                        // 驱动没启动、签名/设备异常或被别的虚拟屏软件占用时，启用接口仍可能返回成功。
-                        // 不能一直让控制端显示“已新建 3/3”却一块屏都没有：把请求退回 0，界面恢复可重试。
-                        warn!(
-                            extra_displays,
-                            "extra virtual displays didn't show up; dropping the request"
-                        );
-                        HUB.wants.lock().unwrap().extra_displays = 0;
-                        bump();
-                    }
+                    fail("the virtual display didn't show up".into());
                 }
             }
             Step::Enable => {
@@ -396,23 +464,34 @@ fn run() {
                     continue;
                 }
                 info!(?target, gpu, capture = ?wants.capture, ?facts, "enabling the virtual display");
-                if let Err(e) = device::write_settings(target, &gpu, Some(mode), target_count) {
-                    warn!("{e:#}");
+                let profile = device::Profile {
+                    mode: target,
+                    primary: Some(mode),
+                    layout: monitors.to_vec(),
+                };
+                // 不能用上次的文件启用设备：其中可能是另一组输出。
+                if !layout_is_current(&manual) {
+                    continue;
                 }
-                let result = device::set_enabled(true);
+                let result =
+                    device::write_settings(&profile, &gpu).and_then(|_| device::set_enabled(true));
                 if !wants.privacy && !wants.extend {
                     plan.fill_attempted(Instant::now());
                 }
                 match result {
                     Ok(()) => {
                         enabled_at = Some(Instant::now());
-                        configured = Some((target, target_count));
-                        mode_set = false;
+                        configured = Some(profile);
+                        had_local = physical;
                         rebuilding_at = None;
+                        mode_set = false;
                         bump();
                     }
                     Err(e) => {
                         warn!("{e:#}");
+                        if let Some(request) = requested {
+                            finish_layout(request, State::Failed, vec![]);
+                        }
                         if wants.privacy {
                             fail(crate::host::capture::wire_detail(&e));
                         } else if wants.extend {
@@ -422,7 +501,14 @@ fn run() {
                 }
             }
             Step::Disable => {
-                if wants.extend && !reload {
+                if !stopping {
+                    let w = HUB.wants.lock().unwrap();
+                    if (w.privacy(Instant::now()) && !w.active_saver) || w.controls.layout != manual
+                    {
+                        continue;
+                    }
+                }
+                if wants.extend && !reload && !rebuild {
                     // 本机屏已不在桌面，交回补屏逻辑，避免扩展反复启用设备
                     super::fail_extension();
                 }
@@ -445,16 +531,13 @@ fn run() {
             Step::Backoff => {}
             Step::Extend => {
                 // Windows 可能记着“复制”或“断开此显示器”，不能只看驱动是否已启用
-                match topology::extend(
-                    layout.unwrap_or(ExtensionLayout {
-                        size: ExtensionResolution {
-                            width: target.width,
-                            height: target.height,
-                        },
-                        position: Default::default(),
-                    }),
-                    target_count,
-                ) {
+                match topology::extend(layout.unwrap_or(ExtensionLayout {
+                    size: ExtensionResolution {
+                        width: target.width,
+                        height: target.height,
+                    },
+                    position: Default::default(),
+                })) {
                     Ok(()) => {
                         mode_set = false;
                         bump();
@@ -468,7 +551,7 @@ fn run() {
                 device::set_isolated(true);
                 // 连着好几次都没改成（报错，或者改完了 Windows 又把本机的显示器放回了桌面）：算失败
                 failures += 1;
-                let r = topology::isolate(target_count, (target.width, target.height));
+                let r = topology::isolate();
                 if r.is_ok() {
                     plan.isolated = true;
                     mode_set = false;
@@ -499,7 +582,7 @@ fn run() {
                     info!(
                         "the local display was unplugged but is still on the desktop, leaving only the virtual display"
                     );
-                    topology::isolate(target_count, (target.width, target.height))
+                    topology::isolate()
                 };
                 match result {
                     Ok(()) => {
@@ -564,7 +647,65 @@ fn may_rebuild(settings: Settings) -> bool {
         && !w.privacy(Instant::now())
         && !w.extending()
         && w.controls.desktops.len() == 1
+        && w.controls.layout.is_none()
         && w.controls.desktop == settings
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum LayoutChange {
+    InPlace,
+    Restart,
+    Defer,
+}
+
+/// 驱动输出和活动路径不同：隔离期间可少用几路，不能为了增屏或增加模式而停用驱动。
+fn layout_change(
+    profile: Option<&device::Profile>,
+    monitors: &[VirtualMonitor],
+    protected: bool,
+) -> LayoutChange {
+    let supports = profile.is_some_and(|p| p.supports(monitors));
+    if protected {
+        return if monitors.is_empty() || supports {
+            LayoutChange::InPlace
+        } else {
+            LayoutChange::Defer
+        };
+    }
+    let restart = if monitors.is_empty() {
+        profile.is_some_and(|p| !p.layout.is_empty())
+    } else {
+        !supports || profile.is_some_and(|p| p.layout.len().max(1) != monitors.len())
+    };
+    if restart {
+        LayoutChange::Restart
+    } else {
+        LayoutChange::InPlace
+    }
+}
+
+fn layout_timed_out(since: &mut Option<Instant>, now: Instant) -> bool {
+    now.saturating_duration_since(*since.get_or_insert(now)) >= APPEAR
+}
+
+fn layout_is_current(layout: &Option<VirtualLayoutStatus>) -> bool {
+    let w = HUB.wants.lock().unwrap();
+    !w.stopping && &w.controls.layout == layout && !w.wants_saver(Instant::now())
+}
+
+fn finish_layout(request: &VirtualLayoutStatus, state: State, actual: Vec<Status>) {
+    if (request.state, &request.actual) == (state, &actual) {
+        return;
+    }
+    let mut w = HUB.wants.lock().unwrap();
+    // 不能把耗时的 CCD 操作结果写到刚换过的请求上。
+    if let Some(status) = &mut w.controls.layout
+        && status == request
+    {
+        status.state = state;
+        status.actual = actual;
+        bump();
+    }
 }
 
 /// 即使 Windows 不支持逐屏 DPI 也不能让防窥失败。实际百分比与请求分开报告，
@@ -652,5 +793,43 @@ pub(super) fn recover() {
             warn!("{e:#}");
         }
         device::set_isolated(false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_restart_for_unsupported_layouts_outside_isolation() {
+        use LayoutChange::*;
+        let monitor = |width, height| VirtualMonitor {
+            settings: Settings {
+                width,
+                height,
+                ..Default::default()
+            },
+            position: Default::default(),
+        };
+        let a = monitor(1920, 1080);
+        let b = monitor(1220, 2450);
+        let profile = device::Profile {
+            mode: Mode::default(),
+            primary: None,
+            layout: vec![a, b],
+        };
+        let change = |monitors: &[VirtualMonitor], isolated| {
+            layout_change(Some(&profile), monitors, isolated)
+        };
+        assert_eq!(change(&[a, monitor(2450, 1220)], false), InPlace);
+        assert_eq!(change(&[a], false), Restart);
+        assert_eq!(change(&[a], true), InPlace);
+        assert_eq!(change(&[], false), Restart);
+        assert_eq!(change(&[], true), InPlace);
+        for monitors in [&[a, b, a][..], &[a, monitor(1234, 567)]] {
+            assert_eq!(change(monitors, false), Restart);
+            assert_eq!(change(monitors, true), Defer);
+            assert_eq!(layout_change(None, monitors, true), Defer);
+        }
     }
 }

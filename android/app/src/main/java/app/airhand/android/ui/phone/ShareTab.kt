@@ -421,7 +421,11 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
         )
     }
     if (showA11yGuide) {
-        AccessibilityGuide(onDismiss = { showA11yGuide = false })
+        AccessibilityGuide(
+            title = stringResource(R.string.a11y_guide_title),
+            steps = stringResource(R.string.a11y_guide_steps),
+            onDismiss = { showA11yGuide = false },
+        )
     }
 }
 
@@ -585,15 +589,20 @@ private fun PermissionRow(
 
 /** 开启无障碍服务的引导（包括 Android 13 起侧载应用要先"允许受限制的设置"） */
 @Composable
-private fun AccessibilityGuide(onDismiss: () -> Unit) {
+internal fun AccessibilityGuide(
+    title: String,
+    steps: String,
+    onDismiss: () -> Unit,
+    onOpenSettings: () -> Unit = {},
+) {
     val ctx = LocalContext.current
     AlertDialog(
         onDismissRequest = onDismiss,
         icon = { Icon(Icons.Outlined.TouchApp, null) },
-        title = { Text(stringResource(R.string.a11y_guide_title)) },
+        title = { Text(title) },
         text = {
-            Column {
-                Text(stringResource(R.string.a11y_guide_steps))
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(steps)
                 if (Build.VERSION.SDK_INT >= 33) {
                     Spacer(Modifier.height(12.dp))
                     Text(
@@ -608,6 +617,7 @@ private fun AccessibilityGuide(onDismiss: () -> Unit) {
             TextButton(onClick = {
                 onDismiss()
                 runCatching { ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                    .onSuccess { onOpenSettings() }
             }) { Text(stringResource(R.string.open_settings)) }
         },
         dismissButton = {

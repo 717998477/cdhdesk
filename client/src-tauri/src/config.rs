@@ -194,8 +194,8 @@ pub struct Settings {
     pub language: Option<Lang>,
     /// 主窗口的外观（`theme`）：跟随系统 / 浅色 / 深色（默认）。模板里没有它：在主窗口的设置里切换时写入（[`save_theme`]）
     pub theme: crate::theme::Theme,
-    /// 控制端在远程画面上自行绘制光标，默认用系统指针。
-    pub software_cursor: bool,
+    /// 控制端光标的手动覆盖。未指定时只在 Windows 桌面客户端全屏时自行绘制。
+    pub software_cursor: Option<bool>,
     /// 新会话是否在控制端播放远程声音，与被控端扬声器静音无关。
     pub play_remote_sound: bool,
     /// Windows 被控端是否接入虚拟 USB 键鼠。关闭时只用 SendInput，不影响手柄和麦克风。
@@ -290,7 +290,7 @@ impl Default for Settings {
             autostart: true,
             language: None,
             theme: crate::theme::Theme::default(),
-            software_cursor: false,
+            software_cursor: None,
             play_remote_sound: true,
             #[cfg(windows)]
             usb_keyboard_mouse: true,
@@ -569,9 +569,7 @@ fn parse(text: &str) -> Result<Settings> {
             }
         }
     }
-    if let Some(on) = doc.get("software_cursor").and_then(Item::as_bool) {
-        s.software_cursor = on;
-    }
+    s.software_cursor = doc.get("software_cursor").and_then(Item::as_bool);
     if let Some(on) = doc.get("play_remote_sound").and_then(Item::as_bool) {
         s.play_remote_sound = on;
     }
@@ -1641,18 +1639,11 @@ fn theme_note() -> String {
     )
 }
 
-pub fn save_software_cursor(on: bool) -> Result<()> {
-    edit(|doc| {
-        put_software_cursor(doc, on);
-        Ok(())
-    })
-}
-
 fn put_software_cursor(doc: &mut DocumentMut, on: bool) {
     put_setting(doc, "software_cursor", toml_edit::value(on), || {
         tr!(
-            "# 控制端用软件光标代替系统指针（鼠标菜单，默认关闭）\n",
-            "# Draw a software cursor instead of the system pointer on the controller (Mouse menu, off by default)\n"
+            "# 控制端光标：true 软件绘制，false 系统指针。删除本项恢复自动（仅 Windows 全屏时软件绘制）\n",
+            "# Controller cursor: true for software, false for system. Omit for automatic (software only in fullscreen on Windows)\n"
         )
     });
 }
@@ -3107,6 +3098,7 @@ mod tests {
             auto_privacy: true,
             auto_host_mute: true,
             view_style: Some(crate::devices::ViewStyle::Native { percent: 75 }),
+            virtual_layout: vec![],
             virtual_display: Some(airhand_proto::session::VirtualDisplaySettings {
                 scale: 125,
                 ..Default::default()
@@ -3221,15 +3213,15 @@ mod tests {
     }
 
     #[test]
-    fn software_cursor_is_opt_in_and_survives_regeneration() {
+    fn software_cursor_defaults_to_auto_and_preserves_explicit_overrides() {
         let mut doc = regenerate(None).unwrap();
-        assert!(!parse(&doc.to_string()).unwrap().software_cursor);
-        assert!(!parse("software_cursor = 1").unwrap().software_cursor);
-        put_software_cursor(&mut doc, true);
-        let mut again = regenerate(Some(&doc.to_string())).unwrap();
-        assert!(parse(&again.to_string()).unwrap().software_cursor);
-        put_software_cursor(&mut again, false);
-        assert!(!parse(&again.to_string()).unwrap().software_cursor);
+        assert_eq!(parse(&doc.to_string()).unwrap().software_cursor, None);
+        assert_eq!(parse("software_cursor = 1").unwrap().software_cursor, None);
+        for on in [true, false] {
+            put_software_cursor(&mut doc, on);
+            doc = regenerate(Some(&doc.to_string())).unwrap();
+            assert_eq!(parse(&doc.to_string()).unwrap().software_cursor, Some(on));
+        }
     }
 
     #[test]

@@ -12,8 +12,11 @@
 
 mod dpi;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
+use airhand_proto::session::{
+    VirtualDisplayState, VirtualDisplayStatus, VirtualLayoutStatus, VirtualMonitor,
+};
 use anyhow::{Context, Result, ensure};
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
     CM_Get_Parent, CM_LOCATE_DEVNODE_NORMAL, CM_Locate_DevNodeW, CR_NO_SUCH_DEVNODE, CR_SUCCESS,
@@ -254,10 +257,11 @@ pub(super) fn facts(enabled: bool) -> Result<Facts> {
             f.virtual_active |= active(p);
             // 按输出（显示器）计数，不按 source 计数：QDC_ALL_PATHS 会为同一个输出列出多个
             // source 组合，而有些驱动在虚拟屏尚未激活时给所有输出填同一个 source。
-            if available && connected_targets.insert(target(p)) {
+            let t = target(p);
+            if available && connected_targets.insert(t) {
                 f.virtual_connected_count += 1;
             }
-            if active(p) && active_targets.insert(target(p)) {
+            if active(p) && active_targets.insert(t) {
                 f.virtual_active_count += 1;
             }
             if active(p)
@@ -334,14 +338,45 @@ fn bounds(cfg: &Config, path: &DISPLAYCONFIG_PATH_INFO) -> Result<Bounds> {
     })
 }
 
-/// 把 `count` 块虚拟屏都接到桌面上：保留本机所有活动路径、模式和相对位置，
-/// 虚拟屏按 `layout` 依次贴在桌面的同一侧（例如 Right 会一块接一块排在右边）。
+/// 只在虚拟屏未加入桌面、被镜像或成了主屏时使用。保留本机所有活动路径、模式和相对位置，
 /// 不用全局的 SDC_TOPOLOGY_EXTEND（会把用户关掉的其它屏也接上）。
 fn extended_config(
     cfg: &Config,
     displays: &mut Displays,
     layout: ExtensionLayout,
-    count: usize,
+) -> Result<Config> {
+    let c = layout_config(cfg, displays, &[layout], false)?;
+    ensure!(c.paths.len() > 1, "no local display to extend");
+    Ok(c)
+}
+
+/// QDC_ALL_PATHS 为同一输出列出多个候选源。先保留已经独占的活动源；若它挡住了
+/// 后面的输出就回溯换一个，始终不能借用本机屏（包括已镜像的）的源。最多四块。
+fn assign_sources(
+    candidates: &[Vec<DISPLAYCONFIG_PATH_INFO>],
+    paths: &mut Vec<DISPLAYCONFIG_PATH_INFO>,
+) -> bool {
+    let Some((choices, rest)) = candidates.split_first() else {
+        return true;
+    };
+    for p in choices {
+        if paths.iter().any(|q| source(q) == source(p)) {
+            continue;
+        }
+        paths.push(*p);
+        if assign_sources(rest, paths) {
+            return true;
+        }
+        paths.pop();
+    }
+    false
+}
+
+fn layout_config(
+    cfg: &Config,
+    displays: &mut Displays,
+    layouts: &[ExtensionLayout],
+    isolated: bool,
 ) -> Result<Config> {
     let mut paths: Vec<_> = cfg
         .paths
@@ -349,18 +384,43 @@ fn extended_config(
         .copied()
         .filter(|p| active(p) && !displays.is_virtual(p))
         .collect();
-    ensure!(!paths.is_empty(), "no local display to extend");
-    let local_source: Vec<Target> = paths.iter().map(source).collect();
-    let local = paths
+    ensure!(
+        !isolated || paths.is_empty(),
+        "local display returned during isolation"
+    );
+    let mut outputs: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for p in &cfg.paths {
+        if p.targetInfo.targetAvailable.as_bool() && displays.is_virtual(p) {
+            outputs.entry(target(p)).or_default().push(*p);
+        }
+    }
+    // 每次按目标编号给请求分配屏幕，不依赖会跳动的 GDI 显示器编号或 CCD 返回顺序。
+    ensure!(
+        !layouts.is_empty() && outputs.len() >= layouts.len(),
+        "waiting for virtual outputs"
+    );
+    let mut candidates: Vec<_> = outputs.into_values().take(layouts.len()).collect();
+    for choices in &mut candidates {
+        choices.sort_by_key(|p| (!active(p), source(p)));
+    }
+    let mut local = paths
         .iter()
         .map(|p| bounds(cfg, p))
         .collect::<Result<Vec<_>>>()?;
-    let origin = local
+    let (ox, oy) = local
         .iter()
         .find(|b| (b.x, b.y) == (0, 0))
         .or(local.first())
-        .copied()
-        .context("no local display to extend")?;
+        .map_or((0, 0), |b| (b.x, b.y));
+    let translate = |x: i32, y: i32| -> Result<(i32, i32)> {
+        Ok((
+            x.checked_sub(ox).context("invalid x")?,
+            y.checked_sub(oy).context("invalid y")?,
+        ))
+    };
+    for b in &mut local {
+        (b.x, b.y) = translate(b.x, b.y)?;
+    }
     let mut modes = Vec::new();
     // 同一源的几条本机镜像路径仍须共用同一个模式编号
     let mut remap = HashMap::new();
@@ -379,93 +439,32 @@ fn extended_config(
                 .modes
                 .get(*idx as usize)
                 .context("missing display mode")?;
+            if m.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE {
+                let pos = unsafe { &mut m.Anonymous.sourceMode.position };
+                (pos.x, pos.y) = translate(pos.x, pos.y)?;
+            }
             *idx = *remap.entry(*idx).or_insert_with(|| {
-                if m.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE {
-                    let pos = unsafe { &mut m.Anonymous.sourceMode.position };
-                    pos.x -= origin.x;
-                    pos.y -= origin.y;
-                }
                 modes.push(m);
                 modes.len() as u32 - 1
             });
         }
     }
-
-    let want = count.max(1);
-    let mut chosen: Vec<DISPLAYCONFIG_PATH_INFO> = Vec::with_capacity(want);
-    let mut used_sources: HashSet<Target> = local_source.iter().copied().collect();
-    let mut used_targets: HashSet<Target> = HashSet::new();
-    // 按虚拟输出（显示器）收集可用路径；已在桌面上的优先保留，其余按输出编号接上。
-    // 不能简单遍历 QDC_ALL_PATHS 的路径：一个输出会带多个 source 组合，而且部分驱动给
-    // 未激活的虚拟输出都报同一个 source，直接取第一条会只接上一块屏。
-    let mut targets: Vec<(Target, Vec<DISPLAYCONFIG_PATH_INFO>)> = Vec::new();
-    for p in cfg
-        .paths
-        .iter()
-        .filter(|p| displays.is_virtual(p) && p.targetInfo.targetAvailable.as_bool())
-    {
-        let t = target(p);
-        if let Some(pair) = targets.iter_mut().find(|pair| pair.0 == t) {
-            pair.1.push(*p);
+    let n = paths.len();
+    ensure!(
+        assign_sources(&candidates, &mut paths),
+        "no independent virtual display sources"
+    );
+    for (vd, &layout) in paths[n..].iter_mut().zip(layouts) {
+        let (x, y) = if local.is_empty() {
+            (0, 0)
         } else {
-            targets.push((t, vec![*p]));
-        }
-    }
-    targets.sort_by_key(|pair| (!pair.1.iter().any(active), pair.0.1, pair.0.0));
-    let mut next_source_id = 0u32;
-    for (t, paths) in targets {
-        if chosen.len() >= want {
-            break;
-        }
-        if used_targets.contains(&t) {
-            continue;
-        }
-        let found = paths
-            .iter()
-            .find(|p| active(p) && !used_sources.contains(&source(p)))
-            .or_else(|| paths.iter().find(|p| !used_sources.contains(&source(p))));
-        let mut q = if let Some(p) = found {
-            *p
-        } else {
-            // 这个输出没有带空闲 source 的路径：在同一个虚拟显卡上造一个新的 source 编号。
-            let Some(template) = paths.first() else {
-                continue;
-            };
-            let adapter = template.sourceInfo.adapterId;
-            while used_sources
-                .iter()
-                .any(|s| s.0 == luid_key(adapter) && s.1 == next_source_id)
-            {
-                next_source_id += 1;
-            }
-            let mut q = *template;
-            q.sourceInfo.adapterId = adapter;
-            q.sourceInfo.id = next_source_id;
-            q.sourceInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
-            q.targetInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
-            q.flags &= !DISPLAYCONFIG_PATH_ACTIVE;
-            next_source_id += 1;
-            q
+            layout
+                .origin(local.iter().copied())
+                .context("invalid extension position")?
         };
-        if !active(&q) {
-            q.flags |= DISPLAYCONFIG_PATH_ACTIVE;
-            q.sourceInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
-            q.targetInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
-        }
-        used_sources.insert(source(&q));
-        used_targets.insert(target(&q));
-        chosen.push(q);
-    }
-    ensure!(!chosen.is_empty(), "no free source for the virtual display");
-
-    let mut occupied = local;
-    for mut vd in chosen {
-        let (ax, ay) = layout
-            .origin(occupied.iter().copied())
-            .context("invalid extension position")?;
-        occupied.push(Bounds {
-            x: ax,
-            y: ay,
+        local.push(Bounds {
+            x,
+            y,
             width: layout.size.width,
             height: layout.size.height,
         });
@@ -485,65 +484,173 @@ fn extended_config(
                     width: layout.size.width,
                     height: layout.size.height,
                     pixelFormat: DISPLAYCONFIG_PIXELFORMAT_32BPP,
-                    position: POINTL {
-                        x: ax - origin.x,
-                        y: ay - origin.y,
-                    },
+                    position: POINTL { x, y },
                 },
             },
         });
-        paths.push(vd);
     }
     Ok(Config { paths, modes })
 }
 
-/// 已经独立放在桌面上的虚拟屏有几块（不同源、不重叠本机屏、不在主屏位置）。
-fn extended_virtual_count(cfg: &Config, displays: &mut Displays) -> usize {
-    let mut local = Vec::new();
-    for p in &cfg.paths {
-        if active(p)
-            && !displays.is_virtual(p)
-            && let Some(m) = source_mode(cfg, p)
-        {
-            local.push((source(p), (m.position.x, m.position.y)));
-        }
-    }
-    if !local.iter().any(|(_, pos)| *pos == (0, 0)) {
-        return 0;
-    }
-    let mut sources = HashSet::new();
-    let mut positions = HashSet::new();
-    let mut count = 0;
-    for vd in cfg
-        .paths
-        .iter()
-        .filter(|p| active(p) && p.targetInfo.targetAvailable.as_bool() && displays.is_virtual(p))
-    {
-        let Some(m) = source_mode(cfg, vd) else {
-            continue;
-        };
-        let src = source(vd);
-        let pos = (m.position.x, m.position.y);
-        if pos == (0, 0)
-            || local.iter().any(|(s, p)| *s == src || *p == pos)
-            || !sources.insert(src)
-            || !positions.insert(pos)
-        {
-            continue;
-        }
-        count += 1;
-    }
-    count
+/// 比较所有活动路径。不能只看首屏是否满足尺寸，也不能忽略丢失或变成镜像的本机屏。
+fn same_layout(a: &Config, b: &Config) -> bool {
+    let key = |cfg: &Config| {
+        cfg.paths
+            .iter()
+            .filter(|p| active(p))
+            .map(|p| {
+                let m = source_mode(cfg, p)?;
+                Some((
+                    target(p),
+                    (source(p), m.width, m.height, m.position.x, m.position.y),
+                ))
+            })
+            .collect::<Option<BTreeMap<_, _>>>()
+    };
+    key(a).is_some_and(|ka| key(b).as_ref() == Some(&ka))
 }
 
-pub(super) fn extend(layout: ExtensionLayout, count: usize) -> Result<()> {
+fn apply_layout(monitors: &[VirtualMonitor], isolated: bool) -> Result<()> {
+    let layouts: Vec<_> = monitors
+        .iter()
+        .map(|m| ExtensionLayout {
+            position: m.position,
+            size: super::ExtensionResolution {
+                width: m.settings.width,
+                height: m.settings.height,
+            },
+        })
+        .collect();
+    let cfg = query(QDC_ALL_PATHS)?;
+    let c = layout_config(&cfg, &mut Displays::new(), &layouts, isolated)?;
+    if !same_layout(&cfg, &c) {
+        ensure!(
+            same_layout(&cfg, &query(QDC_ONLY_ACTIVE_PATHS)?),
+            "display topology changed"
+        );
+        apply_extension(&c)?;
+        ensure!(
+            same_layout(&c, &query(QDC_ONLY_ACTIVE_PATHS)?),
+            "layout wasn't applied"
+        );
+    }
+    Ok(())
+}
+
+fn independent_paths<'a>(
+    cfg: &'a Config,
+    displays: &mut Displays,
+) -> Result<Vec<&'a DISPLAYCONFIG_PATH_INFO>> {
+    let mut paths: Vec<_> = cfg
+        .paths
+        .iter()
+        .filter(|p| active(p) && displays.is_virtual(p))
+        .collect();
+    paths.sort_by_key(|p| target(p));
+    for vd in &paths {
+        ensure!(
+            vd.targetInfo.targetAvailable.as_bool(),
+            "virtual display unavailable"
+        );
+        let mode = source_mode(cfg, vd).context("missing virtual display mode")?;
+        for p in cfg
+            .paths
+            .iter()
+            .filter(|p| active(p) && target(p) != target(vd))
+        {
+            let pos = source_mode(cfg, p)
+                .context("missing display mode")?
+                .position;
+            ensure!(
+                source(p) != source(vd) && (pos.x, pos.y) != (mode.position.x, mode.position.y),
+                "virtual display is mirrored"
+            );
+        }
+    }
+    Ok(paths)
+}
+
+/// 不按旧的编号写 DPI。每块屏写入前都重新确认它仍然独占目标源，调整后再整体读回。
+pub(super) fn sync_layout(
+    request: &VirtualLayoutStatus,
+    apply: bool,
+    isolated: bool,
+    primary: Option<u16>,
+) -> Result<Vec<VirtualDisplayStatus>> {
+    let monitors = &request.monitors;
+    if apply {
+        apply_layout(monitors, isolated)?;
+    }
+    let mut failed = HashSet::new();
+    let cfg = query(QDC_ONLY_ACTIVE_PATHS)?;
+    let paths = independent_paths(&cfg, &mut Displays::new())?;
+    ensure!(
+        paths.len() == monitors.len(),
+        "unexpected virtual display count"
+    );
+    if apply {
+        for (p, m) in paths.iter().zip(monitors) {
+            let mode = source_mode(&cfg, p).context("missing virtual mode")?;
+            ensure!(
+                (mode.width, mode.height) == (m.settings.width, m.settings.height),
+                "virtual display size changed before scaling"
+            );
+            let now = query(QDC_ONLY_ACTIVE_PATHS)?;
+            ensure!(same_layout(&cfg, &now), "display changed before scaling");
+            let independent = independent_paths(&now, &mut Displays::new())?;
+            let vd = independent
+                .into_iter()
+                .find(|q| target(q) == target(p))
+                .context("display removed")?;
+            let scale = m.settings.scale;
+            let percent = match scale {
+                0 => primary,
+                1 => None,
+                n => Some(n),
+            };
+            if dpi::apply(&vd.sourceInfo, percent, scale == 0).is_err() {
+                failed.insert(target(p));
+            }
+        }
+        ensure!(
+            same_layout(&cfg, &query(QDC_ONLY_ACTIVE_PATHS)?),
+            "display changed during scaling"
+        );
+    }
+    paths
+        .into_iter()
+        .zip(monitors)
+        .enumerate()
+        .map(|(i, (p, m))| {
+            let mode = source_mode(&cfg, p).context("missing virtual mode")?;
+            let scale = dpi::current(&p.sourceInfo).unwrap_or_default();
+            let settings = m.settings;
+            let state = if !apply && let Some(old) = request.actual.get(i) {
+                // 系统设置里的手动修改只更新读数，不强制切回之前的请求。
+                old.state
+            } else if failed.contains(&target(p)) || settings.scale > 1 && settings.scale != scale {
+                VirtualDisplayState::ScaleFailed
+            } else {
+                VirtualDisplayState::Ready
+            };
+            Ok(VirtualDisplayStatus {
+                settings,
+                state,
+                width: mode.width,
+                height: mode.height,
+                scale,
+            })
+        })
+        .collect()
+}
+
+pub(super) fn extend(layout: ExtensionLayout) -> Result<()> {
     let cfg = query(QDC_ALL_PATHS)?;
     let mut displays = Displays::new();
-    let want = count.max(1);
-    if extended_virtual_count(&cfg, &mut displays) >= want {
+    if extension_path(&cfg, &mut displays).is_some() {
         return Ok(());
     }
-    let c = extended_config(&cfg, &mut displays, layout, want)?;
+    let c = extended_config(&cfg, &mut displays, layout)?;
     apply_extension(&c)
 }
 
@@ -590,24 +697,13 @@ pub(super) fn position_extension(layout: ExtensionLayout) -> Result<()> {
 }
 
 fn apply_extension(c: &Config) -> Result<()> {
-    let mut r = unsafe {
+    let r = unsafe {
         SetDisplayConfig(
             Some(&c.paths),
             Some(&c.modes),
             SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG,
         )
     };
-    if r != 0 {
-        // 驱动/显卡可能需要对提供的路径和模式做少量修正（例如给未激活的虚拟输出补 mode）；
-        // 允许 Windows 自行调整，避免多块虚拟屏只接上其中一块。
-        r = unsafe {
-            SetDisplayConfig(
-                Some(&c.paths),
-                Some(&c.modes),
-                SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES,
-            )
-        };
-    }
     ensure!(r == 0, "SetDisplayConfig(extend) failed ({r})");
     Ok(())
 }
@@ -624,7 +720,12 @@ pub(super) fn primary_mode() -> Option<(Mode, Option<u16>)> {
         if (m.position.x, m.position.y) != (0, 0) {
             return None;
         }
-        let hz = refresh_hz(p.targetInfo.refreshRate);
+        let r = p.targetInfo.refreshRate;
+        let hz = if r.Denominator > 0 {
+            (r.Numerator as f64 / r.Denominator as f64).round() as u32
+        } else {
+            60
+        };
         Some((
             Mode {
                 width: m.width,
@@ -642,113 +743,55 @@ pub(super) fn attach() -> Result<()> {
     if cfg.paths.iter().any(active) {
         return Ok(());
     }
-    only_virtual(cfg, 1, (1920, 1080))
+    only_virtual(cfg)
 }
 
-/// 只留虚拟显示器在桌面上（防窥、始终使用虚拟显示器或清理拔掉的显示器）。
-/// `want` 是需要的虚拟屏数量，`fallback` 是尚未激活的输出在拿不到已有模式时用的尺寸。
-pub(super) fn isolate(want: usize, fallback: (u32, u32)) -> Result<()> {
-    only_virtual(query(QDC_ALL_PATHS)?, want, fallback)
+/// 只留虚拟显示器在桌面上（防窥或清理拔掉的显示器）。
+pub(super) fn isolate() -> Result<()> {
+    only_virtual(query(QDC_ALL_PATHS)?)
 }
 
-/// 从当前拓扑里选出 `want` 块可用虚拟输出，每块分配一个互不冲突的源。
-/// 有些驱动在虚拟屏尚未激活时给多个输出填同一个 source；此时给后续输出克隆路径并分配新的源编号，
-/// 否则会把多块屏叠在同一个源上，Windows 只认出一块。
-fn pick_virtual_paths(
-    cfg: &Config,
-    displays: &mut Displays,
-    want: usize,
-    reserved_sources: &HashSet<Target>,
-) -> Result<Vec<DISPLAYCONFIG_PATH_INFO>> {
-    let mut targets: Vec<(Target, Vec<DISPLAYCONFIG_PATH_INFO>)> = Vec::new();
-    for p in cfg
-        .paths
-        .iter()
-        .filter(|p| displays.is_virtual(p) && p.targetInfo.targetAvailable.as_bool())
-    {
-        let t = target(p);
-        if let Some(pair) = targets.iter_mut().find(|pair| pair.0 == t) {
-            pair.1.push(*p);
-        } else {
-            targets.push((t, vec![*p]));
+/// 已经在桌面上的接着用，不在的接上一个空着的输出。虚拟显示器从 (0, 0) 起往右排，
+/// 第一个是主显示器。新接上的输出不指定分辨率，由 Windows 选（驱动的首选）。
+fn only_virtual(cfg: Config) -> Result<()> {
+    let mut displays = Displays::new();
+    let mut chosen: Vec<DISPLAYCONFIG_PATH_INFO> = Vec::new();
+    let mut sources: HashSet<Target> = HashSet::new();
+    let mut targets: HashSet<Target> = HashSet::new();
+    for p in &cfg.paths {
+        if active(p) && displays.is_virtual(p) {
+            sources.insert(source(p));
+            targets.insert(target(p));
+            chosen.push(*p);
         }
     }
-    targets.sort_by_key(|(t, ps)| (!ps.iter().any(active), t.1, t.0));
-    let mut used_sources = reserved_sources.clone();
-    let mut chosen = Vec::with_capacity(want);
-    let mut next_source_id = 0u32;
-    for (_t, paths) in targets {
-        if chosen.len() >= want {
-            break;
+    for p in &cfg.paths {
+        if active(p)
+            || !p.targetInfo.targetAvailable.as_bool()
+            || !displays.is_virtual(p)
+            || targets.contains(&target(p))
+            || sources.contains(&source(p))
+        {
+            continue;
         }
-        let found = paths
-            .iter()
-            .find(|p| active(p) && !used_sources.contains(&source(p)))
-            .or_else(|| paths.iter().find(|p| !used_sources.contains(&source(p))));
-        let mut q = if let Some(p) = found {
-            *p
-        } else {
-            let Some(template) = paths.first() else {
-                continue;
-            };
-            let adapter = template.sourceInfo.adapterId;
-            while used_sources
-                .iter()
-                .any(|s| s.0 == luid_key(adapter) && s.1 == next_source_id)
-            {
-                next_source_id += 1;
-            }
-            let mut q = *template;
-            q.sourceInfo.adapterId = adapter;
-            q.sourceInfo.id = next_source_id;
-            q.sourceInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
-            q.targetInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
-            q.flags &= !DISPLAYCONFIG_PATH_ACTIVE;
-            next_source_id += 1;
-            q
-        };
-        used_sources.insert(source(&q));
-        // 即使选到的是之前复制/镜像的路径，也要保证它是当前使用的目标。
+        let mut q = *p;
         q.flags |= DISPLAYCONFIG_PATH_ACTIVE;
+        q.sourceInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+        q.targetInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+        sources.insert(source(&q));
+        targets.insert(target(&q));
         chosen.push(q);
     }
     ensure!(!chosen.is_empty(), "the virtual display isn't connected");
-    Ok(chosen)
-}
-
-/// 已经在桌面上的虚拟源用的尺寸；用于保留用户当前分辨率。
-fn active_virtual_size(cfg: &Config, displays: &mut Displays) -> Option<(u32, u32)> {
-    cfg.paths
-        .iter()
-        .find(|p| active(p) && displays.is_virtual(p))
-        .and_then(|p| source_mode(cfg, p))
-        .map(|m| (m.width, m.height))
-}
-
-/// 只把选中的虚拟输出接到桌面上，按从左到右排开。每个输出一个独立源和模式。
-fn only_virtual(cfg: Config, want: usize, fallback: (u32, u32)) -> Result<()> {
-    let want = want.max(1);
-    let mut displays = Displays::new();
-    let preferred = active_virtual_size(&cfg, &mut displays).unwrap_or(fallback);
-    let mut chosen = pick_virtual_paths(&cfg, &mut displays, want, &HashSet::new())?;
+    // 只带上留下的这几条用到的模式（编号重排）
     let mut modes: Vec<DISPLAYCONFIG_MODE_INFO> = Vec::new();
     let mut x = 0i32;
     for q in &mut chosen {
-        q.flags |= DISPLAYCONFIG_PATH_ACTIVE;
-        // 已经在桌面上的虚拟输出尽量保留原来的模式（包括目标模式/刷新率）；
-        // 新接上的输出没有可用模式，按当前虚拟屏尺寸创建一个源模式。
-        let had_mode = active(q)
-            && cfg
-                .modes
-                .get(source_mode_idx(q) as usize)
-                .is_some_and(|m| m.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE);
-        if had_mode {
-            for idx in unsafe {
-                [
-                    &mut q.sourceInfo.Anonymous.modeInfoIdx,
-                    &mut q.targetInfo.Anonymous.modeInfoIdx,
-                ]
-            } {
+        unsafe {
+            for idx in [
+                &mut q.sourceInfo.Anonymous.modeInfoIdx,
+                &mut q.targetInfo.Anonymous.modeInfoIdx,
+            ] {
                 if *idx == DISPLAYCONFIG_PATH_MODE_IDX_INVALID {
                     continue;
                 }
@@ -758,77 +801,25 @@ fn only_virtual(cfg: Config, want: usize, fallback: (u32, u32)) -> Result<()> {
                 };
                 let mut m = *m;
                 if m.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE {
-                    let width = unsafe {
-                        let source = &mut m.Anonymous.sourceMode;
-                        source.position = POINTL { x, y: 0 };
-                        source.width
-                    };
-                    x += width as i32;
+                    m.Anonymous.sourceMode.position = POINTL { x, y: 0 };
+                    x += m.Anonymous.sourceMode.width as i32;
                 }
                 *idx = modes.len() as u32;
                 modes.push(m);
             }
-            // 没有源模式的话退回到下面创建。
-            if !modes.iter().any(|m| {
-                m.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE
-                    && m.id == q.sourceInfo.id
-                    && luid_key(m.adapterId) == luid_key(q.sourceInfo.adapterId)
-            }) {
-                q.sourceInfo.Anonymous.modeInfoIdx = modes.len() as u32;
-                q.targetInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
-                q.targetInfo.rotation = DISPLAYCONFIG_ROTATION_IDENTITY;
-                q.targetInfo.scaling = DISPLAYCONFIG_SCALING_PREFERRED;
-                q.targetInfo.refreshRate = DISPLAYCONFIG_RATIONAL::default();
-                q.targetInfo.scanLineOrdering = DISPLAYCONFIG_SCANLINE_ORDERING_UNSPECIFIED;
-                modes.push(DISPLAYCONFIG_MODE_INFO {
-                    infoType: DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE,
-                    id: q.sourceInfo.id,
-                    adapterId: q.sourceInfo.adapterId,
-                    Anonymous: DISPLAYCONFIG_MODE_INFO_0 {
-                        sourceMode: DISPLAYCONFIG_SOURCE_MODE {
-                            width: preferred.0,
-                            height: preferred.1,
-                            pixelFormat: DISPLAYCONFIG_PIXELFORMAT_32BPP,
-                            position: POINTL { x, y: 0 },
-                        },
-                    },
-                });
-                x += preferred.0 as i32;
-            }
-        } else {
-            q.sourceInfo.Anonymous.modeInfoIdx = modes.len() as u32;
-            q.targetInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
-            q.targetInfo.rotation = DISPLAYCONFIG_ROTATION_IDENTITY;
-            q.targetInfo.scaling = DISPLAYCONFIG_SCALING_PREFERRED;
-            q.targetInfo.refreshRate = DISPLAYCONFIG_RATIONAL::default();
-            q.targetInfo.scanLineOrdering = DISPLAYCONFIG_SCANLINE_ORDERING_UNSPECIFIED;
-            modes.push(DISPLAYCONFIG_MODE_INFO {
-                infoType: DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE,
-                id: q.sourceInfo.id,
-                adapterId: q.sourceInfo.adapterId,
-                Anonymous: DISPLAYCONFIG_MODE_INFO_0 {
-                    sourceMode: DISPLAYCONFIG_SOURCE_MODE {
-                        width: preferred.0,
-                        height: preferred.1,
-                        pixelFormat: DISPLAYCONFIG_PIXELFORMAT_32BPP,
-                        position: POINTL { x, y: 0 },
-                    },
-                },
-            });
-            x += preferred.0 as i32;
         }
     }
     let r = unsafe {
         SetDisplayConfig(
             Some(&chosen),
-            Some(&modes),
+            (!modes.is_empty()).then_some(modes.as_slice()),
             SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES,
         )
     };
     if r == 0 {
         return Ok(());
     }
-    // 退一步：只给路径（哪些显示器在桌面上），模式由 Windows 按它记着的或者首选的定。
+    // 退一步：只给路径（哪些显示器在桌面上），模式由 Windows 按它记着的或者首选的定
     for q in &mut chosen {
         q.sourceInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
         q.targetInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
@@ -919,25 +910,11 @@ fn independent_source_in(
     cfg: &Config,
     displays: &mut Displays,
 ) -> Result<(DISPLAYCONFIG_PATH_SOURCE_INFO, DISPLAYCONFIG_SOURCE_MODE)> {
-    let vd = cfg
-        .paths
-        .iter()
-        .find(|p| active(p) && p.targetInfo.targetAvailable.as_bool() && displays.is_virtual(p))
-        .context("no active Airhand virtual display")?;
+    let paths = independent_paths(cfg, displays)?;
+    let [vd] = paths.as_slice() else {
+        anyhow::bail!("expected one active Airhand virtual display");
+    };
     let mode = source_mode(cfg, vd).context("missing virtual display mode")?;
-    for p in cfg
-        .paths
-        .iter()
-        .filter(|p| active(p) && target(p) != target(vd))
-    {
-        let pos = source_mode(cfg, p)
-            .context("missing local display mode")?
-            .position;
-        ensure!(
-            source(p) != source(vd) && (pos.x, pos.y) != (mode.position.x, mode.position.y),
-            "virtual display is mirrored"
-        );
-    }
     Ok((vd.sourceInfo, mode))
 }
 
@@ -951,33 +928,11 @@ pub(super) fn current_mode() -> Result<(u32, u32, Option<u16>)> {
     Ok((mode.width, mode.height, dpi::current(&source)))
 }
 
-fn refresh_hz(r: DISPLAYCONFIG_RATIONAL) -> u32 {
-    if r.Denominator > 0 {
-        (r.Numerator as f64 / r.Denominator as f64).round() as u32
-    } else {
-        60
-    }
-}
-
-fn active_refresh(source: &DISPLAYCONFIG_PATH_SOURCE_INFO) -> Option<u32> {
-    let cfg = query(QDC_ONLY_ACTIVE_PATHS).ok()?;
-    cfg.paths
-        .iter()
-        .find(|p| {
-            active(p)
-                && p.sourceInfo.id == source.id
-                && luid_key(p.sourceInfo.adapterId) == luid_key(source.adapterId)
-        })
-        .map(|p| refresh_hz(p.targetInfo.refreshRate))
-}
-
-/// 桌面上的虚拟显示器换成 `mode`（大小或刷新率不一样的话）。只改这一次（不存进注册表）：下次启用时驱动的首选就是它
-/// （见 `super::device::write_settings`），这里只是防 Windows 套用以前记着的分辨率/刷新率。
+/// 桌面上的虚拟显示器换成 `mode`（大小不一样的话）。只改这一次（不存进注册表）：下次启用时驱动的首选就是它
+/// （见 `super::device::write_settings`），这里只是防 Windows 套用以前记着的分辨率。
 pub(super) fn apply_mode(mode: Mode) -> Result<()> {
     let (source, current) = independent_source()?;
-    let cur_hz = active_refresh(&source).unwrap_or(60);
-    let same_size = (current.width, current.height) == (mode.width, mode.height);
-    if same_size && cur_hz.abs_diff(mode.hz) <= 2 {
+    if (current.width, current.height) == (mode.width, mode.height) {
         return Ok(());
     }
     let name = source_name(source.adapterId, source.id)
@@ -993,30 +948,22 @@ pub(super) fn apply_mode(mode: Mode) -> Result<()> {
     };
     let name = HSTRING::from(name);
     let mut r = unsafe { ChangeDisplaySettingsExW(&name, Some(&dm), None, CDS_TYPE(0), None) };
-    if r != DISP_CHANGE_SUCCESSFUL && !same_size {
-        // 驱动没有这个刷新率：至少先把大小改过去（只改刷新率时不能这么退回去）
+    if r != DISP_CHANGE_SUCCESSFUL {
+        // 驱动没有这个刷新率：只改大小
         dm.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT;
         r = unsafe { ChangeDisplaySettingsExW(&name, Some(&dm), None, CDS_TYPE(0), None) };
     }
     ensure!(
         r == DISP_CHANGE_SUCCESSFUL,
-        "can't set the virtual display to {}x{}@{}Hz ({})",
+        "can't set the virtual display to {}x{} ({})",
         mode.width,
         mode.height,
-        mode.hz,
         r.0
     );
-    let (next_source, current) = independent_source()?;
+    let (_, current) = independent_source()?;
     ensure!(
         (current.width, current.height) == (mode.width, mode.height),
         "Windows did not apply the requested virtual display size"
-    );
-    let got_hz = active_refresh(&next_source).unwrap_or(0);
-    ensure!(
-        got_hz.abs_diff(mode.hz) <= 2,
-        "Windows did not apply the requested virtual display refresh rate ({} Hz, wanted {} Hz)",
-        got_hz,
-        mode.hz
     );
     Ok(())
 }
@@ -1024,6 +971,117 @@ pub(super) fn apply_mode(mode: Mode) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn layout_uses_distinct_sources_for_mixed_resolutions_and_preserves_local_clones() {
+        use airhand_proto::handshake::{ExtensionPosition::*, ExtensionResolution};
+        let path = |src, dst, on| {
+            let mut p = DISPLAYCONFIG_PATH_INFO::default();
+            p.sourceInfo.id = src;
+            p.targetInfo.id = dst;
+            p.targetInfo.targetAvailable = true.into();
+            p.sourceInfo.Anonymous.modeInfoIdx = if on {
+                0
+            } else {
+                DISPLAYCONFIG_PATH_MODE_IDX_INVALID
+            };
+            p.targetInfo.Anonymous.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
+            if on {
+                p.flags = DISPLAYCONFIG_PATH_ACTIVE;
+            }
+            p
+        };
+        let mut displays = Displays {
+            airhand_node: None,
+            adapters: HashMap::from([(0, false)]),
+            monitors: HashMap::from([
+                ((0, 1), Monitor::Other),
+                ((0, 2), Monitor::Other),
+                ((0, 3), Monitor::Airhand),
+                ((0, 4), Monitor::Airhand),
+            ]),
+        };
+        let mut cfg = Config {
+            paths: vec![
+                path(0, 1, true),
+                path(0, 2, true),
+                // 3 和本机镜像，候选源 1 是 4 唯一的可用源，必须回溯选择 2。
+                path(1, 4, false),
+                path(0, 3, true),
+                path(1, 3, false),
+                path(2, 3, false),
+            ],
+            modes: vec![DISPLAYCONFIG_MODE_INFO {
+                infoType: DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE,
+                Anonymous: DISPLAYCONFIG_MODE_INFO_0 {
+                    sourceMode: DISPLAYCONFIG_SOURCE_MODE {
+                        width: 1920,
+                        height: 1080,
+                        ..Default::default()
+                    },
+                },
+                ..Default::default()
+            }],
+        };
+        let layouts = [
+            ExtensionLayout {
+                position: Left,
+                size: ExtensionResolution {
+                    width: 1080,
+                    height: 1920,
+                },
+            },
+            ExtensionLayout {
+                position: Below,
+                size: ExtensionResolution {
+                    width: 2560,
+                    height: 1440,
+                },
+            },
+        ];
+        assert!(layout_config(&cfg, &mut displays, &layouts, true).is_err());
+        let mut next = layout_config(&cfg, &mut displays, &layouts, false).unwrap();
+        assert!(!same_layout(&cfg, &next));
+        assert_eq!(
+            source_mode_idx(&next.paths[0]),
+            source_mode_idx(&next.paths[1])
+        );
+        let virtuals = independent_paths(&next, &mut displays).unwrap();
+        let geometry = |c: &Config, p: &DISPLAYCONFIG_PATH_INFO| {
+            let m = source_mode(c, p).unwrap();
+            (
+                p.sourceInfo.id,
+                m.width,
+                m.height,
+                m.position.x,
+                m.position.y,
+            )
+        };
+        assert_eq!(geometry(&next, virtuals[0]), (2, 1080, 1920, -1080, 0));
+        assert_eq!(geometry(&next, virtuals[1]), (1, 2560, 1440, -1080, 1920));
+        next.paths.reverse();
+        assert!(same_layout(
+            &next,
+            &layout_config(&next, &mut displays, &layouts, false).unwrap()
+        ));
+        // 不同源同坐标也不能写 DPI。
+        let idx = source_mode_idx(&next.paths[0]) as usize;
+        next.modes[idx].Anonymous.sourceMode.position = POINTL::default();
+        assert!(independent_paths(&next, &mut displays).is_err());
+        cfg.paths.drain(..2);
+        let isolated = layout_config(&cfg, &mut displays, &layouts, true).unwrap();
+        assert_eq!(
+            geometry(&isolated, &isolated.paths[0]),
+            (0, 1080, 1920, 0, 0)
+        );
+        assert_eq!(
+            geometry(&isolated, &isolated.paths[1]),
+            (1, 2560, 1440, 0, 1920)
+        );
+        let reduced = layout_config(&isolated, &mut displays, &layouts[..1], true).unwrap();
+        assert_eq!(reduced.paths.len(), 1);
+        assert_eq!(target(&reduced.paths[0]), (0, 3));
+    }
 
     #[test]
     fn extension_splits_a_clone_without_replacing_local_sources() {
@@ -1089,7 +1147,7 @@ mod tests {
             position: ExtensionPosition::Right,
         };
         assert!(move_extension(&mut cfg, &mut displays, layout).is_err());
-        let mut next = extended_config(&cfg, &mut displays, layout, 1).unwrap();
+        let mut next = extended_config(&cfg, &mut displays, layout).unwrap();
         let vd = extension_path(&next, &mut displays).expect("separate desktop");
         assert_eq!(independent_source_in(&next, &mut displays).unwrap().0.id, 2);
         let m = source_mode(&next, vd).unwrap();
@@ -1112,7 +1170,7 @@ mod tests {
             let placed = ExtensionLayout { position, ..layout };
             assert!(move_extension(&mut next, &mut displays, placed).unwrap());
             assert!(!move_extension(&mut next, &mut displays, placed).unwrap());
-            let built = extended_config(&cfg, &mut displays, placed, 1).unwrap();
+            let built = extended_config(&cfg, &mut displays, placed).unwrap();
             for c in [&next, &built] {
                 for (p, point) in c.paths.iter().zip([(0, 0), (1600, -100), expected]) {
                     let pos = source_mode(c, p).unwrap().position;
@@ -1122,7 +1180,7 @@ mod tests {
         }
         cfg.paths.pop();
         assert!(
-            extended_config(&cfg, &mut displays, layout, 1).is_err(),
+            extended_config(&cfg, &mut displays, layout).is_err(),
             "don't steal a local source"
         );
         cfg.paths.pop();

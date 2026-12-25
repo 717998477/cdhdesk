@@ -71,6 +71,8 @@ pub(super) struct Wants {
     pub privacy: bool,
     /// 有会话要独立的扩展屏
     pub extend: bool,
+    /// 普通桌面显式要求虚拟屏，不跟随本机屏的插拔撤销。
+    pub layout: bool,
     /// 有会话（或者最后一个会话刚结束不久）：要有显示器可看
     pub sessions: bool,
     /// 只有活跃的普通桌面会话才能报告，不包括等重连的时间。
@@ -211,6 +213,7 @@ impl Plan {
         !self.isolated
             && !wants.privacy
             && !wants.extend
+            && !wants.layout
             && wants.sessions
             && f.enabled
             && f.virtual_active
@@ -260,7 +263,7 @@ impl Plan {
         if enabled {
             self.enable_retry_at = None;
         }
-        if self.isolated || wants.privacy || wants.extend {
+        if self.isolated || wants.privacy || wants.extend || wants.layout {
             self.missing_since = None;
             return None;
         }
@@ -293,7 +296,8 @@ impl Plan {
         }
         // CCD 还列着本机屏、DXGI 却持续无屏：允许补一块，但绝不据此撤下任何物理路径。
         // 补上后若 DXGI 仍然只看得到它，也不能因为同一条残留路径马上又停用。
-        let fill = wants.sessions && !wants.privacy && !wants.extend && !self.isolated;
+        let fill =
+            wants.sessions && !wants.privacy && !wants.extend && !wants.layout && !self.isolated;
         let empty = fill && wants.capture == Capture::Empty;
         let only_virtual =
             fill && f.enabled && f.virtual_active && wants.capture == Capture::VirtualOnly;
@@ -307,6 +311,7 @@ impl Plan {
             // 刚看到拔掉：等它稳定下来（防窥、撤下过本机显示器的照常处理）
             if !wants.privacy
                 && !self.isolated
+                && !wants.layout
                 && now.saturating_duration_since(since) < STALE_SETTLE
             {
                 return Step::Idle;
@@ -348,6 +353,20 @@ impl Plan {
                 self.disable(now)
             } else {
                 Step::Restore
+            };
+        }
+        // 显式布局既能和本机屏共存，也能独占无屏桌面。是否需要重建设备由管理线程
+        // 对比已登记的模式决定。隔离和恢复始终先于这里，不能因为改布局中断防窥。
+        if wants.layout {
+            self.headless = None;
+            self.probing = None;
+            self.extending = false;
+            return if !f.enabled {
+                self.enable_fill(now)
+            } else if !f.virtual_connected {
+                Step::Wait
+            } else {
+                Step::Idle
             };
         }
         // 先结束防窥并恢复本机显示器，不能把防窥用的唯一显示器当成扩展屏。
@@ -517,6 +536,7 @@ mod tests {
     const ALWAYS: Wants = Wants {
         privacy: false,
         extend: false,
+        layout: false,
         sessions: false,
         capture: Capture::Other,
         always: true,
@@ -525,6 +545,7 @@ mod tests {
     const SESSION: Wants = Wants {
         privacy: false,
         extend: false,
+        layout: false,
         sessions: true,
         capture: Capture::Other,
         always: false,
@@ -542,6 +563,29 @@ mod tests {
         capture: Capture::Empty,
         ..SESSION
     };
+
+    #[test]
+    fn explicit_layout_survives_local_hotplug_and_yields_to_isolation() {
+        let t = Instant::now();
+        let mut p = Plan::default();
+        let w = Wants {
+            layout: true,
+            ..SESSION
+        };
+        let on = facts(true, true, true);
+        assert_eq!(p.step(w, &facts(false, false, true), t), Step::Enable);
+        assert_eq!(p.step(w, &on, t + SETTLE), Step::Idle);
+        assert_eq!(p.step(w, &facts(true, true, false), t + SETTLE), Step::Idle);
+        assert_eq!(p.step(w, &on, t + SETTLE * 3), Step::Idle);
+        assert_eq!(p.without_topology(w, true, t), None);
+        let privacy = Wants { privacy: true, ..w };
+        assert_eq!(p.step(privacy, &on, t), Step::Isolate);
+        p.isolated = true;
+        let alone = facts(true, true, false);
+        assert_eq!(p.step(privacy, &alone, t), Step::Idle);
+        assert_eq!(p.step(w, &alone, t), Step::Disable);
+        assert_eq!(p.step(w, &facts(false, false, true), t), Step::Restore);
+    }
 
     #[test]
     fn reconnect_with_no_topology_uses_the_device_state() {

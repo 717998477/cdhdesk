@@ -221,10 +221,6 @@ class DesktopConsole extends ConsoleLink implements Backend {
     return save;
   }
 
-  saveSoftwareCursor(on: boolean) {
-    return this.savePreference("set_software_cursor", { on });
-  }
-
   savePlayRemoteSound(on: boolean) {
     return this.savePreference("set_play_remote_sound", { on });
   }

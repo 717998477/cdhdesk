@@ -9,7 +9,7 @@
 //!   重启之后还停用着；
 //! * 驱动启用时读设置文件 `vdd_settings.xml`，所在的目录在注册表 [`DRIVER_KEY`] 的 `VDDPATH` 里（不设置时是
 //!   `C:\VirtualDisplayDriver`）。安装时设成 [`settings_dir`]，被控端每次启用之前重写它（[`write_settings`]）：
-//!   一个显示器，想要的分辨率排第一（驱动把第一个当作首选，第一次见到它的 Windows 就用这个）；
+//!   多个显示器共用模式表，首屏分辨率排第一（驱动首选），启用后通过 CCD 分别选择；
 //! * 安装时在 [`RECORD`] 记下这是 Airhand 装的设备。这台电脑上已经有别的 MttVDD 设备（例如 Sunshine 用的）时不装、
 //!   也不用它：同一个驱动的两个设备会抢同一个设置文件和命名管道，启用、停用也会打断别人的虚拟显示器；
 //! * 驱动的签名是 SignPath Foundation 的代码签名证书（不是微软的）：安装时 Windows 会问用户要不要安装这个发布者的
@@ -36,6 +36,8 @@ use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::core::{BOOL, HSTRING, Owned, PCWSTR};
 use winreg::RegKey;
 use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE};
+
+use airhand_proto::session::VirtualMonitor;
 
 use super::{Mode, gpu};
 
@@ -210,17 +212,46 @@ pub(super) fn modes(mode: Mode, primary: Option<Mode>) -> impl Iterator<Item = (
         .chain(COMMON.map(|(w, h)| (h, w)))
 }
 
-/// 设置文件的内容：一个显示器，`mode` 排第一（首选），再加上几个常见的分辨率（都是 60 Hz）。
-/// `mode` 的刷新率（Windows 虚拟屏默认 120 Hz）排在最前，驱动启用时会把它作为首选模式。
+/// 驱动只在启用时读一次。记住实际登记的屏数和模式，隔离期间不能为未登记的尺寸重启它。
+#[derive(Debug, Clone)]
+pub(super) struct Profile {
+    pub mode: Mode,
+    pub primary: Option<Mode>,
+    pub layout: Vec<VirtualMonitor>,
+}
+
+impl Profile {
+    fn sizes(&self) -> impl Iterator<Item = (u32, u32)> {
+        self.layout
+            .iter()
+            .flat_map(|m| {
+                let (w, h) = (m.settings.width, m.settings.height);
+                [(w, h), (h, w)]
+            })
+            .chain(modes(self.mode, self.primary))
+    }
+
+    pub fn supports(&self, monitors: &[VirtualMonitor]) -> bool {
+        monitors.len() <= self.layout.len().max(1)
+            && monitors.iter().all(|m| {
+                self.sizes()
+                    .any(|s| s == (m.settings.width, m.settings.height))
+            })
+    }
+}
+
+/// 设置文件的内容：`mode` 排第一（首选），再加上其它请求和常用的分辨率（都是 60 Hz）。
 /// 不写全局的刷新率：驱动会把它们和每个分辨率组合一遍，和单独写的重复
-fn settings_xml(mode: Mode, gpu: &str, primary: Option<Mode>, count: usize) -> String {
+fn settings_xml(profile: &Profile, gpu: &str) -> String {
+    let mode = profile.mode;
+    let count = profile.layout.len().max(1);
     let mut list: Vec<(u32, u32, Vec<u32>)> = Vec::new();
     let mut rates = vec![mode.hz.clamp(24, 240)];
     if rates[0] != 60 {
         rates.push(60);
     }
     list.push((mode.width, mode.height, rates));
-    for (w, h) in modes(mode, primary) {
+    for (w, h) in profile.sizes() {
         if !list.iter().any(|(lw, lh, _)| (*lw, *lh) == (w, h)) {
             list.push((w, h, vec![60]));
         }
@@ -289,15 +320,10 @@ fn make_settings_dir() -> Result<PathBuf> {
 }
 
 /// 重写设置文件（启用之前，见模块说明）
-pub(super) fn write_settings(
-    mode: Mode,
-    gpu: &str,
-    primary: Option<Mode>,
-    count: usize,
-) -> Result<()> {
+pub(super) fn write_settings(profile: &Profile, gpu: &str) -> Result<()> {
     let dir = make_settings_dir()?;
     let path = dir.join("vdd_settings.xml");
-    std::fs::write(&path, settings_xml(mode, gpu, primary, count.clamp(1, 4)))
+    std::fs::write(&path, settings_xml(profile, gpu))
         .with_context(|| format!("writing {}", path.display()))
 }
 
@@ -424,8 +450,7 @@ fn remove_device() -> Result<()> {
         .context("removing the virtual display device")
 }
 
-/// 驱动在驱动库里的名字（`oem12.inf`）：设备的驱动键里的 `InfPath`
-fn driver_inf() -> Option<String> {
+fn driver_value(name: &str) -> Option<String> {
     let (set, data) = open().ok()?;
     let key = string_property(*set, &data, SPDRP_DRIVER)
         .into_iter()
@@ -435,8 +460,23 @@ fn driver_inf() -> Option<String> {
             format!(r"SYSTEM\CurrentControlSet\Control\Class\{key}"),
             KEY_READ,
         )
-        .and_then(|k| k.get_value::<String, _>("InfPath"))
+        .and_then(|k| k.get_value::<String, _>(name))
         .ok()
+}
+
+/// 用户可能只更新了程序，没同意安装新驱动。旧版只有一个交换链处理线程。
+pub(super) fn supports_layout() -> bool {
+    driver_value("DriverVersion").is_some_and(|v| per_monitor_workers(&v))
+}
+
+fn per_monitor_workers(version: &str) -> bool {
+    let mut parts = version.split('.').map(str::parse::<u16>);
+    let [Some(Ok(a)), Some(Ok(b)), Some(Ok(c)), Some(Ok(d)), None] =
+        std::array::from_fn(|_| parts.next())
+    else {
+        return false;
+    };
+    [a, b, c, d] >= [26, 12, 3, 103]
 }
 
 /// 用户在 Windows 的"要安装这个设备软件吗"里选了不安装（或者关掉了它）
@@ -456,7 +496,14 @@ pub fn install(inf: &Path) -> Result<Installed> {
         return Ok(Installed::Foreign);
     }
     // 设置文件先写好：设备第一次启动时就读到它
-    write_settings(Mode::default(), gpu::DEFAULT, None, 1)?;
+    write_settings(
+        &Profile {
+            mode: Mode::default(),
+            primary: None,
+            layout: vec![],
+        },
+        gpu::DEFAULT,
+    )?;
     let dir = settings_dir();
     RegKey::predef(HKEY_LOCAL_MACHINE)
         .create_subkey(DRIVER_KEY)
@@ -505,7 +552,7 @@ pub fn install(inf: &Path) -> Result<Installed> {
     if reboot.as_bool() {
         warn!("Windows needs a restart to finish installing the virtual display driver");
     }
-    info!(inf = ?driver_inf(), "the virtual display driver is installed");
+    info!(inf = ?driver_value("InfPath"), "the virtual display driver is installed");
     Ok(Installed::Done)
 }
 
@@ -517,7 +564,7 @@ pub fn uninstall() -> Result<()> {
         return Ok(());
     }
     super::recover();
-    let inf = driver_inf();
+    let inf = driver_value("InfPath");
     if devnode().is_some() {
         remove_device()?;
     }
@@ -562,9 +609,29 @@ pub fn uninstall() -> Result<()> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn layout_capability_needs_the_installed_driver_update() {
+        assert!(!per_monitor_workers("11.30.4.434"));
+        assert!(!per_monitor_workers("26.12.3.102"));
+        assert!(!per_monitor_workers("27.0.0"));
+        assert!(!per_monitor_workers("26.12.3.103.x"));
+        assert!(per_monitor_workers("26.12.3.103"));
+        assert!(per_monitor_workers("27.1.1.0"));
+    }
+
     /// 想要的分辨率排第一（驱动把第一个当作首选），常见的分辨率不重复，没有全局的刷新率
     #[test]
     fn settings_put_the_wanted_mode_first() {
+        let settings_xml = |mode, gpu: &str, primary| {
+            settings_xml(
+                &Profile {
+                    mode,
+                    primary,
+                    layout: vec![],
+                },
+                gpu,
+            )
+        };
         let xml = settings_xml(
             Mode {
                 width: 2560,
@@ -573,7 +640,6 @@ mod tests {
             },
             "GPU & <test>",
             None,
-            1,
         );
         assert!(xml.contains("<friendlyname>GPU &amp; &lt;test&gt;</friendlyname>"));
         let first = xml.find("<width>").unwrap();
@@ -588,7 +654,7 @@ mod tests {
         assert!(xml.contains("<count>1</count>"));
         // XML 注释里不能有 --
         assert!(!xml.replace("<!--", "").replace("-->", "").contains("--"));
-        let plain = settings_xml(Mode::default(), gpu::DEFAULT, None, 1);
+        let plain = settings_xml(Mode::default(), gpu::DEFAULT, None);
         assert!(plain.contains("<friendlyname>default</friendlyname>"));
         assert_eq!(
             plain.matches("<refresh_rate>60</refresh_rate>").count(),
@@ -606,7 +672,6 @@ mod tests {
                 height: 2000,
                 hz: 120,
             }),
-            1,
         );
         assert!(rotated.contains("<width>2400</width>\n            <height>1080</height>"));
         assert!(rotated.contains("<width>3200</width>\n            <height>2000</height>"));
@@ -618,7 +683,6 @@ mod tests {
             },
             gpu::DEFAULT,
             None,
-            1,
         );
         assert_eq!(
             portrait
@@ -626,5 +690,32 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn all_outputs_share_one_deduplicated_mode_table() {
+        let monitor = |width, height| VirtualMonitor {
+            settings: airhand_proto::session::VirtualDisplaySettings {
+                width,
+                height,
+                ..Default::default()
+            },
+            position: Default::default(),
+        };
+        let profile = Profile {
+            mode: Mode::default(),
+            primary: None,
+            layout: vec![
+                monitor(1920, 1080),
+                monitor(1260, 2380),
+                monitor(1260, 2380),
+            ],
+        };
+        let xml = settings_xml(&profile, gpu::DEFAULT);
+        assert!(xml.contains("<count>3</count>"));
+        assert_eq!(xml.matches("<width>1260</width>").count(), 1);
+        assert!(profile.supports(&[monitor(2380, 1260), monitor(1080, 1920)]));
+        assert!(!profile.supports(&[monitor(1280, 720); 4]));
+        assert!(!profile.supports(&[monitor(1000, 1000)]));
     }
 }

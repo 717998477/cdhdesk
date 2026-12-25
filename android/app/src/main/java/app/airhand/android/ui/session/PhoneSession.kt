@@ -1,5 +1,7 @@
 package app.airhand.android.ui.session
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.view.HapticFeedbackConstants
 import android.content.Intent
 import android.widget.Toast
@@ -56,6 +58,7 @@ import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.KeyboardHide
 import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Mouse
 import androidx.compose.material.icons.outlined.StayCurrentLandscape
 import androidx.compose.material.icons.outlined.StayCurrentPortrait
@@ -114,6 +117,7 @@ import app.airhand.android.core.Code
 import app.airhand.android.core.Codec
 import app.airhand.android.core.ExtensionState
 import app.airhand.android.core.GamepadSupport
+import app.airhand.android.core.MicState
 import app.airhand.android.core.OsKind
 import app.airhand.android.core.Trace
 import app.airhand.android.core.PrivacyState
@@ -189,6 +193,7 @@ fun PhoneSession(
     val name by session.hostName.collectAsState()
     val notices by session.notices.collectAsState()
     val audioError by session.audioError.collectAsState()
+    val mic by session.mic.status.collectAsState()
     val failedDecoder by session.decoderFailure.collectAsState()
     val quality by session.quality.collectAsState()
     val privacy by session.privacyState.collectAsState()
@@ -216,6 +221,7 @@ fun PhoneSession(
     var dismissed by remember { mutableStateOf(setOf<String>()) }
     // 防窥模式没能打开：菜单关着时也要让用户知道（关掉提示之后再失败一次时重新显示）
     LaunchedEffect(privacy, privacyDetail) { dismissed = dismissed - PRIVACY_NOTICE }
+    LaunchedEffect(mic.failure) { dismissed = dismissed - "localMic" }
     LaunchedEffect(failedDecoder) {
         if (failedDecoder == null) dismissed = dismissed.filterNot { it.startsWith("decoder:") }.toSet()
     }
@@ -343,6 +349,10 @@ fun PhoneSession(
         val showControls = controlComputer && live && !covered && !inputBar && editor == null
         val showGame = showControls && gameOn
         val showGameTips = showGame && GAME_TIPS !in settings.tipsSeen
+        if (hasShortcuts && controlComputer && live && !covered && !menu && !confirmExit &&
+            editor == null && !showTips && !showGameTips) {
+            CaptureSystemShortcuts(session, view)
+        }
         val shownMouse = mouse.takeIf { showControls && it.enabled }
         LaunchedEffect(showGame, gameLayout, shownMouse) { view.setGame(if (showGame) gameLayout else null, shownMouse) }
         // 画面上的手柄：只是收起时放回原位、不拔掉（游戏不会以为手柄断开了）；关掉游戏按键、换成没有手柄的方案时拔掉
@@ -359,6 +369,7 @@ fun PhoneSession(
                     if (access.locked == true) R.string.view_only_locked else R.string.view_only,
                 ) else null,
                 audioError?.let { "localAudio" to ctx.getString(R.string.audio_playback_failed, it) },
+                mic.failure?.let { "localMic" to Messages.micHint(ctx, mic) },
                 failedDecoder?.let {
                     "decoder:${it.wire}" to if (it == quality.codec) ctx.getString(R.string.decoder_failed, it.label)
                     else ctx.getString(R.string.decoder_fallback, it.label, quality.codec.label)
@@ -383,6 +394,17 @@ fun PhoneSession(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                // 收起侧栏后也能看到正在使用麦克风，点一下就能关闭。
+                if (mic.enabled && !covered) {
+                    IconButton(onClick = { session.mic.stop() }) {
+                        Icon(
+                            Icons.Outlined.Mic,
+                            stringResource(R.string.mic_stop),
+                            Modifier.size(32.dp).background(Color.Black.copy(alpha = 0.8f), RoundedCornerShape(50)).padding(5.dp),
+                            tint = if (mic.live) Brand.good else Color.White,
+                        )
+                    }
+                }
                 // 横屏开着键盘时不显示状态信息：本来就没剩多高了
                 if (settings.showStats && !covered && !(inputBar && landscape)) StatsHud(session)
                 messages.forEach { (key, text) ->
@@ -785,6 +807,36 @@ private fun AudioPage(session: RemoteSession) {
         enabled = audioOn,
         onChange = session::setAvSync,
     )
+    MicrophoneRow(session)
+}
+
+@Composable
+private fun MicrophoneRow(session: RemoteSession) {
+    val ctx = LocalContext.current
+    val mic by session.mic.status.collectAsState()
+    val access by session.access.collectAsState()
+    val hasMic = remember(ctx) { ctx.packageManager.hasSystemFeature(PackageManager.FEATURE_MICROPHONE) }
+    if (access.viewOnly || mic.host == MicState.UNSUPPORTED || !hasMic) return
+
+    var pending by remember(session) { mutableStateOf<((Boolean) -> Unit)?>(null) }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        pending?.invoke(granted)
+        pending = null
+    }
+    ToggleRow(
+        title = stringResource(R.string.mic_toggle),
+        desc = Messages.micHint(ctx, mic),
+        checked = mic.enabled,
+        enabled = mic.enabled || (mic.host == MicState.READY && pending == null),
+        warning = mic.failure != null || (mic.host != MicState.READY && mic.host != MicState.PREPARING),
+    ) { on ->
+        if (!on) {
+            session.mic.stop()
+        } else {
+            pending = session.mic.requestPermission() ?: return@ToggleRow
+            permission.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
 }
 
 /** 窄侧栏或大字体下改成整行按钮，图标移到文字旁边。 */
@@ -1378,6 +1430,7 @@ private fun KeyboardCategoryPage(
     if (actions.isNotEmpty()) {
         SystemActions(actions, onSendAction)
     } else {
+        if (ShortcutDefaults.supports(os)) ShortcutCaptureRow(session)
         if (os == OsKind.MAC) SwapCtrlCommand(session)
         Shortcuts(os, onSendCombo)
     }

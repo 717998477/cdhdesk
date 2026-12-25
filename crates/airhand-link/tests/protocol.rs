@@ -87,6 +87,47 @@ fn settings() -> QualitySettings {
     }
 }
 
+/// 桌面和网页的显式布局使用独立消息，不更改手机也在使用的单屏命令。
+#[test]
+fn desktop_virtual_layout_command_and_readback() {
+    use airhand_link::controller::SessionEvent;
+    use airhand_proto::session::{VirtualDisplayState, VirtualDisplayStatus, VirtualLayoutStatus};
+
+    let displays = json!([
+        { "position":"right", "settings":{"width":2560,"height":1440,"scale":125,"follow":false} },
+        { "position":"above", "settings":{"width":1080,"height":1920,"scale":150,"follow":false} }
+    ]);
+    let Command::VirtualLayout { sid, monitors } = serde_json::from_value(json!({
+        "cmd": "virtualLayout", "sid": 3, "monitors": displays,
+    }))
+    .unwrap() else {
+        panic!("wrong command")
+    };
+    assert_eq!(sid, 3);
+    let actual = monitors
+        .iter()
+        .map(|m| VirtualDisplayStatus {
+            settings: m.settings,
+            state: VirtualDisplayState::Ready,
+            width: m.settings.width,
+            height: m.settings.height,
+            scale: m.settings.scale,
+        })
+        .collect();
+    let event = serde_json::to_value(SessionEvent::VirtualLayout {
+        status: Some(VirtualLayoutStatus {
+            monitors,
+            state: VirtualDisplayState::Ready,
+            actual,
+        }),
+    })
+    .unwrap();
+    assert_eq!(event["type"], "virtualLayout");
+    assert_eq!(event["status"]["monitors"], displays);
+    assert_eq!(event["status"]["state"], "ready");
+    assert_eq!(event["status"]["actual"][1]["scale"], 150);
+}
+
 fn commands() -> Vec<(Value, Command)> {
     let settings = settings();
     vec![

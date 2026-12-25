@@ -12,6 +12,7 @@ import android.view.Surface
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.compose.setContent
+import androidx.annotation.RequiresApi
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -321,6 +322,13 @@ class SessionActivity : AirhandActivity(), RemoteView.Host {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         focused.value = hasFocus
+    }
+
+    /** 多屏时不同显示器上的窗口可以同时有焦点。只有用户正在操作的 Activity 才能请求过滤按键。 */
+    @RequiresApi(Build.VERSION_CODES.Q)
+    override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
+        super.onTopResumedActivityChanged(isTopResumedActivity)
+        if (::view.isInitialized) view.topResumed = isTopResumedActivity
     }
 
     /**

@@ -1,5 +1,5 @@
-// WebView2 的网页全屏只铺满 WebView，不改变宿主窗口大小。Windows 桌面版因而可以
-// 只为 Keyboard Lock 进入网页全屏，保留标签栏和工具栏。真正的窗口全屏仍由调用方管。
+// Windows 桌面版在 src-tauri/src/fullscreen.rs 拦下了 Tauri 的自动全屏同步，可以只为
+// Keyboard Lock 进入网页全屏，保留窗口大小、标签栏和工具栏。真正的窗口全屏仍由调用方管。
 // 每个窗口一份：同一网页的不同会话共用 navigator.keyboard，弹出窗口有自己的。
 export const SHORTCUT_MODES = ["local", "fullscreen", "focus"] as const;
 export type ShortcutMode = (typeof SHORTCUT_MODES)[number];

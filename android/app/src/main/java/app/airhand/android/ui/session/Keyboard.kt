@@ -41,7 +41,8 @@ class KeyboardController(
     val mods = mutableStateMapOf<Mod, Sticky>()
 
     /** 外接键盘按着的键 → 按下时发出去的键（Ctrl / ⌘ 互换时不一样），按按下的顺序 */
-    private val held = LinkedHashMap<String, String>()
+    private data class Held(val sent: String, val device: Int)
+    private val held = LinkedHashMap<String, Held>()
 
     /** 按下时和补上的修饰键一起按完了的键（见 [keyDown]）：它的抬起不用再发 */
     private val tapped = HashSet<String>()
@@ -100,18 +101,18 @@ class KeyboardController(
     fun key(e: KeyEvent): Boolean {
         val code = KeyMap.code(e.keyCode) ?: return false
         when (e.action) {
-            KeyEvent.ACTION_DOWN -> keyDown(code, e.metaState)
-            KeyEvent.ACTION_UP -> keyUp(code)
+            KeyEvent.ACTION_DOWN -> keyDown(code, e.metaState, e.deviceId)
+            KeyEvent.ACTION_UP -> keyUp(code, e.deviceId)
             else -> return false
         }
         return true
     }
 
     /** 外接键盘按下一个键。`metaState`：按键事件说这时按着哪些修饰键 */
-    internal fun keyDown(code: String, metaState: Int = 0) {
+    internal fun keyDown(code: String, metaState: Int = 0, device: Int = 0) {
         if (code in MODIFIER_CODES) {
             // 按住时的自动重复照样发，用第一次按下时的映射
-            send(listOf(Input.key(held.getOrPut(code) { mapped(code) }, true)))
+            send(listOf(Input.key(held.getOrPut(code) { Held(mapped(code), device) }.sent, true)))
             return
         }
         // 要和这个键一起按的修饰键：快捷键栏上点了的（写的是什么就发什么），按键事件说按着、却没见到它按下的。
@@ -122,10 +123,10 @@ class KeyboardController(
             if (state(m) != Sticky.OFF) extra += m.code
             if (metaState and m.flag != 0 && side(m.code) !in physical) extra += mapped(m.code)
         }
-        val remote = heldModifiers(held.values)
+        val remote = heldModifiers(held.values.map { it.sent })
         extra.removeAll { side(it) in remote }
         if (extra.isEmpty()) {
-            held[code] = code
+            held[code] = Held(code, device)
             tapped -= code
             send(listOf(Input.key(code, true)))
         } else {
@@ -138,19 +139,21 @@ class KeyboardController(
     }
 
     /** 外接键盘松开一个键：发按下时发的那个。没见到按下的（那时窗口没有焦点、或者已经一起松开了）不发 */
-    internal fun keyUp(code: String) {
+    internal fun keyUp(code: String, device: Int = 0) {
         if (tapped.remove(code)) return
-        val sent = held.remove(code) ?: return
-        send(listOf(Input.key(sent, false)))
+        val key = held[code]?.takeIf { it.device == device } ?: return
+        held.remove(code)
+        send(listOf(Input.key(key.sent, false)))
     }
 
-    /** 松开外接键盘按着的所有键，后按下的先松开。窗口失去焦点时：之后的抬起不一定送得到这里，对方那边会一直按着 */
-    fun releaseKeys() {
-        tapped.clear()
+    /** 失焦时全部松开；键盘拔掉时只松开那一把键盘的键。后按下的先松开。 */
+    fun releaseKeys(device: Int? = null) {
+        if (device == null) tapped.clear()
         if (held.isEmpty()) return
-        val ups = held.values.toList().asReversed().map { Input.key(it, false) }
-        held.clear()
-        send(ups)
+        val keys = held.values.filter { device == null || it.device == device }
+        if (keys.isEmpty()) return
+        held.values.removeAll { device == null || it.device == device }
+        send(keys.asReversed().map { Input.key(it.sent, false) })
     }
 
     /** 外接键盘上的这个键发给对方时是哪个键：只有 Ctrl 和 ⌘ 可能互换 */
@@ -173,26 +176,43 @@ class KeyboardController(
 }
 
 /**
- * 外接键盘的哪些按键在输入法之前发（见 RemoteView.onKeyPreIme）。
- *
- * 按下：Ctrl / ⌘ 本身和带着它们的组合键，不然输入法会自己处理掉（Ctrl+C 之类，发不到对方）；别的键照样先给输入法（打拼音）。
- * 抬起跟着按下走：按下是在输入法之前发的，抬起也在之前发（Ctrl+C 先松开 Ctrl 时，C 的抬起已经不带 Ctrl 了）；
- * 按下给了输入法的，抬起也给它。输入法只看到按下、看不到抬起会乱，例如单按 Shift 切换中英文是按下时放过去、抬起时才切换
+ * 外接键盘在输入法之前发的快捷键（见 [RemoteView.beforeIme]）。普通模式发 Ctrl / ⌘，接管系统快捷键
+ * 时还包括 Alt。普通打字、单按 Shift 切换中英文等留给输入法。先松修饰键时，主键的抬起已经不带
+ * 修饰键了，所以用第一次按下决定抬起走哪里；两把键盘上同名的键分开记。
  */
-internal class ImeBypass {
-    /** 按下在输入法之前发了、还没抬起的键（Android 的按键码） */
-    private val keys = HashSet<Int>()
+internal class ShortcutKeys {
+    private val captured = mutableSetOf<Pair<Int, Int>>()
 
-    /** 这个按键要不要在输入法之前发。`shortcut`：按着 Ctrl / ⌘，或者它就是 Ctrl / ⌘ */
-    fun early(keyCode: Int, down: Boolean, shortcut: Boolean): Boolean = if (down) shortcut else keys.remove(keyCode)
-
-    /** 在输入法之前发了一个按下。按住时的自动重复不算：第一次按下给了输入法的，抬起也给它 */
-    fun sent(keyCode: Int, repeatCount: Int) {
-        if (repeatCount == 0) keys += keyCode
+    fun handle(
+        device: Int, code: Int, action: Int, repeats: Int, meta: Int, system: Boolean,
+        forward: () -> Boolean,
+    ): Boolean {
+        val key = device to code
+        if (action == KeyEvent.ACTION_UP) return captured.remove(key) && forward()
+        if (action != KeyEvent.ACTION_DOWN) return false
+        // 接管时连重复事件也跟第一次按下走，不能因中途按下 Alt 抢走输入法正在处理的键。
+        if (repeats > 0) return (if (system) key in captured else isShortcut(code, meta, system)) && forward()
+        captured.remove(key)
+        if (!isShortcut(code, meta, system) || KeyMap.code(code) == null || !forward()) return false
+        captured += key
+        return true
     }
 
-    /** 窗口失去焦点：按着的键都已经松开了（KeyboardController.releaseKeys） */
-    fun clear() = keys.clear()
+    fun removeDevice(deviceId: Int) {
+        captured.removeAll { it.first == deviceId }
+    }
+
+    fun clear() = captured.clear()
+}
+
+internal fun isShortcut(code: Int, meta: Int, system: Boolean): Boolean {
+    if (meta and (KeyEvent.META_CTRL_MASK or KeyEvent.META_META_MASK) != 0) return true
+    if (system && meta and KeyEvent.META_ALT_MASK != 0) return true
+    return when (code) {
+        KeyEvent.KEYCODE_CTRL_LEFT, KeyEvent.KEYCODE_CTRL_RIGHT, KeyEvent.KEYCODE_META_LEFT, KeyEvent.KEYCODE_META_RIGHT -> true
+        KeyEvent.KEYCODE_ALT_LEFT, KeyEvent.KEYCODE_ALT_RIGHT -> system
+        else -> false
+    }
 }
 
 /**

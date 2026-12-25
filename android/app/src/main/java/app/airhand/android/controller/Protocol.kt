@@ -200,6 +200,7 @@ object Commands {
         cmd("virtualDisplay", sid).put("settings", JSONObject()
             .put("width", size.width).put("height", size.height).put("follow", size.follow).put("scale", scale))
     fun audio(sid: Int, enabled: Boolean): JSONObject = cmd("audio", sid).put("enabled", enabled)
+    fun mic(sid: Int, enabled: Boolean): JSONObject = cmd("mic", sid).put("enabled", enabled)
     fun hostMute(sid: Int, on: Boolean): JSONObject = cmd("hostMute", sid).put("on", on)
     fun viewOnly(sid: Int, on: Boolean): JSONObject = cmd("viewOnly", sid).put("on", on)
 

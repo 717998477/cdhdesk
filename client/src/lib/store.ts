@@ -24,6 +24,7 @@ import type {
 import type { ExtensionChoice, ResolutionDraft } from "./connection-form";
 import { fmtCode, sameDevice } from "./devices";
 import { ENHANCE_LEVELS, type EnhanceLevel } from "./enhance";
+import { OS } from "./platform";
 import { SCROLL_STYLES, type ScrollStyle } from "./scroll-style";
 import { DEFAULT_PRESET, type PresetId } from "./presets";
 import type { DesktopMode, RemoteSession } from "./session";
@@ -139,8 +140,8 @@ interface State {
    * 关掉时只看画面里的。所有会话通用，默认打开（见 session.ts 的 applyCursor）
    */
   localCursor: boolean;
-  /** 在本机用图片代替系统指针，不改变发给对方的坐标或画质设置。 */
-  softwareCursor: boolean;
+  /** Windows 桌面版默认只在窗口全屏时绘制；旧配置中的显式选择优先。 */
+  softwareCursor: boolean | "fullscreen";
   /** 原始大小显示、画面比窗口大时画面怎么跟着指针移动（所有会话通用，见 scroll-style.ts） */
   scrollStyle: ScrollStyle;
   /** 客户端锁定的设置（桌面版；见 src-tauri/src/clientlock.rs） */
@@ -208,7 +209,7 @@ export function loadLocalCursor(): boolean {
 
 /** 桌面版的 WebView 是临时的，和外观一样从配置文件注入；网页版才读浏览器存储。 */
 const injected = globalThis as {
-  __AIRHAND_SOFTWARE_CURSOR__?: boolean;
+  __AIRHAND_SOFTWARE_CURSOR__?: boolean | null;
   __AIRHAND_PLAY_REMOTE_SOUND__?: boolean;
   __AIRHAND_METAL_CODECS__?: unknown;
 };
@@ -281,7 +282,9 @@ let state: State = {
   soundSaveFailed: false,
   enhance: loadEnhance(),
   localCursor: loadLocalCursor(),
-  softwareCursor: loadToggle(SOFTWARE_CURSOR_KEY, injected.__AIRHAND_SOFTWARE_CURSOR__, false),
+  softwareCursor: api.kind === "desktop"
+    ? injected.__AIRHAND_SOFTWARE_CURSOR__ ?? (OS === "win" ? "fullscreen" : false)
+    : loadToggle(SOFTWARE_CURSOR_KEY, undefined, false),
   scrollStyle: loadScrollStyle(),
   lock: null,
   locked: false,
@@ -443,7 +446,12 @@ export const store = {
     const isSession = state.sessions.some((s) => s.id === view);
     set({ view: isSession || view === "grid" ? view : "home", immersive: isSession ? state.immersive : false });
   },
-  setImmersive: (immersive: boolean) => set({ immersive }),
+  setImmersive: (immersive: boolean) => {
+    set({ immersive });
+    // 在请求窗口全屏前切换指针，不能等 resize 或下一包远端光标。
+    const active = state.sessions.find((s) => s.id === state.view);
+    if (active && isDesktop(active)) active.refreshCursor();
+  },
   setRoute: (route: RoutePolicy) => {
     saveLocal(ROUTE_KEY, route);
     set({ route });
@@ -473,13 +481,6 @@ export const store = {
     if (localCursor === state.localCursor) return;
     saveLocal(LOCAL_CURSOR_KEY, localCursor ? "1" : "0");
     set({ localCursor });
-    for (const s of state.sessions.filter(isDesktop)) s.refreshCursor();
-  },
-  setSoftwareCursor: (softwareCursor: boolean) => {
-    if (softwareCursor === state.softwareCursor) return;
-    if (api.saveSoftwareCursor) void api.saveSoftwareCursor(softwareCursor).catch(console.warn);
-    else saveLocal(SOFTWARE_CURSOR_KEY, softwareCursor ? "1" : "0");
-    set({ softwareCursor });
     for (const s of state.sessions.filter(isDesktop)) s.refreshCursor();
   },
   /** 滚屏方式：记下来，下一次移动指针时生效 */

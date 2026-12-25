@@ -24,6 +24,7 @@ use airhand_proto::session::{
     AppWindow, ApplicationState, ByeReason, Codec, ControllerDatagram, ControllerMsg, DirectOffer,
     DisplayInfo, ExtensionState, GamepadSupport, HostMsg, MAX_GAMEPADS, MicState, Notice, Platform,
     PrivacyState, REPORT_EVERY, SystemAction, VideoReport, VirtualDisplayStatus,
+    VirtualLayoutStatus, valid_virtual_layout,
 };
 use airhand_proto::terminal::{TermError, TermEvent};
 use airhand_proto::{MAX_STREAMS, datagram};
@@ -339,7 +340,10 @@ pub enum SessionEvent {
     VirtualDisplay {
         status: Option<VirtualDisplayStatus>,
     },
-    /// 被控端可以新建的额外虚拟屏状态：当前数量、上限（0=不支持）
+    VirtualLayout {
+        status: Option<VirtualLayoutStatus>,
+    },
+    /// 旧界面兼容：被控端可新建的额外虚拟屏状态：当前数量、上限（0=不支持）
     VirtualDisplays {
         count: u8,
         max: u8,
@@ -1130,6 +1134,17 @@ pub(super) async fn run(
                 HostMsg::VirtualDisplay(status) => {
                     let status = status.filter(|s| s.state.is_known() && s.settings.valid());
                     let _ = out.event(SessionEvent::VirtualDisplay { status });
+                }
+                HostMsg::VirtualLayout(status) => {
+                    let status = status.filter(|s| {
+                        s.state.is_known()
+                            && valid_virtual_layout(&s.monitors)
+                            && (s.actual.is_empty() || s.actual.len() == s.monitors.len())
+                            && s.actual
+                                .iter()
+                                .all(|d| d.state.is_known() && d.settings.valid())
+                    });
+                    let _ = out.event(SessionEvent::VirtualLayout { status });
                 }
                 HostMsg::VirtualDisplays { count, max } => {
                     let _ = out.event(SessionEvent::VirtualDisplays { count, max });

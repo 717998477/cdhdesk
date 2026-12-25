@@ -440,22 +440,198 @@ test("mouse moves coalesce, ordered key edges stay in bounded batches", async ()
   input.dispose();
 });
 
-test("软件光标跟随本机绝对坐标，点击后继续移动；切回系统光标和隐藏都不改变发送的输入", async () => {
+function cursorHarness() {
   const { canvas, fire, locks } = fakeCanvas();
-  const images: any[] = [];
   const win = new EventTarget();
-  canvas.style = {};
-  canvas.ownerDocument = Object.assign(new EventTarget(), {
-    defaultView: win,
+  const images: any[] = [];
+  function appendChild(this: unknown, img: any) {
+    img.parentElement = this;
+    images.push(img);
+  }
+  const doc = canvas.ownerDocument = Object.assign(new EventTarget(), {
+    defaultView: win, pointerLockElement: null as object | null,
+    elementFromPoint: () => canvas,
     createElement(tag: string) {
       assert.equal(tag, "img");
       return { style: {}, remove() { images.splice(images.indexOf(this), 1); } };
     },
+    body: { appendChild },
   });
-  canvas.appendChild = (img: any) => images.push(img);
+  canvas.style = {};
+  canvas.appendChild = appendChild;
+  let over = "button";
+  canvas.contains = (node: unknown) => node === canvas || over === "screen";
+  let enabled = false;
+  const root = Object.assign(new EventTarget(), {
+    ownerDocument: doc,
+    nodeType: 1,
+    contains(node: unknown) { return node === this || node === canvas; },
+    setAttribute(name: string) { enabled = name === "data-software-session"; },
+    removeAttribute(name: string) { if (name === "data-software-session") enabled = false; },
+    closest(selector: string) { return selector.includes("button") && over === "button"; },
+  });
   const sent: any[] = [];
   const input = new RemoteInput(canvas, () => true, events => sent.push(...events));
   input.interactive = true;
+  const cursor = input.cursor;
+  cursor.attach(root as unknown as HTMLElement);
+  const move = (target: string, clientX: number, pointerType = "mouse", type = "pointermove") => {
+    over = target;
+    root.dispatchEvent(Object.assign(new Event(type), { pointerType, clientX, clientY: 20 }));
+  };
+  const check = (visible: boolean) => {
+    assert.equal(images.length, visible ? 1 : 0);
+    assert.equal(enabled, visible);
+  };
+  return { input, cursor, canvas, fire, locks, win, doc, root, sent, images, move, check };
+}
+
+test("进入全屏前接手按钮上的指针，画面、热区和菜单共用光标；失焦、触控笔和退出全屏时恢复系统指针", async () => {
+  const { input, cursor, canvas, fire, win, doc, root, sent, images, move, check } = cursorHarness();
+  cursor.set("default", false);
+  move("button", 50, "mouse", "pointerdown");
+  check(false);
+  cursor.set("default", true);
+  check(true);
+  const hand = images[0].src;
+  assert.equal(images[0].style.transform, "translate3d(50px, 20px, 0)");
+  const shape = { url: "remote", hx: 7, hy: 8 };
+  cursor.set(shape, true);
+  cursor.repoint({ clientX: 100, clientY: 100 });
+  assert.equal(images[0].src, hand, "远端光标包不改变工具栏的手形");
+  assert.equal(images[0].style.transform, "translate3d(50px, 20px, 0)");
+  move("edge", 20);
+  assert.notEqual(images[0].src, hand);
+  move("screen", 100);
+  fire("pointerenter", { pointerType: "mouse", clientX: 100, clientY: 20 });
+  check(true);
+  assert.equal(images[0].src, shape.url);
+  assert.equal(images[0].style.left, "-7px");
+  fire("pointerleave", { pointerType: "mouse", relatedTarget: root });
+  check(true);
+  move("button", 80);
+  assert.equal(images[0].src, hand);
+  win.dispatchEvent(new Event("blur"));
+  check(false);
+  assert.equal(canvas.style.cursor, "default");
+  move("button", 81);
+  move("button", 82, "pen");
+  check(false);
+  move("button", 83);
+  doc.pointerLockElement = {};
+  doc.dispatchEvent(new Event("pointerlockchange"));
+  move("edge", 90);
+  check(false);
+  doc.pointerLockElement = null;
+  move("button", 95);
+  cursor.set(shape, false);
+  check(false);
+  assert.equal(canvas.style.cursor, "url(remote) 7 8, default");
+  cursor.set(shape, true);
+  check(true);
+  await Promise.resolve();
+  assert.deepEqual(sent, []);
+  input.dispose();
+  move("button", 70);
+  check(false);
+});
+
+test("标注期间从按钮移回画面，恢复控制时不等下一次移动就按实际坐标显示远端光标", async () => {
+  const { input, cursor, canvas, fire, images, move, check, sent } = cursorHarness();
+  const shape = { url: "remote", hx: 4, hy: 2 };
+  cursor.set(shape, true);
+  input.interactive = false;
+  cursor.set(shape, false);
+  move("button", 85);
+  move("screen", 60);
+  move("screen", 45);
+  check(false);
+  input.interactive = true;
+  cursor.set(shape, true);
+  check(true);
+  assert.equal(images[0].parentElement, canvas);
+  assert.equal(images[0].style.transform, "translate3d(45px, 20px, 0)");
+  assert.equal(images[0].src, shape.url);
+  const at = { pointerType: "mouse", pointerId: 1, clientX: 45, clientY: 20, button: 0 };
+  fire("pointerdown", { ...at, buttons: 1 });
+  fire("pointerup", { ...at, buttons: 0 });
+  await Promise.resolve();
+  assert.deepEqual(sent[0], { type: "mouseMove", x: 0.45, y: 0.2 });
+  input.dispose();
+});
+
+test("画面捕获指针拖过本机控件：只把内置箭头挂到顶层，返回画面恢复远端热点，按键不丢失", async () => {
+  const { input, cursor, canvas, fire, images, root, doc, sent, check } = cursorHarness();
+  cursor.set({ url: "remote", hx: 7, hy: 8 }, true);
+  const at = { pointerType: "mouse", pointerId: 1, clientX: 45, clientY: 20, button: 0, buttons: 1 };
+  fire("pointerdown", at);
+  const remote = images[0];
+  assert.equal(remote.parentElement, canvas);
+  doc.elementFromPoint = () => root;
+  fire("pointermove", { ...at, button: -1, clientY: 5 });
+  check(true);
+  assert.notEqual(images[0], remote);
+  assert.equal(images[0].parentElement, doc.body);
+  assert.match(images[0].src, /^data:image\/svg/);
+  cursor.set({ url: "new remote", hx: 3, hy: 2 }, true);
+  assert.match(images[0].src, /^data:image\/svg/);
+  doc.elementFromPoint = () => canvas;
+  fire("pointermove", { ...at, button: -1 });
+  check(true);
+  assert.equal(images[0].parentElement, canvas);
+  assert.equal(images[0].src, "new remote");
+  assert.equal(images[0].style.left, "-3px");
+  fire("pointerup", { ...at, buttons: 0 });
+  await Promise.resolve();
+  assert.deepEqual(sent.filter(e => e.type === "mouseButton").map(e => e.down), [true, false]);
+  input.dispose();
+});
+
+test("从工具栏按住鼠标移进画面时光标跟随，松开后下一次点击照常发给远端", async () => {
+  const { canvas, fire } = fakeCanvas();
+  const sent: any[] = [];
+  const input = new RemoteInput(canvas, () => true, events => sent.push(...events));
+  input.interactive = true;
+  const positions: number[] = [];
+  input.cursor.move = at => { positions.push(at.clientX); };
+  const at = { pointerType: "mouse", pointerId: 1, clientX: 10, clientY: 20, button: 0, buttons: 1 };
+  fire("pointerenter", at);
+  fire("pointermove", { ...at, button: -1, clientX: 32 });
+  assert.deepEqual(positions, [10, 32]);
+  fire("pointerup", { ...at, buttons: 0, clientX: 32 });
+  await Promise.resolve();
+  assert.deepEqual(sent, []);
+  fire("pointerdown", at);
+  fire("pointerup", { ...at, buttons: 0 });
+  await Promise.resolve();
+  assert.deepEqual(sent.filter(e => e.type === "mouseButton").map(e => e.down), [true, false]);
+  input.dispose();
+});
+
+test("工具栏拖入画面时，持续滚动和异步推回只更新本机，不借用旧坐标发送移动", async () => {
+  const { input, fire, sent, images } = cursorHarness();
+  input.cursor.set("default", true);
+  const at = { pointerType: "mouse", clientX: 20, clientY: 30, button: -1, buttons: 0 };
+  fire("pointermove", at);
+  await Promise.resolve();
+  assert.equal(sent.splice(0).length, 1);
+  fire("pointerleave", at);
+  fire("pointerenter", { ...at, clientX: 80, buttons: 1 });
+  input.repoint();
+  input.repoint({ clientX: 65, clientY: 50 });
+  assert.equal(images[0].style.transform, "translate3d(65px, 50px, 0)");
+  fire("pointerup", { ...at, clientX: 65, clientY: 50, button: 0 });
+  input.repoint();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.deepEqual(sent, []);
+  fire("pointermove", { ...at, clientX: 40 });
+  await Promise.resolve();
+  assert.deepEqual(sent, [{ type: "mouseMove", x: 0.4, y: 0.3 }]);
+  input.dispose();
+});
+
+test("软件光标跟随本机绝对坐标，点击后继续移动；切回系统光标和隐藏都不改变发送的输入", async () => {
+  const { canvas, fire, locks, images, win, sent, input } = cursorHarness();
   const at = { pointerType: "mouse", pointerId: 1, clientX: 25, clientY: 40, buttons: 0 };
   input.cursor.set("default", true);
   fire("pointerenter", { ...at, pointerType: "touch" });

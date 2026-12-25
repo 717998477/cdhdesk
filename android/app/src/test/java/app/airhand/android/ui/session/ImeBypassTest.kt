@@ -7,13 +7,14 @@ import org.junit.Test
 
 /** 外接键盘的哪些按键在输入法之前发：Ctrl / ⌘ 的组合键，抬起跟着按下走 */
 class ImeBypassTest {
-    private val b = ImeBypass()
+    private val b = ShortcutKeys()
 
     /** 模拟 RemoteView.onKeyPreIme：要提前的就当作已经发了 */
-    private fun down(keyCode: Int, shortcut: Boolean, repeatCount: Int = 0): Boolean =
-        b.early(keyCode, true, shortcut).also { if (it) b.sent(keyCode, repeatCount) }
+    private fun down(keyCode: Int, shortcut: Boolean, repeatCount: Int = 0): Boolean = b.handle(
+        1, keyCode, KeyEvent.ACTION_DOWN, repeatCount, if (shortcut) KeyEvent.META_CTRL_ON else 0, system = false,
+    ) { true }
 
-    private fun up(keyCode: Int): Boolean = b.early(keyCode, false, false)
+    private fun up(keyCode: Int): Boolean = b.handle(1, keyCode, KeyEvent.ACTION_UP, 0, 0, system = false) { true }
 
     /** 先松开 Ctrl：C 的抬起已经不带 Ctrl，也要在输入法之前发 */
     @Test

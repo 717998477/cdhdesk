@@ -18,6 +18,12 @@
 
 use tauri::WebviewWindow;
 
+#[cfg(all(windows, test))]
+mod windows_test;
+
+#[cfg(windows)]
+pub use webview2::SeparateFullscreen;
+
 #[cfg(target_os = "macos")]
 pub use mac::{reset, set};
 
@@ -43,11 +49,72 @@ pub fn webview_inset() -> f64 {
 #[cfg(not(target_os = "macos"))]
 pub fn set(window: &WebviewWindow, on: bool) -> tauri::Result<()> {
     if on {
-        window.set_fullscreen(true)?;
+        set_native(window, true)?;
         pause_edge_resize(window, true)
     } else {
         pause_edge_resize(window, false)?;
-        window.set_fullscreen(false)
+        set_native(window, false)
+    }
+}
+
+/// 控制台和独立窗口的全屏按钮。Windows 的 SetFullscreen 消息不区分来源，所以显式请求
+/// 必须在主线程直接执行，不经过下面过滤的事件队列。
+pub fn set_native(window: &WebviewWindow, on: bool) -> tauri::Result<()> {
+    #[cfg(windows)]
+    {
+        let w = window.clone();
+        window.run_on_main_thread(move || {
+            if let Err(e) = w.set_fullscreen(on) {
+                tracing::warn!("can't change window fullscreen: {e}");
+            }
+        })
+    }
+    #[cfg(not(windows))]
+    window.set_fullscreen(on)
+}
+
+/// 窗口模式下的 Keyboard Lock 也需要网页全屏（见 keyboard-lock.ts）。Tauri 监听 WebView2 的
+/// ContainsFullScreenElementChanged，把进出网页全屏都投递成窗口全屏消息（#383）。
+/// 在窗口改变大小之前拦下这条自动同步，窗口全屏只由界面显式控制。
+#[cfg(windows)]
+mod webview2 {
+    use tauri::EventLoopMessage;
+    use tauri_runtime_wry::tao::event::Event;
+    use tauri_runtime_wry::tao::event_loop::{ControlFlow, EventLoopProxy, EventLoopWindowTarget};
+    use tauri_runtime_wry::{
+        Context, EventLoopIterationContext, Message, Plugin, PluginBuilder, WebContextStore,
+        WindowMessage,
+    };
+
+    pub struct SeparateFullscreen;
+
+    impl PluginBuilder<EventLoopMessage> for SeparateFullscreen {
+        type Plugin = Self;
+
+        fn build(self, _: Context<EventLoopMessage>) -> Self {
+            self
+        }
+    }
+
+    impl Plugin<EventLoopMessage> for SeparateFullscreen {
+        fn on_event(
+            &mut self,
+            event: &Event<'_, Message<EventLoopMessage>>,
+            _: &EventLoopWindowTarget<Message<EventLoopMessage>>,
+            _: &EventLoopProxy<Message<EventLoopMessage>>,
+            _: &mut ControlFlow,
+            context: EventLoopIterationContext<'_, EventLoopMessage>,
+            _: &WebContextStore,
+        ) -> bool {
+            let Event::UserEvent(Message::Window(id, WindowMessage::SetFullscreen(_))) = event
+            else {
+                return false;
+            };
+            context.windows.0.borrow().get(id).is_some_and(|window| {
+                window.label() == crate::CONSOLE
+                    || window.label().starts_with(crate::popout::PREFIX)
+            })
+        }
     }
 }
 

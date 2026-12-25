@@ -363,6 +363,7 @@ impl Platform for Phone {
             | Request::OrientExtension(_)
             | Request::PositionExtension(_)
             | Request::VirtualDisplay(_)
+            | Request::VirtualLayout(_)
             | Request::VirtualDisplays(_)
             | Request::HostMute(_)
             | Request::Annotate { .. } => {}

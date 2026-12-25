@@ -1283,7 +1283,12 @@ kbd {
   gap: 10px;
 }
 .virtual-size > div { display: grid; gap: 6px; }
-.virtual-panel > button { justify-self: end; }
+.virtual-list { display: grid; min-width: 0; gap: 4px; }
+.virtual-list .dd-item { min-width: 0; overflow-wrap: anywhere; }
+.virtual-list .dd-item span:first-child { flex-shrink: 0; }
+.virtual-actions { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; }
+.virtual-actions .primary-btn { margin-inline-start: auto; }
+.virtual-panel .extension-position .choices label > span { font-size: var(--type-ui); }
 .virtual-panel .text-input {
   width: 100%;
   min-width: 0;
@@ -2426,12 +2431,24 @@ html.os-mac .stage .remote-canvas.metal-ready { opacity: 0; }
   .annotation-tools [aria-pressed="true"] { outline: 2px solid Highlight; outline-offset: -3px; }
 }
 /* 与 clientX/Y 一样相对当前窗口；不随 1:1 画面滚动，不撑开滚动区，不挡住点击。 */
+[data-software-session], [data-software-session] * {
+  cursor: none !important;
+}
 .software-cursor {
   position: fixed;
   z-index: 1;
   pointer-events: none;
   user-select: none;
   will-change: transform;
+}
+/* 远端光标不能越过画面和滚动视口，也不能盖住本机控件。
+   clip-path 同时建立层叠上下文，不改变 fixed 光标的窗口坐标。 */
+[data-software-session] :is(.canvas-host, .remote-screen) {
+  clip-path: inset(0);
+}
+/* 只有内置箭头和手形会挂到窗口顶层。 */
+body > .software-cursor {
+  z-index: 1001;
 }
 .stage-overlay {
   position: absolute;

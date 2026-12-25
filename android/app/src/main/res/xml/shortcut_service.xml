@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 不订阅界面事件，不读取窗口，不注入手势。只在用户主动接管时动态请求过滤按键。 -->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/shortcut_service_description"
+    android:summary="@string/shortcut_service_summary"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:canRequestFilterKeyEvents="true" />

@@ -374,7 +374,10 @@ struct Desktop {
     )>,
     #[cfg(windows)]
     virtual_sent: Option<airhand_proto::session::VirtualDisplayStatus>,
-    /// 告诉过控制端的额外虚拟屏数量和上限
+    #[cfg(windows)]
+    layout_sent: Option<airhand_proto::session::VirtualLayoutStatus>,
+    /// 旧控制端（Android）兼容：上次发送的额外虚拟屏数量和上限
+    #[cfg(windows)]
     virtual_displays_sent: Option<(u8, u8)>,
     extended_view: ExtendedView,
     /// 独立扩展屏是否已经就绪过一次：首次就绪时重建采集管线，避免早于虚拟显示器激活打开的采集一直黑屏/不刷新
@@ -534,6 +537,9 @@ impl Desktop {
             extension_sent: None,
             #[cfg(windows)]
             virtual_sent: None,
+            #[cfg(windows)]
+            layout_sent: None,
+            #[cfg(windows)]
             virtual_displays_sent: None,
             extended_view: ExtendedView::default(),
             extension_ready: false,
@@ -570,25 +576,30 @@ impl Desktop {
         Ok(())
     }
 
-    fn send_virtual_displays(&mut self) -> Result<()> {
-        if self.view_only || self.extension.is_some() || self.identity.is_some() {
-            return Ok(());
-        }
-        let status = self.screens.virtual_displays();
-        if self.virtual_displays_sent != Some(status) {
-            self.out.send(&HostMsg::VirtualDisplays {
-                count: status.0,
-                max: status.1,
-            })?;
-            self.virtual_displays_sent = Some(status);
-        }
-        Ok(())
-    }
-
     fn send_display_status(&mut self, state: Option<ExtensionState>) -> Result<()> {
         #[cfg(windows)]
         if self.identity.is_none() && !self.view_only {
-            let status = self.screens.virtual_display(self.extension.is_some());
+            let (layout, status) = self.screens.display_status(self.extension.is_some());
+            let legacy = layout.as_ref().map(|s| {
+                let count = s.monitors.len().saturating_sub(1).min(3) as u8;
+                let max = if s.state == airhand_proto::session::VirtualDisplayState::Shared
+                    || s.state == airhand_proto::session::VirtualDisplayState::Failed
+                {
+                    0
+                } else {
+                    3
+                };
+                (count, max)
+            });
+            if layout != self.layout_sent {
+                self.out.send(&HostMsg::VirtualLayout(layout.clone()))?;
+                self.layout_sent = layout;
+            }
+            if legacy != self.virtual_displays_sent {
+                let (count, max) = legacy.unwrap_or((0, 0));
+                self.out.send(&HostMsg::VirtualDisplays { count, max })?;
+                self.virtual_displays_sent = legacy;
+            }
             if status != self.virtual_sent {
                 self.out.send(&HostMsg::VirtualDisplay(status))?;
                 self.virtual_sent = status;
@@ -969,6 +980,8 @@ impl Desktop {
             #[cfg(windows)]
             {
                 self.virtual_sent = None;
+                self.layout_sent = None;
+                self.virtual_displays_sent = None;
             }
             self.screens.release_control();
         }
@@ -1162,7 +1175,7 @@ impl Platform for Desktop {
             gate.admitted(self.session_id, ip, &admitted);
             self.gate = Some(gate);
         }
-        if let Err(e) = self.send_virtual_displays() {
+        if let Err(e) = self.send_display_status(None) {
             warn!(session_id = self.session_id, "can't send virtual display state: {e:#}");
         }
         #[cfg(target_os = "linux")]
@@ -1388,10 +1401,53 @@ impl Platform for Desktop {
                         .configure_virtual_display(self.extension.is_some(), _settings);
                 }
             }
-            Request::VirtualDisplays(count) => {
-                if self.identity.is_none() && !self.view_only && self.extension.is_none() {
-                    self.screens.set_virtual_displays(count);
-                    self.send_virtual_displays()?;
+            Request::VirtualLayout(_monitors) => {
+                #[cfg(windows)]
+                if self.layout_sent.is_some()
+                    && self.identity.is_none()
+                    && !self.view_only
+                    && self.extension.is_none()
+                {
+                    self.screens.configure_layout(_monitors);
+                }
+            }
+            Request::VirtualDisplays(_count) => {
+                #[cfg(windows)]
+                if self.layout_sent.is_some()
+                    && self.identity.is_none()
+                    && !self.view_only
+                    && self.extension.is_none()
+                {
+                    // Android 旧界面只有“新建/移除虚拟屏”的计数，没有逐屏布局。把它翻译成
+                    // VirtualLayout：0 恢复自动补屏，N 表示 1 块主虚拟屏 + N 块额外虚拟屏。
+                    let monitors = if _count == 0 {
+                        Vec::new()
+                    } else {
+                        let n = _count.min(3) as usize + 1;
+                        let (mut width, mut height) = self
+                            .displays
+                            .iter()
+                            .find(|d| d.primary)
+                            .or_else(|| self.displays.first())
+                            .map_or((1920, 1080), |d| (d.width.max(1), d.height.max(1)));
+                        if width.saturating_mul(height).saturating_mul(n as u32) > 8192 * 4320 {
+                            width = 1920;
+                            height = 1080;
+                        }
+                        let settings = airhand_proto::session::VirtualDisplaySettings {
+                            width,
+                            height,
+                            scale: 0,
+                            follow: false,
+                        };
+                        (0..n)
+                            .map(|_| airhand_proto::session::VirtualMonitor {
+                                settings,
+                                position: airhand_proto::handshake::ExtensionPosition::Right,
+                            })
+                            .collect()
+                    };
+                    self.screens.configure_layout(monitors);
                 }
             }
             // 终端会话的请求由会话自己处理（见 airhand_link::host::terminal），到不了这里
@@ -1539,7 +1595,6 @@ impl Platform for Desktop {
                     return Ok(None);
                 }
                 self.refresh_displays().await?;
-                self.send_virtual_displays()?;
             }
             Tick::ExtensionRestart => {
                 if self.extension_restart.take().is_some() && self.extension.is_some() {

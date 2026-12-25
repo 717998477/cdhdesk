@@ -31,6 +31,11 @@ object Native {
     ): ByteArray?
     @JvmStatic external fun ctlAck(handle: Long, sid: Int, seq: Int)
 
+    /** 本机麦克风的一个 Opus 包（48 kHz 单声道，20 ms），Rust 补上声音包头。 */
+    @JvmStatic external fun ctlMic(
+        handle: Long, sid: Int, buf: ByteBuffer, offset: Int, len: Int, seq: Int, start: Boolean, captureUs: Long,
+    )
+
     @JvmStatic external fun screenCreate(cols: Int, rows: Int): Long
     @JvmStatic external fun screenRelease(id: Long)
     @JvmStatic external fun screenAction(id: Long, json: String): String?

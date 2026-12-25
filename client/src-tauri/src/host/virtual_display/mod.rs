@@ -8,6 +8,11 @@
 //! 虚拟显示器补上（"补屏"）；显示器回来了就停用它。会话开始时没有显示器的话，会话等它出来再开始
 //! （见 `host::session`）。
 //!
+//! # 显式虚拟屏布局
+//!
+//! 独占控制的普通桌面可以主动要求 1–4 块虚拟屏，不要求防窥或拔掉本机屏。
+//! 不接管会话的视图，和本机的多块屏一样由控制端选看。正常结束或放弃控制时撤销。
+//!
 //! # 无线扩展屏
 //!
 //! 保留本机显示器和键鼠。申请的会话共用一块独立的虚拟显示器，只有这些会话自动切过去。最后一个使用者
@@ -442,6 +447,11 @@ impl Wanted {
         {
             return;
         }
+        #[cfg(windows)]
+        if self.controls.layout.is_some() {
+            self.extensions.insert(id, Extension::Failed);
+            return;
+        }
         // 重复的打开请求不能推迟超时
         if matches!(self.extensions.get(&id), None | Some(Extension::Failed)) {
             // 已经在用的屏不能改大小，否则会打断别的会话。旧控制端仍可加入任意尺寸。
@@ -689,12 +699,18 @@ pub fn available() -> bool {
 /// 会话开始：有会话就要有显示器可看（补屏）
 pub fn join(session_id: u64) -> Lease {
     let usable = available();
+    #[cfg(windows)]
+    let supports_layout = usable && device::supports_layout();
     #[cfg(target_os = "macos")]
     let privacy = curtain::usable();
     let mut w = HUB.wants.lock().unwrap();
     w.sessions.insert(session_id);
     w.idle_since = None;
     w.set_usable(usable);
+    #[cfg(windows)]
+    {
+        w.controls.supports_layout = supports_layout;
+    }
     #[cfg(target_os = "macos")]
     {
         w.curtain = privacy;
@@ -734,7 +750,7 @@ impl Lease {
         {
             w.controls.desktops.insert(self.session_id);
             if first {
-                w.controls.desktop = Default::default();
+                w.controls.reset_desktop();
             }
             displays_changed();
         }
@@ -751,7 +767,9 @@ impl Lease {
         w.holders.remove(&self.session_id);
         w.extensions.remove(&self.session_id);
         #[cfg(windows)]
-        w.controls.desktops.remove(&self.session_id);
+        if w.controls.desktops.remove(&self.session_id) && w.controls.desktops.is_empty() {
+            w.controls.reset_desktop();
+        }
         publish(&w);
         w.poke();
         displays_changed();
@@ -933,7 +951,8 @@ pub fn release_privacy() {
     let mut w = HUB.wants.lock().unwrap();
     #[cfg(windows)]
     if w.controls.desktops.is_empty() {
-        w.controls.desktop = Default::default();
+        w.controls.reset_desktop();
+        w.poke();
     }
     if !w.holders.is_empty() || w.linger.is_none() {
         return;
@@ -1007,6 +1026,11 @@ pub fn virtual_screen() -> VirtualScreen {
     #[cfg(any(windows, target_os = "macos"))]
     let extending = {
         let w = HUB.wants.lock().unwrap();
+        // 多块主动添加的屏都不是临时补屏。否则 follow_view 会把另一块虚拟屏误判为本机屏回来。
+        #[cfg(windows)]
+        if w.controls.layout.is_some() {
+            return VirtualScreen::default();
+        }
         if w.privacy(Instant::now()) || w.on || w.extra_displays > 0 {
             return VirtualScreen::default();
         }

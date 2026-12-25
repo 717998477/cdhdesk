@@ -16,7 +16,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use airhand_mobile::terminal;
-use airhand_proto::media::Kind;
+use airhand_proto::media::{self, AudioHeader, Kind};
 use airhand_proto::session::Codec;
 use jni::JNIEnv;
 use jni::objects::{JByteArray, JByteBuffer, JClass, JIntArray, JString};
@@ -232,6 +232,41 @@ pub extern "system" fn Java_app_airhand_android_core_Native_ctlAck(
     if let Some(c) = ctl(h) {
         c.ack(sid as u32, seq as u32);
     }
+}
+
+/// MediaCodec 的输出缓冲区只在本次调用期间有效。Ctl::mic 会复制完整的声音包。
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_airhand_android_core_Native_ctlMic(
+    env: JNIEnv,
+    _: JClass,
+    h: jlong,
+    sid: jint,
+    buf: JByteBuffer,
+    offset: jint,
+    len: jint,
+    seq: jint,
+    start: jboolean,
+    capture_us: jlong,
+) {
+    let Some(c) = ctl(h) else { return };
+    let Some(opus) = direct_slice(&env, &buf, offset, len) else {
+        return;
+    };
+    if opus.is_empty() || opus.len() > media::MAX_OPUS_PACKET {
+        return;
+    }
+    guard((), || {
+        let header = AudioHeader {
+            seq: seq as u32,
+            start: start == JNI_TRUE,
+            capture_us: capture_us.max(0) as u64,
+        };
+        let mut packet = [0; media::MAX_AUDIO_PACKET];
+        let n = media::HEADER_LEN + opus.len();
+        packet[..media::HEADER_LEN].copy_from_slice(&header.encode());
+        packet[media::HEADER_LEN..n].copy_from_slice(opus);
+        c.mic(sid as u32, &packet[..n]);
+    });
 }
 
 #[unsafe(no_mangle)]

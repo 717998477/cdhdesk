@@ -113,7 +113,8 @@ test("本地显示方式和虚拟屏分别按服务器与控制码保存，终�
   const c = seen("731205");
   let list = remember(remember(remember([], a, 1), b, 2), c, 3);
   const virtualDisplay = { width: 2560, height: 1440, scale: 150, follow: false };
-  list = patchDevice(list, a, { virtualDisplay });
+  const virtualLayout = [{ settings: virtualDisplay, position: "above" as const }];
+  list = patchDevice(list, a, { virtualDisplay, virtualLayout });
   list = patchDevice(list, a, { viewStyle: { mode: "native", percent: 75 } });
   list = patchDevice(list, b, { virtualDisplay: { ...virtualDisplay, scale: 125 } });
   list = remember(list, { ...a, quality: null }, 4);
@@ -122,6 +123,8 @@ test("本地显示方式和虚拟屏分别按服务器与控制码保存，终�
   ]);
   list = remember(patchDevice(list, a, { virtualDisplay: null }), a, 5);
   assert.equal(list[0].virtualDisplay, null);
+  assert.deepEqual(list[0].virtualLayout, virtualLayout);
+  assert.equal(list[2].virtualLayout, undefined);
   assert.equal(list[0].viewStyle?.mode, "native");
   list = remember(forgetDevice(list, a), a, 6);
   assert.equal(list[0].viewStyle, null);

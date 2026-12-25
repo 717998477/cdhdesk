@@ -315,13 +315,19 @@ pub(crate) fn request(m: ControllerMsg) -> Option<Request> {
         ControllerMsg::Extend { on } => Request::Extend(on),
         ControllerMsg::OrientExtension { landscape } => Request::OrientExtension(landscape),
         ControllerMsg::PositionExtension(position) => Request::PositionExtension(position),
-        ControllerMsg::VirtualDisplays { count } => Request::VirtualDisplays(count),
         ControllerMsg::VirtualDisplay(settings) => {
             if !settings.valid() {
                 return None;
             }
             Request::VirtualDisplay(settings)
         }
+        ControllerMsg::VirtualLayout(monitors) => {
+            if !airhand_proto::session::valid_virtual_layout(&monitors) {
+                return None;
+            }
+            Request::VirtualLayout(monitors)
+        }
+        ControllerMsg::VirtualDisplays { count } => Request::VirtualDisplays(count),
         ControllerMsg::Terminal(Some(t)) => Request::Terminal(t),
         // 直连的回答交给直连任务，剪贴板里的文件交给 Files（都在读任务里）；对方版本新增的终端消息跳过
         ControllerMsg::Direct(_)
@@ -1020,6 +1026,19 @@ mod tests {
         assert_eq!(
             request(ControllerMsg::VirtualDisplay(settings)),
             Some(Request::VirtualDisplay(settings))
+        );
+        assert_eq!(
+            request(ControllerMsg::VirtualLayout(vec![])),
+            Some(Request::VirtualLayout(vec![]))
+        );
+        assert!(
+            request(ControllerMsg::VirtualLayout(vec![
+                airhand_proto::session::VirtualMonitor {
+                    settings,
+                    position: ExtensionPosition::Right,
+                }
+            ]))
+            .is_none()
         );
         assert_eq!(
             request(ControllerMsg::VirtualDisplay(

@@ -101,7 +101,7 @@ use airhand_proto::handshake::{
 use airhand_proto::media;
 use airhand_proto::session::{
     Annotation, ControllerMsg, DeviceActionStatus, HostMsg, InputEvent, MAX_CLIPBOARD_TEXT,
-    QualitySettings, StreamView, VirtualDisplaySettings,
+    QualitySettings, StreamView, VirtualDisplaySettings, VirtualMonitor,
 };
 use airhand_proto::signal::{
     ClientMsg, DevicePresence, MAX_WATCHED_DEVICES, ResumeToken, ServerMsg, SessionGrant,
@@ -310,7 +310,11 @@ pub enum Command {
         sid: u32,
         settings: VirtualDisplaySettings,
     },
-    /// 额外新建的虚拟屏数量（0 表示移除额外虚拟屏）
+    VirtualLayout {
+        sid: u32,
+        monitors: Vec<VirtualMonitor>,
+    },
+    /// 旧控制端（Android）兼容：额外新建的虚拟屏数量（0 表示移除）
     VirtualDisplays {
         sid: u32,
         count: u8,
@@ -409,6 +413,7 @@ impl Command {
             | Command::OrientExtension { sid, .. }
             | Command::PositionExtension { sid, .. }
             | Command::VirtualDisplay { sid, .. }
+            | Command::VirtualLayout { sid, .. }
             | Command::VirtualDisplays { sid, .. }
             | Command::Clipboard { sid, .. }
             | Command::ClipboardSync { sid, .. }
@@ -967,12 +972,15 @@ impl ControllerService {
             Command::VirtualDisplay { sid, settings } => {
                 (sid, ControllerMsg::VirtualDisplay(settings))
             }
-            Command::VirtualDisplays { sid, count } => (
-                sid,
-                ControllerMsg::VirtualDisplays {
-                    count: count.min(8),
-                },
-            ),
+            Command::VirtualLayout { sid, monitors } => {
+                if !airhand_proto::session::valid_virtual_layout(&monitors) {
+                    return Ok(());
+                }
+                (sid, ControllerMsg::VirtualLayout(monitors))
+            }
+            Command::VirtualDisplays { sid, count } => {
+                (sid, ControllerMsg::VirtualDisplays { count: count.min(8) })
+            }
             Command::Mic { sid, enabled } => {
                 let sessions = self.inner.sessions.lock().unwrap();
                 let s = sessions.get(&sid).ok_or(Problem::NoSession)?;

@@ -460,6 +460,7 @@ async fn e2e_roundtrip() {
             HostMsg::ViewOnly { on, locked } => println!("仅观看: {on}, 被控端限制: {locked}"),
             HostMsg::Extension { state, .. } => println!("无线扩展屏: {state:?}"),
             HostMsg::VirtualDisplay(status) => println!("虚拟屏: {status:?}"),
+            HostMsg::VirtualLayout(status) => println!("虚拟屏布局: {status:?}"),
             HostMsg::Gamepad { state, detail } => {
                 println!("手柄: {state:?} {detail:?}");
                 rep.gamepad = Some(state);

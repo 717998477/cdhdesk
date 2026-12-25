@@ -92,13 +92,19 @@ object XInput {
         KeyEvent.KEYCODE_DPAD_LEFT to DPAD_LEFT,
         KeyEvent.KEYCODE_DPAD_RIGHT to DPAD_RIGHT,
     )
+    private val LETTER_KEYS = IntArray(26) { KeyEvent.KEYCODE_A + it }
 
     /**
      * 有些蓝牙键盘也声明了手柄，按键来源也可能同时包含键盘和手柄。
-     * 字母键盘的方向键留给 [KeyMap]，只有手柄专用的按钮才拦。
+     * Android 在第一次打字前可能还没把它认作字母键盘。只有遇到方向键时才查设备：
+     * 有完整的 A–Z 键也留给 [KeyMap]，手柄上零散的快捷键不算。
      */
-    internal fun keyButton(code: Int, keyboardType: Int): Int? =
-        BUTTON_KEYS[code] ?: if (keyboardType == InputDevice.KEYBOARD_TYPE_ALPHABETIC) null else DPAD_KEYS[code]
+    internal inline fun keyButton(code: Int, keyboardType: Int, hasAllKeys: (IntArray) -> Boolean): Int? {
+        val bit = DPAD_KEYS[code] ?: return BUTTON_KEYS[code]
+        if (keyboardType == InputDevice.KEYBOARD_TYPE_ALPHABETIC) return null
+        if (keyboardType == InputDevice.KEYBOARD_TYPE_NON_ALPHABETIC && hasAllKeys(LETTER_KEYS)) return null
+        return bit
+    }
 
     /** 游戏按键里手柄按钮的名字（`GameBind.PAD_BUTTONS`）→ XInput 的按钮（扳机 lt / rt 不是按钮，另外处理） */
     val NAMES: Map<String, Int> = mapOf(
@@ -167,6 +173,9 @@ class Gamepads(context: Context, private val send: (events: List<Any>, now: Bool
 
     /** 每个编号的手柄是哪个设备（[InputDevice.getId]）；null = 空着 */
     private val slots = arrayOfNulls<Int>(MAX_PADS)
+
+    /** 按设备缓存 A–Z 的查询结果，长按方向键时不用反复调用系统服务 */
+    private val hasLetters = mutableMapOf<Int, Boolean>()
 
     /** 每个手柄现在的按键（方向键可能来自按键也可能来自轴，分开记）、轴、扳机键 */
     private val keyButtons = IntArray(MAX_PADS)
@@ -280,7 +289,9 @@ class Gamepads(context: Context, private val send: (events: List<Any>, now: Bool
         if (!isPad(device)) return false
         val code = e.keyCode
         val trigger = code == KeyEvent.KEYCODE_BUTTON_L2 || code == KeyEvent.KEYCODE_BUTTON_R2
-        val bit = XInput.keyButton(code, device.keyboardType)
+        val bit = XInput.keyButton(code, device.keyboardType) { keys ->
+            hasLetters.getOrPut(device.id) { device.hasKeys(*keys).all { it } }
+        }
         if (bit == null && !trigger) return false
         val pad = assign(device.id) ?: return true
         val down = e.action == KeyEvent.ACTION_DOWN
@@ -417,9 +428,13 @@ class Gamepads(context: Context, private val send: (events: List<Any>, now: Bool
 
     override fun onInputDeviceAdded(deviceId: Int) {}
 
-    override fun onInputDeviceChanged(deviceId: Int) = publish()
+    override fun onInputDeviceChanged(deviceId: Int) {
+        hasLetters.remove(deviceId)
+        publish()
+    }
 
     override fun onInputDeviceRemoved(deviceId: Int) {
+        hasLetters.remove(deviceId)
         slots.indexOf(deviceId).takeIf { it >= 0 }?.let(::free)
     }
 

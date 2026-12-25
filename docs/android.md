@@ -44,12 +44,19 @@ Choose a category at the side and a tab at the top. **Quick** shows the device n
 
 - **Media → Quality**: choose a preset or tap a value to edit the resolution (short side 64–65535 px, 0 for native), frame rate (1–120 fps) or bitrate (0.1–100 Mbps). Also includes adaptive bitrate, codec preference, stats overlay and auto-rotate. Manual quality changes become the default. Actual output depends on the source, connection and decoder.
 - Auto picks the first mutually supported format in order: AV1, HEVC, H.264. Decoder errors, missing output or persistent suspected black AV1 output after a refresh trigger a fallback for this session only. You can also pick H.264 manually.
-- **Media → Audio**: sound, host mute and A/V sync. Switch monitors under **Media → Displays** when available.
+- **Media → Audio**: sound, host mute, A/V sync and microphone forwarding. Switch monitors under **Media → Displays** when available.
+  - Turn on **Send this device’s microphone**, allow recording and choose **Airhand Microphone** in the meeting or voice typing app on the computer. Remote sound can stay off. The phone needs an Opus encoder (standard since Android 10). See [Microphone](usage.md#microphone) for host requirements.
+  - Forwarding is off by default and unavailable in view-only mode. The microphone icon above the remote screen turns green when sending. Tap it to stop. Leaving the app, switching to view only or losing the connection turns forwarding off. Turn it back on manually when you return.
 - **Input → Pointer**: virtual mouse, mouse lock, local cursor, wheel and two-finger scrolling.
-- **Input → Keyboard**: double-tap the edge line for the keyboard, shortcuts (system actions when controlling a phone).
+- **Input → Keyboard**: double-tap the edge line for the keyboard, send or capture shortcuts (system actions when controlling a phone).
 - **Input → Clipboard**: send to the remote clipboard or type the text.
 - **Game**: game keys and gamepads for computers. For phones, **Keys** controls the navigation bar instead.
 - **Help**: gestures for the current input mode.
+
+**System shortcuts on a physical keyboard**: when controlling a computer, turn on **Input → Keyboard → Capture system shortcuts** and close the menu to send `Win`, `Win+R`, `Alt+Tab` and similar shortcuts directly. This is off by default and applies only to the current session. Opening the menu or notification shade, switching away or losing the connection releases held keys and returns shortcuts to Android. Switching to view only turns capture off.
+
+- Android API 36.1 and later use window keyboard capture. On older versions, follow the prompt to enable **Airhand shortcuts** in Accessibility settings, then return to the session. You don’t need to enable “Airhand remote control” or share this device’s screen.
+- This service requests key filtering only while capture is on and the remote screen has focus. It doesn’t log keys or read the screen. Back, Home, volume and power stay local. If Android reserves a combination, use the shortcut list or add a custom shortcut instead.
 
 **Typing in VMware Workstation**: click inside the VM to give it keyboard focus. When the Windows host recognizes the guest console, it automatically converts text from the phone keyboard and **Type it in** to keystrokes. For text that requires an input method, such as Chinese, copy it on the phone, choose **Input → Clipboard → Send to the remote clipboard**, then paste inside the VM (usually `Ctrl+Shift+V` in GNOME Terminal). This requires [VMware clipboard sharing](limitations.md#windows).
 
@@ -123,7 +130,7 @@ Gamepads connected to the phone (Bluetooth, USB, the built-in controls of a hand
 
 Turn on **Share screen → Allow viewing only** to block remote input, clipboard sync and file sharing even when the accessibility service is enabled. This applies to current and future connections and is remembered after you stop sharing.
 
-On the "Share screen" tab, tap **Start sharing screen**: Airhand asks for notification and audio-recording permission (recording is only used to share **what the phone is playing**, never the microphone; the screen is shared even if you decline), then the system asks to confirm screen recording. Once sharing:
+On the "Share screen" tab, tap **Start sharing screen**: Airhand asks for notification and audio-recording permission (screen sharing captures **what the phone is playing**, never the microphone; the screen is shared even if you decline), then the system asks to confirm screen recording. Once sharing:
 
 - The **control code** is shown in large digits, with copy and share. Like the Windows installation it is **fixed** (saved in the app's own data directory, and the server keeps it for this phone) until you tap "Change control code"
 - The **pairing code**, the same as on computers: the control code alone never gets anyone in (the relay server knows every control code), so a device connecting for the first time also has to enter this 6-digit code. It never goes through the server. Once paired, the phone remembers that device (by its public key from the end-to-end handshake, which the relay server can't fake) and the control code is enough from then on, even after sharing stops and starts again. Share sends both codes. After 5 wrong pairing codes pairing is paused until you pick a new one (**New pairing code**). **Forget paired devices** (here or in Settings) makes them enter the pairing code again; **Change control code** also changes the pairing code and forgets them all. "Disconnect all" only disconnects: paired devices can come back

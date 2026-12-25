@@ -1,4 +1,4 @@
-import type { ExtensionPosition, ExtensionResolution } from "./api";
+import type { ExtensionPosition, ExtensionResolution, VirtualMonitor } from "./api";
 
 // 主页上的设备编号、配对码都是 6 位码表字符（0-9 + A-Z，每个字符独立，见 lib/code.ts）。
 import { codeChars } from "./code.ts";
@@ -44,6 +44,15 @@ export function oriented(size: ExtensionResolution, landscape: boolean): Extensi
 function validSize({ width, height }: ExtensionResolution) {
   return Number.isInteger(width) && Number.isInteger(height) && width >= 320 && width <= 8192
     && height >= 320 && height <= 8192 && width * height <= 8192 * 4320;
+}
+
+/** 与 airhand_proto::session::valid_virtual_layout 一致。整组共享一块 8K 的像素预算。 */
+export function validVirtualLayout(monitors: VirtualMonitor[]) {
+  return Array.isArray(monitors) && monitors.length <= 4
+    && monitors.every(m => m?.settings && validSize(m.settings) && m.settings.follow === false
+      && [0, 1, 100, 125, 150, 175, 200].includes(m.settings.scale)
+      && ["left", "right", "above", "below"].includes(m.position))
+    && monitors.reduce((sum, m) => sum + m.settings.width * m.settings.height, 0) <= 8192 * 4320;
 }
 
 /** 按实际像素等比缩放，先列本机的两个方向；正方形不重复。 */

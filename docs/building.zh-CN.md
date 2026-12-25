@@ -129,11 +129,11 @@ riv-gpu = { path = "../../riv/gpu" }
 
 ## Android（APK）
 
-需要：JDK 17 及以上（Android Studio 自带的就行）、Android SDK（Platform 35）和 NDK 27、Rust 的 Android 目标、[cargo-ndk](https://github.com/bbqsrc/cargo-ndk)：
+需要：JDK 17 及以上（Android Studio 自带的就行）、Android SDK（Platform 36.1）和 NDK 27、Rust 的 Android 目标、[cargo-ndk](https://github.com/bbqsrc/cargo-ndk)：
 
 ```bash
 # Android SDK 里的 sdkmanager（或者在 Android Studio 的 SDK Manager 里勾选）
-sdkmanager "platforms;android-35" "build-tools;36.0.0" "ndk;27.2.12479018"
+sdkmanager "platforms;android-36.1" "build-tools;36.0.0" "ndk;27.2.12479018"
 rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
 cargo install cargo-ndk
 ```

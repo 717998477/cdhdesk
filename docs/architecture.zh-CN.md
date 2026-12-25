@@ -235,6 +235,7 @@ RemoteDesktop v2 授予鼠标权限、每路流都有唯一 `mapping_id` 时，A
 
 ### 虚拟显示器、防窥模式、不熄屏
 
+- **多块虚拟屏**（#115，Windows）：已确认的普通桌面收到了 `HostMsg::VirtualLayout` 能力后才可请求整组 `ControllerMsg::VirtualLayout`，空列表恢复自动模式。仅支持有独立交换链线程的 MttVDD 26.12.3 及以上。所有输出共用一个驱动设备和模式表，`topology.rs` 按 CCD 目标排序、保留本机屏和镜像关系、为每块虚拟屏分配独立源，一次提交位置和尺寸，逐屏验证后设置 DPI。管理线程在隔离时不重启驱动。显式布局不接管会话的视图，仍由普通多屏逻辑选流，不与无线扩展屏共用
 - **防窥策略**（Windows、macOS）：被控端读取 `privacy_mode`（禁止优先）和 `privacy_on_start`（默认关）。`host/ending.rs` 区分普通桌面和其他会话，断线等重连期间仍算同一轮。握手确认后，`host/virtual_display` 在同一把锁内登记桌面会话、应用策略：手动模式沿用握手的 `privacy`，自动模式只在首个桌面尝试开启，后续桌面仅接着持有已开启的防窥，不覆盖手动关闭或失败。连接时不抢占扩展屏。控制端收到的仍是实际状态 `HostMsg::Privacy`，不是策略
 - **不熄屏**（`client/src-tauri/src/host/power.rs`）：有会话时被控端要两个电源请求（`PowerRequestDisplayRequired` + `PowerRequestSystemRequired`），最后一个会话结束时放开；会话开始时屏幕熄着就叫醒它（物理屏幕隔离不叫，隐私屏保盖好后再叫）。熄屏后桌面不刷新，现代待机的电脑熄屏就待机、断网。合盖、按电源键这些用户自己让电脑睡眠的，电源请求挡不住
 - **MacBook 熄屏后合盖**（[#102](https://github.com/sqlpxc/airhand/issues/102)、[#339](https://github.com/sqlpxc/airhand/issues/339)，`host/virtual_display/mac/lid.rs`）：内建屏熄灭后，WindowServer 把预备镜像切成主屏时可能卡住。开着“不自动睡眠”、接着电源、只有内建屏和它的预备镜像时，用 `NSWorkspace` 通知和内建屏的 `CGDisplayIsAsleep` 记录亮灭。熄屏时 `CGDisplayMirrorsDisplay` 可能返回 0，此时保留已确认的这对屏的合盖监听，不重设镜像。IOKit 合盖通知在独立队列上处理，不等两秒轮询，也不在合盖时同步问 WindowServer。确认已熄屏、仍接着电源且没有会话时，只请求唤醒一次，不保持常亮。虚拟屏在熄屏后仍可能报告自己醒着，所以没有会话时 `ModeWatch` 暂停检查和切换分辨率，等控制端连入再继续

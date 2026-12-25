@@ -4,7 +4,9 @@ import android.content.Context
 import android.text.format.DateUtils
 import androidx.annotation.StringRes
 import app.airhand.android.R
+import app.airhand.android.controller.RemoteMic
 import app.airhand.android.core.GamepadSupport
+import app.airhand.android.core.MicState
 import app.airhand.android.core.Notice
 import app.airhand.android.core.OsKind
 import app.airhand.android.core.Problem
@@ -56,6 +58,29 @@ object Messages {
             route.directMs?.let { "${ctx.getString(R.string.path_direct)} %.1f ms".format(it) },
             route.relayMs?.let { "${ctx.getString(R.string.path_relayed)} %.1f ms".format(it) },
         ).joinToString(" · ").ifBlank { null }
+    }
+
+    internal fun micHint(ctx: Context, mic: RemoteMic.Status): String {
+        val res = when (mic.failure) {
+            RemoteMic.Failure.DENIED -> R.string.mic_denied
+            RemoteMic.Failure.NO_ENCODER -> R.string.mic_no_encoder
+            RemoteMic.Failure.RECORDING -> R.string.mic_record_failed
+            RemoteMic.Failure.REMOTE, null -> when (mic.host) {
+                MicState.READY -> when {
+                    mic.failure != null -> R.string.mic_stopped
+                    mic.live -> R.string.mic_live
+                    mic.enabled -> R.string.mic_starting
+                    else -> R.string.mic_desc
+                }
+                MicState.PREPARING -> R.string.mic_preparing
+                MicState.BUSY -> R.string.mic_busy
+                MicState.NO_DRIVER -> R.string.mic_no_driver
+                MicState.FAILED, MicState.SETUP_FAILED ->
+                    if (mic.detail.isNullOrBlank()) R.string.mic_unavailable else R.string.mic_failed
+                MicState.NO_DEVICE, MicState.STEAM_MISSING, MicState.UNSUPPORTED -> R.string.mic_unavailable
+            }
+        }
+        return ctx.getString(res, mic.detail.orEmpty())
     }
 
     /** 对方能不能接手柄、为什么不能（和控制台的 gamepadHint 一样）：怎么装驱动、给权限按对方的平台说 */

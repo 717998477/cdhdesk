@@ -280,6 +280,47 @@ fn virtual_display_is_independent_of_stream_settings() {
 }
 
 #[test]
+fn virtual_layout_is_bounded_and_separate_from_single_display_settings() {
+    let monitor = |width, height| VirtualMonitor {
+        settings: VirtualDisplaySettings {
+            width,
+            height,
+            scale: 125,
+            follow: false,
+        },
+        position: ExtensionPosition::Right,
+    };
+    let displays = vec![monitor(2560, 1440), monitor(1080, 1920)];
+    assert!(valid_virtual_layout(&displays));
+    golden(
+        ControllerMsg::VirtualLayout(displays),
+        "82181e81828284190a001905a0187df4008284190438190780187df400",
+    );
+    golden(ControllerMsg::VirtualLayout(vec![]), "82181e8180");
+    golden(HostMsg::VirtualLayout(None), "82182180");
+    golden(
+        HostMsg::VirtualLayout(Some(VirtualLayoutStatus {
+            monitors: vec![],
+            state: VirtualDisplayState::Prepared,
+            actual: vec![],
+        })),
+        "8218218183800080",
+    );
+    assert!(valid_virtual_layout(&[]));
+    assert!(valid_virtual_layout(&[monitor(3840, 2160); 4]));
+    assert!(!valid_virtual_layout(&[monitor(1920, 1080); 5]));
+    assert!(!valid_virtual_layout(&[
+        monitor(8192, 4320),
+        monitor(320, 320)
+    ]));
+    assert!(!valid_virtual_layout(&[monitor(0, 0)]));
+    assert!(!valid_virtual_layout(&[monitor(u32::MAX, u32::MAX)]));
+    let mut local = monitor(1080, 1920);
+    local.settings.follow = true;
+    assert!(!valid_virtual_layout(&[local]));
+}
+
+#[test]
 fn screen_annotations() {
     golden(HostMsg::Annotation { generation: 7 }, "8218208107");
     let annotate = |action| ControllerMsg::Annotate {
