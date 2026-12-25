@@ -289,6 +289,24 @@ impl Plan {
     pub fn step(&mut self, wants: Wants, f: &Facts, now: Instant) -> Step {
         // 总是使用虚拟显示器：开着就一直留着（不管有没有会话）
         if wants.always && !wants.privacy {
+            // 显式多屏布局优先：先让管理线程用 `sync_layout` 一次把多块虚拟屏激活、
+            // 设好各自分辨率和位置，并顺手撤下本机显示器。旧版的“隔离”只会把已有
+            // 虚拟输出按首选模式横排，加入不同分辨率的新屏或切换布局时永远走不到
+            // `sync_layout`，最后只会超时失败。
+            if wants.layout {
+                // `isolated` 只表示防窥隔离；这里收起它，允许为了多屏布局正常重建驱动，
+                // 本机显示器由 `sync_layout` 在布局里直接撤下。
+                self.isolated = false;
+                if !f.enabled {
+                    self.retry_at = None;
+                    return Step::Enable;
+                }
+                return if f.virtual_connected {
+                    Step::Idle
+                } else {
+                    Step::Wait
+                };
+            }
             return self.always(f, wants.extra);
         }
         if f.enabled {
@@ -731,6 +749,42 @@ mod tests {
             ..facts(true, true, false)
         };
         assert_eq!(p.step(ALWAYS, &extra_virtual, t0), Step::Isolate);
+    }
+
+    #[test]
+    fn always_mode_lets_explicit_layout_run_instead_of_blocking_on_isolate() {
+        let mut p = Plan::default();
+        p.isolated = true;
+        let t = Instant::now();
+        let layout = Wants {
+            layout: true,
+            extra: 1,
+            ..ALWAYS
+        };
+        assert_eq!(p.step(layout, &facts(false, false, true), t), Step::Enable);
+        assert!(!p.isolated);
+        // 驱动启用了，虚拟输出还在出现；先等，不要拿旧的单屏隔离流程挡在布局前面。
+        let pending = Facts {
+            enabled: true,
+            virtual_connected: false,
+            virtual_connected_count: 0,
+            virtual_active_count: 0,
+            physical_active: true,
+            physical_connected: vec![MONITOR],
+            ..Facts::default()
+        };
+        assert_eq!(p.step(layout, &pending, t), Step::Wait);
+        // 两块虚拟输出都出来了、本机屏还在桌面时也交给 sync_layout 一次撤掉本机屏并排好。
+        let ready = Facts {
+            enabled: true,
+            virtual_connected: true,
+            virtual_connected_count: 2,
+            virtual_active_count: 1,
+            physical_active: true,
+            physical_connected: vec![MONITOR],
+            ..Facts::default()
+        };
+        assert_eq!(p.step(layout, &ready, t), Step::Idle);
     }
 
     #[test]

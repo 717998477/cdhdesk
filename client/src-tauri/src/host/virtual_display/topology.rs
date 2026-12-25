@@ -378,16 +378,14 @@ fn layout_config(
     layouts: &[ExtensionLayout],
     isolated: bool,
 ) -> Result<Config> {
+    // 隔离（以及“总是使用虚拟显示器”）时把本机显示器从新布局里直接撤掉，
+    // 和布局一起提交；不能要求调用前本机路径已经先被别的步骤移除。
     let mut paths: Vec<_> = cfg
         .paths
         .iter()
         .copied()
-        .filter(|p| active(p) && !displays.is_virtual(p))
+        .filter(|p| active(p) && !displays.is_virtual(p) && !isolated)
         .collect();
-    ensure!(
-        !isolated || paths.is_empty(),
-        "local display returned during isolation"
-    );
     let mut outputs: BTreeMap<_, Vec<_>> = BTreeMap::new();
     for p in &cfg.paths {
         if p.targetInfo.targetAvailable.as_bool() && displays.is_virtual(p) {
@@ -697,14 +695,25 @@ pub(super) fn position_extension(layout: ExtensionLayout) -> Result<()> {
 }
 
 fn apply_extension(c: &Config) -> Result<()> {
-    let r = unsafe {
-        SetDisplayConfig(
-            Some(&c.paths),
-            Some(&c.modes),
-            SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG,
-        )
+    let apply = |flags: SET_DISPLAY_CONFIG_FLAGS| unsafe {
+        SetDisplayConfig(Some(&c.paths), Some(&c.modes), flags)
     };
-    ensure!(r == 0, "SetDisplayConfig(extend) failed ({r})");
+    let r = apply(SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG);
+    if r == 0 {
+        return Ok(());
+    }
+    // 某些 Windows 10 显卡驱动在同时撤下本机屏、换成多块虚拟屏时，
+    // 必须允许系统微调路径/模式才肯应用（提交后仍会逐项校验）。
+    let again = apply(
+        SDC_APPLY
+            | SDC_USE_SUPPLIED_DISPLAY_CONFIG
+            | SDC_ALLOW_CHANGES
+            | SDC_ALLOW_PATH_ORDER_CHANGES,
+    );
+    ensure!(
+        again == 0,
+        "SetDisplayConfig(extend) failed ({r}, then {again})"
+    );
     Ok(())
 }
 
@@ -1039,7 +1048,13 @@ mod tests {
                 },
             },
         ];
-        assert!(layout_config(&cfg, &mut displays, &layouts, true).is_err());
+        // 隔离时本机屏直接不写进新布局，但虚拟屏仍按请求的顺序和尺寸激活。
+        let hidden = layout_config(&cfg, &mut displays, &layouts, true).unwrap();
+        assert_eq!(hidden.paths.len(), 2);
+        assert!(hidden.paths.iter().all(|p| {
+            let (_, id) = target(p);
+            id == 3 || id == 4
+        }));
         let mut next = layout_config(&cfg, &mut displays, &layouts, false).unwrap();
         assert!(!same_layout(&cfg, &next));
         assert_eq!(

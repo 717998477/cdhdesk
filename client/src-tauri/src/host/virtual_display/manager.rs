@@ -324,7 +324,14 @@ fn run() {
             && live
             && let Some(request) = requested
         {
-            let apply = !mode_set || request.state == State::Applying;
+            // 总是使用虚拟显示器时，本机显示器重新回到桌面或虚拟输出数量不对，
+            // 都要重放一次布局（布局本身会把本机屏撤下并激活全部虚拟屏）。
+            let apply = !mode_set
+                || request.state == State::Applying
+                || (wants.always
+                    && facts.as_ref().is_some_and(|f| {
+                        f.physical_active || f.virtual_active_count != monitors.len()
+                    }));
             if change == LayoutChange::Defer {
                 finish_layout(request, State::Deferred, vec![]);
                 mode_set = true;
@@ -336,6 +343,7 @@ fn run() {
                 // Windows 有时为新的显示器组合记着“仅虚拟屏”。不能将其当成扩展成功。
                 let lost_local = had_local
                     && !plan.isolated
+                    && !wants.always
                     && !physical
                     && facts
                         .as_ref()
@@ -345,7 +353,12 @@ fn run() {
                         "local display disappeared while adding virtual displays"
                     ))
                 } else {
-                    topology::sync_layout(request, apply, plan.isolated, primary_scale)
+                    topology::sync_layout(
+                        request,
+                        apply,
+                        plan.isolated || wants.always,
+                        primary_scale,
+                    )
                 };
                 match result {
                     Ok(actual) => {
