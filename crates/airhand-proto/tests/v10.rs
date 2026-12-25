@@ -294,17 +294,17 @@ fn virtual_layout_is_bounded_and_separate_from_single_display_settings() {
     assert!(valid_virtual_layout(&displays));
     golden(
         ControllerMsg::VirtualLayout(displays),
-        "82181e81828284190a001905a0187df4008284190438190780187df400",
+        "82181f81828284190a001905a0187df4008284190438190780187df400",
     );
-    golden(ControllerMsg::VirtualLayout(vec![]), "82181e8180");
-    golden(HostMsg::VirtualLayout(None), "82182180");
+    golden(ControllerMsg::VirtualLayout(vec![]), "82181f8180");
+    golden(HostMsg::VirtualLayout(None), "82182280");
     golden(
         HostMsg::VirtualLayout(Some(VirtualLayoutStatus {
             monitors: vec![],
             state: VirtualDisplayState::Prepared,
             actual: vec![],
         })),
-        "8218218183800080",
+        "8218228183800080",
     );
     assert!(valid_virtual_layout(&[]));
     assert!(valid_virtual_layout(&[monitor(3840, 2160); 4]));

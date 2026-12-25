@@ -366,18 +366,19 @@ pub enum HostMsg {
         #[n(0)]
         generation: u32,
     },
-    /// 普通桌面可主动创建一组虚拟屏。旧控制端跳过此消息，仍可使用原来的单屏设置。
-    /// 我们的分支给 Disk 占了 21、后面的变体顺延，所以用 33。
+    /// 旧控制端（0.6.61 及之前的桌面/Android 端）兼容：当前额外新建的虚拟屏数量，以及本会话最多允许的数量。
+    /// 编号必须保持 33，和旧版本的线上格式一致。
     #[n(33)]
-    VirtualLayout(#[n(0)] Option<VirtualLayoutStatus>),
-    /// 旧控制端（本分支 Android 端）兼容：当前额外新建的虚拟屏数量，以及本会话最多允许的数量。
-    #[n(34)]
     VirtualDisplays {
         #[n(0)]
         count: u8,
         #[n(1)]
         max: u8,
     },
+    /// 普通桌面可主动创建一组虚拟屏。旧控制端跳过此消息，仍可使用原来的单屏设置。
+    /// 我们的分支给 Disk 占了 21、后面的变体顺延，33 留给旧版 VirtualDisplays，所以用 34。
+    #[n(34)]
+    VirtualLayout(#[n(0)] Option<VirtualLayoutStatus>),
 }
 
 open_enum! {
@@ -1209,15 +1210,16 @@ pub enum ControllerMsg {
     /// 只在独占的独立扩展屏报告了位置后发送。不会移动物理屏。
     #[n(23)]
     PositionExtension(#[n(0)] crate::handshake::ExtensionPosition),
-    /// 只在收到 VirtualLayout 能力后发。整体替换本轮布局，不改变防窥开关。
+    /// 旧控制端（0.6.61 及之前的桌面/Android 端）兼容：额外新建的虚拟屏数量（0 表示移除）。
+    /// 编号必须保持 30，和旧版本的线上格式一致。
     #[n(30)]
-    VirtualLayout(#[n(0)] Vec<VirtualMonitor>),
-    /// 旧控制端（本分支 Android 端）兼容：额外新建的虚拟屏数量（0 表示移除）。
-    #[n(31)]
     VirtualDisplays {
         #[n(0)]
         count: u8,
     },
+    /// 只在收到 VirtualLayout 能力后发。整体替换本轮布局，不改变防窥开关。
+    #[n(31)]
+    VirtualLayout(#[n(0)] Vec<VirtualMonitor>),
 }
 
 impl ControllerMsg {
