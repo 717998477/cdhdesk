@@ -60,6 +60,8 @@ int main(int argc, char **argv) {
     _setmode(_fileno(stdin), _O_BINARY);
     _setmode(_fileno(stdout), _O_BINARY);
 #endif
+    /* 帧直接从管道读进调用方的缓冲，不再经过 stdio 的 4KB 中间缓冲。 */
+    setvbuf(stdin, NULL, _IONBF, 0);
 
     x264_param_t param;
     if (x264_param_default_preset(&param, "ultrafast", "zerolatency") < 0) return 3;

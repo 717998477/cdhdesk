@@ -7,7 +7,7 @@
 //! 找不到工作进程（比如非 CI 的本地开发构建）时由上层自动回退 OpenH264。
 
 use std::io::{BufReader, Read, Write};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::Instant;
 
 use airhand_proto::session::{Codec, EncoderInfo};
@@ -28,8 +28,8 @@ struct I420 {
 
 pub struct X264WorkerEncoder {
     child: Child,
-    stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
+    stdin: Box<dyn Write + Send>,
+    stdout: BufReader<Box<dyn Read + Send>>,
     yuv: I420,
     info: EncoderInfo,
     kbps: u32,
@@ -78,18 +78,57 @@ impl X264WorkerEncoder {
             .arg(fps.to_string())
             .arg(kbps.to_string())
             .arg(threads.to_string())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
             .stderr(Stdio::null());
         #[cfg(windows)]
-        {
+        let (mut child, stdin, stdout) = {
+            use std::fs::File;
+            use std::os::windows::io::{FromRawHandle, OwnedHandle};
             use std::os::windows::process::CommandExt;
+            use windows::core::BOOL;
+            use windows::Win32::Foundation::HANDLE;
+            use windows::Win32::Security::SECURITY_ATTRIBUTES;
+            use windows::Win32::System::Pipes::CreatePipe;
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
-        let mut child = cmd.spawn().map_err(|e| anyhow!("spawn x264 worker: {e}"))?;
-        let stdin = child.stdin.take().ok_or_else(|| anyhow!("x264 worker stdin"))?;
-        let stdout = child.stdout.take().ok_or_else(|| anyhow!("x264 worker stdout"))?;
+            // Windows 匿名管道默认只有 4 KiB 缓冲：一帧 1080p I420 有 2.5 MB，每帧要来回 600 多次
+            // WriteFile/ReadFile，编码进程大半时间花在管道同步上。给足缓冲后整帧一次写入。
+            let pipe = |size: usize| -> Result<(File, File)> {
+                let sa = SECURITY_ATTRIBUTES {
+                    nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+                    lpSecurityDescriptor: std::ptr::null_mut(),
+                    bInheritHandle: BOOL(1),
+                };
+                let mut r = HANDLE::default();
+                let mut w = HANDLE::default();
+                unsafe { CreatePipe(&mut r, &mut w, Some(&sa), size as u32) }
+                    .map_err(|e| anyhow!("CreatePipe({size}): {e}"))?;
+                let r = unsafe { OwnedHandle::from_raw_handle(r.0) };
+                let w = unsafe { OwnedHandle::from_raw_handle(w.0) };
+                Ok((File::from(r), File::from(w)))
+            };
+            let (in_r, in_w) = pipe(4 * 1024 * 1024)?;
+            let (out_r, out_w) = pipe(256 * 1024)?;
+            cmd.stdin(Stdio::from(in_r))
+                .stdout(Stdio::from(out_w))
+                .creation_flags(CREATE_NO_WINDOW);
+            let child = cmd.spawn().map_err(|e| anyhow!("spawn x264 worker: {e}"))?;
+            (
+                child,
+                Box::new(in_w) as Box<dyn Write + Send>,
+                Box::new(out_r) as Box<dyn Read + Send>,
+            )
+        };
+        #[cfg(not(windows))]
+        let (mut child, stdin, stdout) = {
+            cmd.stdin(Stdio::piped()).stdout(Stdio::piped());
+            let mut child = cmd.spawn().map_err(|e| anyhow!("spawn x264 worker: {e}"))?;
+            let stdin = child.stdin.take().ok_or_else(|| anyhow!("x264 worker stdin"))?;
+            let stdout = child.stdout.take().ok_or_else(|| anyhow!("x264 worker stdout"))?;
+            (
+                child,
+                Box::new(stdin) as Box<dyn Write + Send>,
+                Box::new(stdout) as Box<dyn Read + Send>,
+            )
+        };
         let mut stdout = BufReader::with_capacity(256 * 1024, stdout);
         let hand = read_u32(&mut stdout).map_err(|e| anyhow!("x264 worker handshake: {e}"))?;
         if hand != HANDSHAKE {
