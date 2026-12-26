@@ -38,12 +38,10 @@ Copy-Item "$env:TEMP\vdd\VirtualDisplayDriver\MttVDD.inf", "$env:TEMP\vdd\Virtua
 硬件 ID（`Root\MttVDD`）、注册表里设置文件的位置（`HKLM\SOFTWARE\MikeTheTech\VirtualDisplayDriver` 的 `VDDPATH`）
 变了的话要跟着改。
 
-## 为什么没有跟上游升到 26.12.3
+## 驱动版本说明
 
-上游 0.6.62 起换成 VDD 26.12.3.103，但该版本在 Windows 10 19045（没有硬件显卡、只有
-Microsoft Basic Render Driver 的虚拟机）上驱动虽然能启用、`DriverVersion` 也是新版，却
-一块虚拟显示器都不报告（`VirtualDisplayDriver` issue #541 同样现象，issue #486 旧版也有）。
-结果被控端永远等不到虚拟输出，只能采集物理的 Basic Render，帧率掉到 10–30fps；而 25.7.23
-在这台机器上单虚拟屏可以跑满 100fps。25.7.23 本身已经支持 `<monitors><count>` 多显示器，
-所以这里保留 25.7.23，`device.rs` 里两种版本的驱动都认作可布局，安装时用
-`INSTALLFLAG_FORCE` 把机器上已经装过的 26.12.3 降回这个版本。
+内置的是官方 26.12.2 发布包（INF 的 DriverVer 是 `26.12.3.88`）。它有每块虚拟屏独立的
+交换链处理线程，且不包含 26.12.3.103 的 IddCx 1.11 改动；后者在 Windows 10 19045 上
+根本报告不出任何虚拟屏（VirtualDisplayDriver issue #541）。更老的 25.7.23
+（`11.30.4.434`）只有一个交换链线程，多虚拟屏会串成一整幅画面、鼠标坐标也会错位，
+所以 Airhand 只把 >= `26.12.3.88` 的驱动认作可多屏布局，安装时会强制覆盖更新/降级。

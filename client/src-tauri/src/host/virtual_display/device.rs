@@ -470,25 +470,23 @@ pub(super) fn version() -> Option<String> {
     driver_value("DriverVersion")
 }
 
-/// 用户可能只更新了程序，没同意安装驱动。内置的 25.7.23（11.30.4.434）已经能报告
-/// 多块虚拟屏，布局只需要驱动支持多个 monitor；26.12.3.103 起每屏独立交换链线程，
-/// 但那个版本在 Windows 10 19045 上根本报告不出任何虚拟屏（上游 issue #541），
-/// 所以两种版本都要认。其它更老的版本不支持多屏布局。
+/// 用户可能只更新了程序，没同意安装驱动。内置驱动是 26.12.2 发布包，INF 版本号
+/// 26.12.3.88：它已经有每块虚拟屏独立的交换链处理线程，又没有 26.12.3.103 那批
+/// IddCx 1.11 改动（那个版本在 Windows 10 19045 上一块虚拟屏也报告不出来，见上游
+/// issue #541）。25.7.23 只有一个交换链线程，多块屏会串成一块画面、鼠标也错位，
+/// 不算支持布局。
 pub(super) fn supports_layout() -> bool {
     driver_value("DriverVersion").is_some_and(|v| layout_driver(&v))
 }
 
 fn layout_driver(version: &str) -> bool {
-    if version == "11.30.4.434" {
-        return true;
-    }
     let mut parts = version.split('.').map(str::parse::<u16>);
     let [Some(Ok(a)), Some(Ok(b)), Some(Ok(c)), Some(Ok(d)), None] =
         std::array::from_fn(|_| parts.next())
     else {
         return false;
     };
-    [a, b, c, d] >= [26, 12, 3, 103]
+    [a, b, c, d] >= [26, 12, 3, 88]
 }
 
 /// 用户在 Windows 的"要安装这个设备软件吗"里选了不安装（或者关掉了它）
@@ -625,12 +623,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn layout_capability_accepts_bundled_and_per_monitor_drivers() {
-        assert!(layout_driver("11.30.4.434"));
-        assert!(!layout_driver("11.30.4.433"));
-        assert!(!layout_driver("26.12.3.102"));
+    fn layout_capability_requires_per_monitor_driver() {
+        assert!(!layout_driver("11.30.4.434"));
+        assert!(!layout_driver("26.12.3.87"));
         assert!(!layout_driver("27.0.0"));
-        assert!(!layout_driver("26.12.3.103.x"));
+        assert!(!layout_driver("26.12.3.88.x"));
+        assert!(layout_driver("26.12.3.88"));
         assert!(layout_driver("26.12.3.103"));
         assert!(layout_driver("27.1.1.0"));
     }
