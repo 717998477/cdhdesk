@@ -282,14 +282,6 @@ fn settings_xml(profile: &Profile, gpu: &str) -> String {
          \x20       <HDRPlus>false</HDRPlus>\n        <logging>false</logging>\n\
          \x20       <debuglogging>false</debuglogging>\n    </options>\n",
     );
-    // 26.12.3 起驱动默认走 D3D12 swap chain；没有可用硬件显卡（只有 Microsoft Basic Render
-    // Driver / WARP）时 D3D12 合成反而更慢，退回成熟的 D3D11 WARP。
-    // 新版驱动按元素名读，不依赖 <options> 层级。
-    if gpu.eq_ignore_ascii_case("default") || gpu.to_ascii_lowercase().contains("basic render") {
-        out.push_str(
-            "    <iddcx>\n        <D3D12SwapChain>false</D3D12SwapChain>\n        <StaticDesktopReencodeFrameCount>0</StaticDesktopReencodeFrameCount>\n    </iddcx>\n",
-        );
-    }
     out.push_str("</vdd_settings>\n");
     out
 }
@@ -473,12 +465,23 @@ fn driver_value(name: &str) -> Option<String> {
         .ok()
 }
 
-/// 用户可能只更新了程序，没同意安装新驱动。旧版只有一个交换链处理线程。
-pub(super) fn supports_layout() -> bool {
-    driver_value("DriverVersion").is_some_and(|v| per_monitor_workers(&v))
+/// 装着的虚拟显示驱动版本（诊断用）。
+pub(super) fn version() -> Option<String> {
+    driver_value("DriverVersion")
 }
 
-fn per_monitor_workers(version: &str) -> bool {
+/// 用户可能只更新了程序，没同意安装驱动。内置的 25.7.23（11.30.4.434）已经能报告
+/// 多块虚拟屏，布局只需要驱动支持多个 monitor；26.12.3.103 起每屏独立交换链线程，
+/// 但那个版本在 Windows 10 19045 上根本报告不出任何虚拟屏（上游 issue #541），
+/// 所以两种版本都要认。其它更老的版本不支持多屏布局。
+pub(super) fn supports_layout() -> bool {
+    driver_value("DriverVersion").is_some_and(|v| layout_driver(&v))
+}
+
+fn layout_driver(version: &str) -> bool {
+    if version == "11.30.4.434" {
+        return true;
+    }
     let mut parts = version.split('.').map(str::parse::<u16>);
     let [Some(Ok(a)), Some(Ok(b)), Some(Ok(c)), Some(Ok(d)), None] =
         std::array::from_fn(|_| parts.next())
@@ -531,7 +534,10 @@ pub fn install(inf: &Path) -> Result<Installed> {
             None,
             &HSTRING::from(HARDWARE_ID),
             &HSTRING::from(inf),
-            UPDATEDRIVERFORPLUGANDPLAYDEVICES_FLAGS(0),
+            // 内置驱动 26.12.3 升级到 25.7.23 是降级；不加 FORCE 时 Windows 会
+            // 认为 DriverStore 里的 26.12.3 更新而保留它（ERROR_NO_MORE_ITEMS），
+            // 设备仍然用坏掉的新驱动。强制绑定安装包里的驱动，保证版本一致。
+            INSTALLFLAG_FORCE,
             Some(&mut reboot),
         )
     };
@@ -619,13 +625,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn layout_capability_needs_the_installed_driver_update() {
-        assert!(!per_monitor_workers("11.30.4.434"));
-        assert!(!per_monitor_workers("26.12.3.102"));
-        assert!(!per_monitor_workers("27.0.0"));
-        assert!(!per_monitor_workers("26.12.3.103.x"));
-        assert!(per_monitor_workers("26.12.3.103"));
-        assert!(per_monitor_workers("27.1.1.0"));
+    fn layout_capability_accepts_bundled_and_per_monitor_drivers() {
+        assert!(layout_driver("11.30.4.434"));
+        assert!(!layout_driver("11.30.4.433"));
+        assert!(!layout_driver("26.12.3.102"));
+        assert!(!layout_driver("27.0.0"));
+        assert!(!layout_driver("26.12.3.103.x"));
+        assert!(layout_driver("26.12.3.103"));
+        assert!(layout_driver("27.1.1.0"));
     }
 
     /// 想要的分辨率排第一（驱动把第一个当作首选），常见的分辨率不重复，没有全局的刷新率

@@ -51,9 +51,10 @@ fn note(msg: impl AsRef<str>) {
 fn run() {
     info!("virtual display manager started");
     note(format!(
-        "manager start: usable={} layout={} was_isolated={} enabled={:?} gpu_pref={:?}",
+        "manager start: usable={} layout={} version={:?} was_isolated={} enabled={:?} gpu_pref={:?}",
         device::usable(),
         device::supports_layout(),
+        device::version(),
         device::was_isolated(),
         device::enabled(),
         if gpu::preference().is_empty() {
