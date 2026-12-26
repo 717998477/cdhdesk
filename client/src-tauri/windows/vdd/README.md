@@ -45,3 +45,9 @@ Copy-Item "$env:TEMP\vdd\VirtualDisplayDriver\MttVDD.inf", "$env:TEMP\vdd\Virtua
 根本报告不出任何虚拟屏（VirtualDisplayDriver issue #541）。更老的 25.7.23
 （`11.30.4.434`）只有一个交换链线程，多虚拟屏会串成一整幅画面、鼠标坐标也会错位，
 所以 Airhand 只把 >= `26.12.3.88` 的驱动认作可多屏布局，安装时会强制覆盖更新/降级。
+
+Windows 10 的 dxgkrnl 还会比对显卡的 PnP/INF 版本和系统 `IndirectKmd.sys`（10.0.19041.x）。
+INF 主版本 >= 21 且厂商是 Microsoft 时会被直接拒绝启动（`0xC0000182`，上游 issue #486 的
+调试结论），表现为驱动在线但没有任何虚拟屏。`device.rs` 在安装和启动时先把设备类键的
+`DriverVersion` 改成旧版相同的 `11.30.4.434`（真实版本存到 `HKLM\SOFTWARE\Airhand\VirtualDisplay`
+的 `DriverRealVersion` 用来识别功能），不修改签过名的驱动文件。

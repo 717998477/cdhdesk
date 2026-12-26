@@ -50,6 +50,13 @@ fn note(msg: impl AsRef<str>) {
 
 fn run() {
     info!("virtual display manager started");
+    // 26.x 驱动在 Win10 会因为 INF 主版本号被 dxgkrnl 拒绝启动：先修版本号；如果设备
+    // 已经启用着（旧版本留下），停用一次，让下一轮按新版本重新启动。
+    if device::ensure_compat() && device::enabled().is_ok_and(|on| on) {
+        if let Err(e) = device::set_enabled(false) {
+            warn!("can't restart the patched virtual display: {e:#}");
+        }
+    }
     note(format!(
         "manager start: usable={} layout={} version={:?} was_isolated={} enabled={:?} gpu_pref={:?}",
         device::usable(),
