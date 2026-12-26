@@ -185,7 +185,7 @@ impl Plan {
     /// 隔离时即使当前没有一条活动的物理路径，也绝不能靠停用设备来刷新模式。
     /// 设置里打开了"总是使用虚拟显示器"：没有会话也要有虚拟屏，别的屏全撤掉。
     /// 额外新建的虚拟屏也要一起保留并排开，不能因为开了这个开关就把数量请求忽略。
-    fn always(&mut self, f: &Facts, extra: usize) -> Step {
+    fn always(&mut self, f: &Facts, extra: usize, now: Instant) -> Step {
         self.headless = None;
         self.probing = None;
         self.plugged_since = None;
@@ -198,7 +198,12 @@ impl Plan {
         if !f.virtual_connected || f.virtual_connected_count < want {
             return Step::Wait;
         }
-        // 多了也要收回来：残留的额外虚拟屏不能因为“数量已经够”就一直留在桌面上。
+        // 驱动报告的虚拟屏比现在要的多（例如关掉多屏布局后还留着 4 块输出）：
+        // isolate 只会把所有已连接的虚拟屏留在桌面上，不会断开多出来的，必须停用设备，
+        // 下一轮按当前数量（1 块）重写设置并重新启用。
+        if f.virtual_connected_count > want {
+            return self.disable(now);
+        }
         if f.virtual_active_count != want || f.physical_active {
             self.isolated = true;
             return Step::Isolate;
@@ -307,7 +312,7 @@ impl Plan {
                     Step::Wait
                 };
             }
-            return self.always(f, wants.extra);
+            return self.always(f, wants.extra, now);
         }
         if f.enabled {
             self.enable_retry_at = None;
@@ -743,12 +748,13 @@ mod tests {
         assert_eq!(p.step(ALWAYS, &facts(true, true, true), t0), Step::Isolate);
         assert_eq!(p.step(ALWAYS, &facts(true, true, false), t0), Step::Idle);
         // 驱动里残留了第二块虚拟屏（例如之前新建过、后来设置变回 1 块）：要收回一块。
+        // 只能停用设备重建成 1 块，isolate 不会断开多出来的虚拟输出。
         let extra_virtual = Facts {
             virtual_connected_count: 2,
             virtual_active_count: 2,
             ..facts(true, true, false)
         };
-        assert_eq!(p.step(ALWAYS, &extra_virtual, t0), Step::Isolate);
+        assert_eq!(p.step(ALWAYS, &extra_virtual, t0), Step::Disable);
     }
 
     #[test]
