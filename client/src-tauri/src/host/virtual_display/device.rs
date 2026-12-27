@@ -506,31 +506,155 @@ fn real_version() -> Option<String> {
         .or(Some(current))
 }
 
-/// 把 26.x 的类键 DriverVersion 改成 Win10 能接受的 11.x；返回这次是否做了修改。
+/// 把 26.x 的类键 DriverVersion 和 INF 文件里的 DriverVer 改成 Win10 能接受的 11.x；
+/// 返回这次是否做了修改。
+///
+/// 只改类键不够：Windows 10 的 PnP 在设备启动时还会从 INF（DriverStore 里的副本和
+/// Windows\INF\oemXX.inf）读回 DriverVer，下一次启动又会把 26.x 填回去。INF 文件
+/// 本身是 SYSTEM 可写的（驱动包已经在 driver store 里装好，启动时不重新校验哈希）。
 pub(super) fn ensure_compat() -> bool {
-    let Some(current) = driver_value("DriverVersion") else {
+    let mut changed = false;
+    if let Some(current) = driver_value("DriverVersion")
+        && version_major(&current) >= 21
+    {
+        if let Ok((record, _)) = RegKey::predef(HKEY_LOCAL_MACHINE).create_subkey(RECORD) {
+            let _ = record.set_value("DriverRealVersion", &current);
+        }
+        match set_driver_value("DriverVersion", COMPAT_VERSION) {
+            Ok(()) => {
+                info!(
+                    version = %current,
+                    compat = COMPAT_VERSION,
+                    "patched the virtual display PnP version so Windows 10 starts it"
+                );
+                changed = true;
+            }
+            Err(e) => {
+                warn!(version = %current, "can't patch the virtual display PnP version: {e:#}");
+            }
+        }
+    }
+    if patch_installed_infs() {
+        changed = true;
+    }
+    changed
+}
+
+/// 把已安装的虚拟显示驱动 INF（Windows\INF\oemXX.inf 和 DriverStore 里的副本）的
+/// DriverVer 版本从 26.x 改成 11.x。只改版本号，日期和其余内容保持原样。
+fn patch_installed_infs() -> bool {
+    let mut changed = false;
+    if let Some(inf) = driver_value("InfPath") {
+        let path = Path::new(r"C:\Windows\INF").join(&inf);
+        if patch_inf_version(&path) {
+            info!(path = %path.display(), compat = COMPAT_VERSION, "patched the installed INF driver version");
+            changed = true;
+        }
+    }
+    if let Ok(entries) = std::fs::read_dir(r"C:\Windows\System32\DriverStore\FileRepository") {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            if !name.starts_with("mttvdd.inf_amd64") {
+                continue;
+            }
+            if let Ok(files) = std::fs::read_dir(entry.path()) {
+                for file in files.flatten() {
+                    if file.file_name().to_string_lossy().eq_ignore_ascii_case("mttvdd.inf")
+                        && patch_inf_version(&file.path())
+                    {
+                        info!(path = %file.path().display(), compat = COMPAT_VERSION, "patched the driver store INF driver version");
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+    changed
+}
+
+fn patch_inf_version(path: &Path) -> bool {
+    let Ok(bytes) = std::fs::read(path) else {
         return false;
     };
-    if version_major(&current) < 21 {
+    let utf16 = bytes.starts_with(&[0xFF, 0xFE]);
+    let text = if utf16 {
+        let units: Vec<u16> = bytes[2..]
+            .chunks_exact(2)
+            .map(|b| u16::from_le_bytes([b[0], b[1]]))
+            .collect();
+        String::from_utf16_lossy(&units)
+    } else {
+        String::from_utf8_lossy(&bytes).into_owned()
+    };
+    let mut patched = String::with_capacity(text.len() + 8);
+    let mut changed = false;
+    for piece in text.split_inclusive('\n') {
+        let body = piece.strip_suffix('\n').unwrap_or(piece);
+        let (body, ending) = match body.strip_suffix('\r') {
+            Some(body) => (body, if piece.ends_with('\n') { "\r\n" } else { "" }),
+            None => (body, if piece.ends_with('\n') { "\n" } else { "" }),
+        };
+        let trimmed = body.trim_start();
+        if trimmed.starts_with("DriverVer")
+            && let Some(comma) = body.rfind(',')
+        {
+            let version = body[comma + 1..].trim();
+            if version_major(version) >= 21
+                && let Some(at) = body.rfind(version)
+            {
+                patched.push_str(&body[..at]);
+                patched.push_str(COMPAT_VERSION);
+                patched.push_str(&body[at + version.len()..]);
+                patched.push_str(ending);
+                changed = true;
+                continue;
+            }
+        }
+        patched.push_str(piece);
+    }
+    if !changed {
         return false;
     }
-    if let Ok((record, _)) = RegKey::predef(HKEY_LOCAL_MACHINE).create_subkey(RECORD) {
-        let _ = record.set_value("DriverRealVersion", &current);
-    }
-    match set_driver_value("DriverVersion", COMPAT_VERSION) {
-        Ok(()) => {
-            info!(
-                version = %current,
-                compat = COMPAT_VERSION,
-                "patched the virtual display PnP version so Windows 10 starts it"
-            );
-            true
+    let mut out = Vec::with_capacity(patched.len() * 2 + 2);
+    if utf16 {
+        out.extend_from_slice(&[0xFF, 0xFE]);
+        for unit in patched.encode_utf16() {
+            out.extend_from_slice(&unit.to_le_bytes());
         }
-        Err(e) => {
-            warn!(version = %current, "can't patch the virtual display PnP version: {e:#}");
-            false
-        }
+    } else {
+        out.extend_from_slice(patched.as_bytes());
     }
+    if std::fs::write(path, &out).is_ok() {
+        return true;
+    }
+    // 安装程序是管理员身份跑的，DriverStore 里的 INF 归 SYSTEM 所有、管理员只有读权限；
+    // 先把所有者/写权限拿过来再写一次。服务以 SYSTEM 运行时第一次就能写。
+    if unlock_driver_store_file(path) && std::fs::write(path, &out).is_ok() {
+        return true;
+    }
+    warn!(path = %path.display(), "can't patch the installed INF driver version");
+    false
+}
+
+fn unlock_driver_store_file(path: &Path) -> bool {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let file = path.to_string_lossy().into_owned();
+    for args in [
+        ["/f", file.as_str(), "/a", ""],
+        [file.as_str(), "/grant", "*S-1-5-32-544:F", ""],
+    ] {
+        let program = if args[0] == "/f" { "takeown" } else { "icacls" };
+        let args: Vec<&str> = args.into_iter().filter(|a| !a.is_empty()).collect();
+        let _ = Command::new(program)
+            .args(&args)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+    }
+    true
 }
 
 /// 装着的虚拟显示驱动真实版本（诊断用）。

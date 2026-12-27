@@ -134,6 +134,8 @@ LangString AirhandVddFailed 2052 "没能安装虚拟显示器驱动：显示器�
 LangString AirhandVddFailed 1033 "Couldn't install the virtual display driver: wireless second display, remote control with the monitor off and physical display isolation aren't available.$\r$\n$\r$\nYou can retry later by running airhand.exe --install-vdd as administrator."
 LangString AirhandVddForeign 2052 "这台电脑已经装有别的程序（例如 Sunshine）在用的 Virtual Display Driver。Airhand 不改动它，所以不能使用物理屏幕隔离，显示器关了电源时也不能远程控制。"
 LangString AirhandVddForeign 1033 "Another program (Sunshine, for example) already uses a Virtual Display Driver on this computer. Airhand leaves it alone, so physical display isolation isn't available and this computer can't be controlled while its monitor is off."
+LangString AirhandVddReboot 2052 "虚拟显示器驱动已更新。安装完成后请重新启动一次 Windows，重启后新版驱动才能正常创建虚拟屏。"
+LangString AirhandVddReboot 1033 "The virtual display driver was updated. Restart Windows once after installation finishes so the new driver can create virtual displays."
 LangString AirhandVddPageTitle 2052 "虚拟显示器驱动"
 LangString AirhandVddPageTitle 1033 "Virtual display driver"
 LangString AirhandVddPageSubtitle 2052 "选择是否一起删除"
@@ -157,6 +159,19 @@ LangString AirhandUsbipFailed 1033 "Couldn't install usbip-win2 ($0). Virtual US
 LangString AirhandDirTop 2052 "为所有用户安装时只能装在 Program Files 里：Airhand 作为系统服务运行，别的位置普通用户可能改得了它的程序。仅为我安装时不能装在 Program Files 或 Windows 文件夹里：设置要保存在程序旁边。"
 LangString AirhandDirTop 1033 "For all users, Airhand must be in Program Files: it runs as a system service, and elsewhere ordinary users might be able to change it. Just for you, it can't be in Program Files or the Windows folder: its settings are saved next to it."
 !define MUI_DIRECTORYPAGE_TEXT_TOP "$(AirhandDirTop)"
+
+; 安装了 26.x 虚拟屏驱动后，Win10 需要重启一次才能把 PnP 版本缓存刷新掉；安装完成时提醒用户
+!macro AirhandVddRebootNotice
+  Push $0
+  ReadRegStr $0 HKLM "${AIRHAND_VDDKEY}" "DriverRealVersion"
+  ${If} $0 != ""
+    ${IfNot} ${Silent}
+    ${AndIf} $PassiveMode <> 1
+      MessageBox MB_OK|MB_ICONINFORMATION "$(AirhandVddReboot)"
+    ${EndIf}
+  ${EndIf}
+  Pop $0
+!macroend
 
 ; ───────────────────────────── 安装程序 ─────────────────────────────
 
@@ -496,6 +511,7 @@ FunctionEnd
     ${If} $0 != ""
       DetailPrint "Updating the virtual display driver…"
       ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --install-vdd' $0
+      !insertmacro AirhandVddRebootNotice
     ${Else}
       ReadRegDWORD $1 HKLM "${AIRHAND_VDDKEY}" "Asked"
       ${If} $1 <> 1
@@ -505,6 +521,7 @@ FunctionEnd
         MessageBox MB_YESNO|MB_ICONQUESTION "$(AirhandAskVdd)" IDNO airhand_vdd_done
         DetailPrint "Installing the virtual display driver…"
         ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --install-vdd' $0
+        !insertmacro AirhandVddRebootNotice
         ; 2：用户在 Windows 的提示里选了不装，不用再说
         ${If} $0 == 1
           MessageBox MB_ICONEXCLAMATION "$(AirhandVddFailed)"
