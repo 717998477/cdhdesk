@@ -641,7 +641,7 @@ fn frames_messages_keep_their_wire_encoding() {
 
 #[test]
 fn multi_display_formats_keep_their_wire_encoding() {
-    assert_eq!(airhand_proto::MAX_STREAMS, 4);
+    assert_eq!(airhand_proto::MAX_STREAMS, 10);
     // 画面的第 1 路是 3 号通道
     let h = SessionHeader::new(0x0102_0304_0506_0708, SessionLane::Video(1));
     assert_eq!(hex(&h.encode()), "080706050403020103");

@@ -3,7 +3,7 @@
 use crate::{MAX_BULK_MSG, MAX_CONTROL_MSG, files, handshake, media};
 
 /// 一个会话最多同时有这么多路画面（每个显示器一路，见 [`crate::session`]）。
-pub const MAX_STREAMS: u8 = 4;
+pub const MAX_STREAMS: u8 = 10;
 /// 一个会话每端同时打开的视频帧流上限。
 pub const MAX_FRAME_STREAMS: u16 = 256;
 /// 一个会话每端同时打开的文件流上限。
@@ -23,16 +23,25 @@ pub enum SessionLane {
 
 impl SessionLane {
     const VIDEO_START: u8 = 2;
-    const FILE: u8 = Self::VIDEO_START + MAX_STREAMS;
-    pub const COUNT: usize = Self::FILE as usize + 1;
+    /// 原来最多 4 路画面，编号 2..=5；文件通道固定是 6（和旧版本保持一致，不随画面路数移动）。
+    const LEGACY_STREAMS: u8 = 4;
+    const FILE: u8 = Self::VIDEO_START + Self::LEGACY_STREAMS;
+    /// 多出来的画面路（第 4 路起）排在文件通道后面，旧版本不会开这些通道，仍能正常使用前 4 路和文件。
+    const EXTRA_VIDEO_START: u8 = Self::FILE + 1;
+    pub const COUNT: usize =
+        Self::EXTRA_VIDEO_START as usize + (MAX_STREAMS as usize - Self::LEGACY_STREAMS as usize);
 
     pub const fn number(self) -> u8 {
         match self {
             Self::Control => 0,
             Self::Bulk => 1,
-            Self::Video(stream) => {
+            Self::Video(stream) if stream < Self::LEGACY_STREAMS => {
                 assert!(stream < MAX_STREAMS, "no such video stream");
                 Self::VIDEO_START + stream
+            }
+            Self::Video(stream) => {
+                assert!(stream < MAX_STREAMS, "no such video stream");
+                Self::EXTRA_VIDEO_START + (stream - Self::LEGACY_STREAMS)
             }
             Self::File => Self::FILE,
         }
@@ -43,7 +52,12 @@ impl SessionLane {
             0 => Some(Self::Control),
             1 => Some(Self::Bulk),
             Self::FILE => Some(Self::File),
-            n if n < Self::FILE => Some(Self::Video(n - Self::VIDEO_START)),
+            n if n >= Self::VIDEO_START && n < Self::FILE => {
+                Some(Self::Video(n - Self::VIDEO_START))
+            }
+            n if n >= Self::EXTRA_VIDEO_START && (n as usize) < Self::COUNT => {
+                Some(Self::Video(Self::LEGACY_STREAMS + (n - Self::EXTRA_VIDEO_START)))
+            }
             _ => None,
         }
     }

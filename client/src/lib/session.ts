@@ -127,7 +127,7 @@ const BACKGROUND_FPS = 5;
 /** 被控端 QualitySettings::sanitized 接受的最低码率 */
 const MIN_BITRATE_KBPS = 100;
 /** 一个会话最多同时看几个显示器（airhand_proto::MAX_STREAMS） */
-const MAX_STREAMS = 4;
+const MAX_STREAMS = 10;
 /** 一个光标形状按几种比例生成的图片留着（主窗口和弹出窗口里的比例可能不一样） */
 const MADE_CURSORS = 4;
 /** 显示区域的大小停下来这么久才按新大小请求分辨率（拖动窗口边框时不要每一下都让对方重建编码器） */
