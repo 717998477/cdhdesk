@@ -890,7 +890,8 @@ export function SessionView({ s }: { s: RemoteSession }) {
           setDropping(false);
           if (!s.clipboardSync) return;
           const files = LocalFiles.fromDataTransfer(e.dataTransfer);
-          if (files && s.offerFiles(files, true)) setToast(t("session.filesOffered"));
+          // 拖进来只放进对方剪贴板，对方按粘贴时才真正传文件（auto=true 会立刻在后台下载到对方电脑）。
+          if (files && s.offerFiles(files, false)) setToast(t("session.filesOffered"));
         }}
       >
         {live && s.extension && s.extensionState !== "on" ? <ExtensionStatus s={s} />
