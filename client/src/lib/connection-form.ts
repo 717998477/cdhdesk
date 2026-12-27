@@ -46,8 +46,8 @@ function validSize({ width, height }: ExtensionResolution) {
     && height >= 320 && height <= 8192 && width * height <= 8192 * 4320;
 }
 
-/** 与 airhand_proto::session::MAX_VIRTUAL_MONITORS 一致：25.7.23 驱动第 4 块会串屏/鼠标错位。 */
-export const MAX_VIRTUAL_MONITORS = 3;
+/** 与 airhand_proto::session::MAX_VIRTUAL_MONITORS 一致；暂时放开到 10 块供测试。 */
+export const MAX_VIRTUAL_MONITORS = 10;
 
 /** 与 airhand_proto::session::valid_virtual_layout 一致。整组共享一块 8K 的像素预算。 */
 export function validVirtualLayout(monitors: VirtualMonitor[]) {

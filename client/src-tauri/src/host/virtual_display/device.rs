@@ -498,9 +498,9 @@ pub(super) fn version() -> Option<String> {
 }
 
 /// 内置 25.7.23 驱动（11.30.4.434）在 Win10 上稳定，1～3 块虚拟屏布局正常（实测到第 4 块
-/// 才会串画面、鼠标错位），所以支持布局并把数量上限卡在 3 块（见
-/// `airhand_proto::session::MAX_VIRTUAL_MONITORS`）。26.12.3.88 以上的驱动也有每屏独立
-/// 交换链线程，同样认作支持布局。
+/// 才会串画面、鼠标错位），目前按用户要求把数量上限暂开到 10 块（见
+/// `airhand_proto::session::MAX_VIRTUAL_MONITORS`）供测试。26.12.3.88 以上的驱动也有每屏
+/// 独立交换链线程，同样认作支持布局。
 pub(super) fn supports_layout() -> bool {
     real_version().is_some_and(|v| layout_driver(&v))
 }

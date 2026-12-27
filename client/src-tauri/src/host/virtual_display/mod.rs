@@ -10,7 +10,7 @@
 //!
 //! # 显式虚拟屏布局
 //!
-//! 独占控制的普通桌面可以主动要求 1–4 块虚拟屏，不要求防窥或拔掉本机屏。
+//! 独占控制的普通桌面可以主动要求 1–10 块虚拟屏，不要求防窥或拔掉本机屏。
 //! 不接管会话的视图，和本机的多块屏一样由控制端选看。正常结束或放弃控制时撤销。
 //!
 //! # 无线扩展屏
@@ -100,8 +100,8 @@ const PRIVACY_HOLD_MAX: Duration = Duration::from_secs(90);
 /// 最后一个会话结束之后，补屏的虚拟显示器再留这么久（等断线重连）
 #[cfg(any(windows, target_os = "macos"))]
 const SESSION_LINGER: Duration = Duration::from_secs(30);
-/// 普通桌面最多额外新建几块虚拟屏（连同物理主屏最多 4 块）。
-pub(crate) const MAX_EXTRA_DISPLAYS: u8 = 3;
+/// 普通桌面最多额外新建几块虚拟屏（连同物理主屏最多 10 块）。
+pub(crate) const MAX_EXTRA_DISPLAYS: u8 = 9;
 /// 会话开始时没有显示器：最多等虚拟显示器这么久
 pub const APPEAR_WAIT: Duration = Duration::from_secs(15);
 /// 会话启动时每 300ms、之后每 2s 列一次屏。一次空列表可能只是切换显示模式；

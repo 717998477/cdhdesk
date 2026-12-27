@@ -264,7 +264,7 @@ fn view_style_from(item: &Item) -> Option<ViewStyle> {
 
 fn layout_from(item: &Item) -> Option<Vec<VirtualMonitor>> {
     let list = item.as_array()?;
-    if list.len() > airhand_proto::MAX_STREAMS as usize {
+    if list.len() > airhand_proto::session::MAX_VIRTUAL_MONITORS {
         return None;
     }
     let monitors = list

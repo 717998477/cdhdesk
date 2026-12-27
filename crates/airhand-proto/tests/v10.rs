@@ -307,8 +307,8 @@ fn virtual_layout_is_bounded_and_separate_from_single_display_settings() {
         "8218228183800080",
     );
     assert!(valid_virtual_layout(&[]));
-    assert!(valid_virtual_layout(&[monitor(1920, 1080); 3]));
-    assert!(!valid_virtual_layout(&[monitor(1920, 1080); 4]));
+    assert!(valid_virtual_layout(&[monitor(1920, 1080); 10]));
+    assert!(!valid_virtual_layout(&[monitor(1920, 1080); 11]));
     assert!(!valid_virtual_layout(&[
         monitor(8192, 4320),
         monitor(320, 320)

@@ -101,8 +101,18 @@ export function VirtualDisplayPanel({ s }: { s: RemoteSession }) {
         <div className="virtual-actions">
           <button type="button" className="ghost-btn small" disabled={busy || list.length >= MAX_VIRTUAL_MONITORS}
             title={list.length >= MAX_VIRTUAL_MONITORS ? t("virtual.max") : undefined} onClick={() => {
-            setList([...list, manual ? draft({ width: 1920, height: 1080, scale: 0, follow: false }) : single]);
-            select(list.length);
+            const added = draft({ width: 1920, height: 1080, scale: 0, follow: false });
+            if (!manual) {
+              // 当前单屏就是虚拟屏 1，第一次添加直接组成「虚拟屏 1 + 虚拟屏 2」并选中 2。
+              const base = mode === "local"
+                ? { ...single, width: String(screen.width), height: String(screen.height) }
+                : { ...single };
+              setList([base, added]);
+              select(1);
+            } else {
+              setList([...list, added]);
+              select(list.length);
+            }
           }}>{t("virtual.add")}</button>
           {list.length > 1 && <button type="button" className="text-btn" disabled={busy}
             onClick={() => {

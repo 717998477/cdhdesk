@@ -581,13 +581,14 @@ impl Desktop {
         if self.identity.is_none() && !self.view_only {
             let (layout, status) = self.screens.display_status(self.extension.is_some());
             let legacy = layout.as_ref().map(|s| {
-                let count = s.monitors.len().saturating_sub(1).min(3) as u8;
+                let limit = airhand_proto::session::MAX_VIRTUAL_MONITORS - 1;
+                let count = s.monitors.len().saturating_sub(1).min(limit) as u8;
                 let max = if s.state == airhand_proto::session::VirtualDisplayState::Shared
                     || s.state == airhand_proto::session::VirtualDisplayState::Failed
                 {
                     0
                 } else {
-                    3
+                    limit as u8
                 };
                 (count, max)
             });
@@ -1423,7 +1424,9 @@ impl Platform for Desktop {
                     let monitors = if _count == 0 {
                         Vec::new()
                     } else {
-                        let n = _count.min(3) as usize + 1;
+                        let n = (_count as usize)
+                            .min(airhand_proto::session::MAX_VIRTUAL_MONITORS - 1)
+                            + 1;
                         let (mut width, mut height) = self
                             .displays
                             .iter()

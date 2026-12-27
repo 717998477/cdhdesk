@@ -979,7 +979,9 @@ impl ControllerService {
                 (sid, ControllerMsg::VirtualLayout(monitors))
             }
             Command::VirtualDisplays { sid, count } => {
-                (sid, ControllerMsg::VirtualDisplays { count: count.min(8) })
+                (sid, ControllerMsg::VirtualDisplays {
+                    count: count.min((airhand_proto::session::MAX_VIRTUAL_MONITORS - 1) as u8),
+                })
             }
             Command::Mic { sid, enabled } => {
                 let sessions = self.inner.sessions.lock().unwrap();
