@@ -16,6 +16,7 @@ import { RemoteInput } from "../src/lib/input.ts";
 import { LocalCursor } from "../src/lib/cursor.ts";
 import { sameDevice } from "../src/lib/devices.ts";
 import { codeToNumber } from "../src/lib/code.ts";
+import { TOOLBAR_EDGES } from "../src/lib/toolbar.ts";
 
 /** 沙箱里建的对象原型不同，按 JSON 比较 */
 const plain = (v: unknown) => JSON.parse(JSON.stringify(v));
@@ -62,7 +63,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
   const timers: (() => void)[] = [];
   const storeState: any = { enhance: "off", ...decoderSupport(["h264", "h265"], []), softwareCursor: false, playRemoteSound: true };
   const sandbox: any = { console, performance, clearTimeout, setTimeout, queueMicrotask, ConnectionAttempt, ApplicationWindow, oriented, extensionResolution,
-    validVirtualLayout,
+    validVirtualLayout, OS: "win",
     t: (key: string) => key,
     watchLocalScreen(cb: typeof screenChanged) {
       screenChanged = cb;
@@ -956,7 +957,7 @@ function loadStore(prefs: Map<string, string>, extra: object = {}) {
     .replace(/^import[\s\S]*?from "[^"]+";\r?\n/gm, "");
   return vm.runInNewContext(stripTypeScriptTypes(source).replace(/\bexport\s+/g, "") + "\nstore", {
     decoderSupport,
-    DEFAULT_PRESET: "balanced", TOOLBAR_EDGES: [], ENHANCE_LEVELS: [], SCROLL_STYLES: [],
+    DEFAULT_PRESET: "balanced", TOOLBAR_EDGES, ENHANCE_LEVELS: [], SCROLL_STYLES: [],
     localStorage: { getItem: (k: string) => prefs.get(k), setItem: (k: string, v: string) => prefs.set(k, v) },
     api: {}, OS: "linux", ...extra,
   });
@@ -984,6 +985,43 @@ test("选路偏好保存在控制端，未知值回退到自动", () => {
   }
   prefs.set("airhand.route", "invalid");
   assert.equal(load().get().route, "auto");
+});
+
+test("悬浮条默认在顶部自动隐藏，固定和位置一同保存，桌面版不依赖浏览器存储", async () => {
+  const prefs = new Map<string, string>();
+  const web = loadStore(prefs);
+  assert.deepEqual(plain(web.get().toolbar), { edge: "top", pinned: false });
+  await web.setToolbar({ edge: "bottom" });
+  await web.setToolbar({ pinned: true });
+  assert.deepEqual(plain(loadStore(prefs).get().toolbar), { edge: "bottom", pinned: true });
+  const saved: unknown[] = [];
+  const desktop = loadStore(prefs, {
+    __AIRHAND_TOOLBAR__: { edge: "left", pinned: false },
+    api: { kind: "desktop", async saveToolbar(value: unknown) { saved.push(plain(value)); } },
+  });
+  await desktop.setToolbar({ pinned: true });
+  await desktop.setToolbar({ pinned: true });
+  await desktop.setToolbar({ edge: "right" });
+  await desktop.setToolbar({ pinned: false });
+  assert.deepEqual(saved, [
+    { edge: "left", pinned: true }, { edge: "right", pinned: true }, { edge: "right", pinned: false },
+  ]);
+  assert.deepEqual(plain(loadStore(prefs).get().toolbar), { edge: "bottom", pinned: true });
+  prefs.set("airhand.toolbarEdge", "invalid");
+  assert.equal(loadStore(prefs).get().toolbar.edge, "top");
+});
+
+test("无法保存时本次仍可固定，过期的写入失败不影响之后的选择", async () => {
+  const prefs = new Map<string, string>();
+  const web = loadStore(prefs, { localStorage: undefined });
+  await web.setToolbar({ pinned: true });
+  assert.equal(web.get().toolbar.pinned, true);
+  assert.equal(web.get().toolbarSaveFailed, true);
+  const desktop = loadStore(prefs, {
+    api: { kind: "desktop", async saveToolbar({ pinned }: { pinned: boolean }) { if (pinned) throw Error("read-only"); } },
+  });
+  await Promise.all([desktop.setToolbar({ pinned: true }), desktop.setToolbar({ pinned: false })]);
+  assert.equal(desktop.get().toolbarSaveFailed, false);
 });
 
 test("连接时播放远程声音默认开启，桌面配置和浏览器存储互不影响", () => {
@@ -1076,6 +1114,62 @@ test("切换窗口全屏时同步刷新当前会话，不等下一帧或远端�
   st.setImmersive(true);
   st.setImmersive(false);
   assert.deepEqual(refreshed, [["b", true], ["b", false]]);
+});
+
+test("Mac 控制 Windows：开启互换后 ⌘C 发成 Ctrl+C，松开 ⌘ 时补齐漏报的 C 抬起", async (t) => {
+  const h = sessionHarness(async () => granted);
+  h.sandbox.OS = "mac";
+  t.mock.getter(globalThis, "navigator", () => ({ platform: "MacIntel" } as Navigator));
+  h.sandbox.RemoteInput = (await import(new URL("../src/lib/input.ts?mac-windows", import.meta.url).href)).RemoteInput;
+  const s = h.create("desktop");
+  await s.start();
+  h.event(windowsHello);
+  s.setInteractive(true);
+  assert.equal(s.canSwapCtrlCommand, true);
+  assert.equal(s.swapCtrlCommand, false);
+  const sent: string[] = [];
+  h.sandbox.api.command = async (c: any) => {
+    if (c.cmd === "input") for (const e of c.events) sent.push(`${e.code}${e.down ? "+" : "-"}`);
+  };
+  const key = (type: string, code: string) => s.screen.dispatchEvent(Object.assign(new Event(type), { code }));
+  const copy = async () => {
+    key("keydown", "MetaLeft");
+    key("keydown", "KeyC");
+    key("keyup", "MetaLeft");
+    await Promise.resolve();
+    return sent.splice(0);
+  };
+  s.setSwapCtrlCommand(true);
+  assert.deepEqual(await copy(), ["ControlLeft+", "KeyC+", "KeyC-", "ControlLeft-"]);
+  key("keydown", "ControlLeft");
+  key("keyup", "ControlLeft");
+  await Promise.resolve();
+  assert.deepEqual(sent.splice(0), ["MetaLeft+", "MetaLeft-"]);
+  s.setSwapCtrlCommand(false);
+  assert.deepEqual(await copy(), ["MetaLeft+", "KeyC+", "KeyC-", "MetaLeft-"]);
+  s.dispose();
+});
+
+test("Ctrl / Command 互换按实际平台生效，不能把保存的偏好套给其他平台", () => {
+  const h = sessionHarness();
+  const s = h.create("desktop", undefined, { swapCtrlCommand: true });
+  assert.equal(s.input.shouldSwapCtrlCommand(), false, "还没收到 hello");
+  s.hostPlatform = "windows";
+  s.setSwapCtrlCommand(false);
+  assert.equal(s.swapCtrlCommand, true, "Windows 控制 Windows 不提供开关");
+  assert.equal(s.input.shouldSwapCtrlCommand(), false);
+  s.hostPlatform = "mac";
+  assert.equal(s.input.shouldSwapCtrlCommand(), true, "原有的 Windows 控制 Mac");
+  h.sandbox.OS = "mac";
+  s.hostPlatform = "windows";
+  assert.equal(s.input.shouldSwapCtrlCommand(), true);
+  const app = h.create("application", undefined, { swapCtrlCommand: true });
+  app.hostPlatform = "windows";
+  assert.equal(app.input.shouldSwapCtrlCommand(), false, "远程应用保留 Control");
+  for (const platform of ["linux", "android", "ios"]) {
+    s.hostPlatform = platform;
+    assert.equal(s.input.shouldSwapCtrlCommand(), false);
+  }
 });
 
 test("系统快捷键默认仅全屏，窗口接管只属于当前连接，不能操作时也不占用本机快捷键", () => {
@@ -2114,7 +2208,7 @@ test("旧端、仅观看、错误的布局和已撤回的能力都不能主动�
   s.configureVirtualLayout(twoDisplays);
   h.event(layoutReport("prepared"));
   const old = h.screenChanged!;
-  s.configureVirtualLayout([...twoDisplays, ...twoDisplays, ...twoDisplays]);
+  s.configureVirtualLayout([...twoDisplays, ...twoDisplays, ...twoDisplays, ...twoDisplays, ...twoDisplays, ...twoDisplays]);
   s.configureVirtualLayout([{ ...twoDisplays[0], settings: { ...custom, follow: true } }]);
   s.configureVirtualLayout([{ ...twoDisplays[0], settings: primary }]);
   s.configureVirtualLayout([{ ...twoDisplays[0], settings: { ...custom, width: 8192, height: 4320 } }, twoDisplays[1]]);

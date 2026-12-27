@@ -37,7 +37,7 @@ export function Popover({ className, onClose, children }: { className: string; o
     const anchor = el?.parentElement;
     if (!el || !anchor) return;
     const win = el.ownerDocument.defaultView!;
-    const bar = anchor.closest<HTMLElement>("header");
+    const bar = anchor.closest<HTMLElement>("header, .floating-bar");
     const fit = () => {
       const edge = bar?.dataset.edge;
       const bounds = bar?.parentElement?.getBoundingClientRect();
@@ -77,7 +77,7 @@ export function Popover({ className, onClose, children }: { className: string; o
   }, []);
   return (
     // 标签栏整个是窗口的拖动区域：弹出层里的空白处不能拖动窗口
-    <div className={`popover ${className}`} ref={ref} data-tauri-drag-region="false">
+    <div className={`popover ${className}`} ref={ref} data-tauri-drag-region="false" {...{ focusgroup: "none" }}>
       {children}
     </div>
   );

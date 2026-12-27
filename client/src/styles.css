@@ -20,7 +20,6 @@
   --type-section: 1.0625rem;
   --type-title: 1.5rem;
   --titlebar-h: 40px;
-  --toolbar-h: 48px;
   --r-sm: 8px;
   --r: 11px;
   --r-md: 14px;
@@ -1994,20 +1993,6 @@ input:checked ~ .choice-check { visibility: visible; }
   flex-direction: column;
   position: relative;
 }
-/* 工具栏：标签下面一条（不在远程画面上面） */
-.toolbar {
-  min-height: var(--toolbar-h);
-  flex-shrink: 0;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 5px 10px;
-  padding: 2px 8px;
-  background: var(--surface);
-  border-bottom: 1px solid var(--border);
-  position: relative;
-  z-index: 5;
-}
 /* 像地址栏：连的是哪台、现在怎么样 */
 .addr {
   /* 给控制码和中转按钮留位；同时出现多屏、虚拟屏等控件时，放不下再换行。 */
@@ -2214,13 +2199,13 @@ input:checked ~ .choice-check { visibility: visible; }
   color: var(--good);
 }
 .tb-right,
-.fullscreen-controls {
+.toolbar-controls {
   flex: none;
   display: flex;
   align-items: center;
   gap: 2px;
 }
-.tb-right { flex-wrap: wrap; max-width: 100%; }
+.tb-right { flex-wrap: wrap; justify-content: center; max-width: 100%; }
 .tb-btn {
   position: relative;
   min-height: 34px;
@@ -2254,6 +2239,8 @@ input:checked ~ .choice-check { visibility: visible; }
   color: var(--primary);
   background: var(--accent-soft);
 }
+.pin[aria-pressed="false"] svg { transform: rotate(40deg); }
+.pin[aria-pressed="true"] svg { fill: currentColor; }
 .tb-btn.danger { color: var(--bad); }
 .tb-btn.danger:hover {
   color: #fff;
@@ -2380,7 +2367,7 @@ html.os-mac .stage .remote-canvas.metal-ready { opacity: 0; }
 .annotation-tools {
   position: absolute;
   z-index: 3;
-  bottom: 16px;
+  bottom: calc(16px + var(--pinned-bottom, 0px));
   left: 50%;
   transform: translateX(-50%);
   width: max-content;
@@ -2396,11 +2383,8 @@ html.os-mac .stage .remote-canvas.metal-ready { opacity: 0; }
   box-shadow: var(--shadow-lg);
 }
 .annotation-tools.top {
-  top: 16px;
+  top: calc(16px + var(--pinned-top, 0px));
   bottom: auto;
-}
-.popout:not(.immersive) .annotation-tools.top {
-  top: calc(var(--popout-bar-h) + 16px);
 }
 .annotation-tools [role="group"] {
   display: flex;
@@ -2512,7 +2496,7 @@ body > .software-cursor {
 }
 /* 对方发来的提示：画面上方一条琥珀色的 */
 .notice {
-  top: 14px;
+  top: calc(14px + var(--pinned-top, 0px));
   color: #451a03;
   background: #fde68a;
   cursor: pointer;
@@ -2521,7 +2505,7 @@ body > .software-cursor {
   flex-shrink: 0;
 }
 .toast {
-  bottom: 22px;
+  bottom: calc(22px + var(--pinned-bottom, 0px));
   color: var(--toast-fg);
   background: var(--toast-bg);
   animation: rise 0.2s var(--ease);
@@ -2530,7 +2514,7 @@ body > .software-cursor {
 .files-bar {
   position: absolute;
   left: 50%;
-  bottom: 70px;
+  bottom: calc(70px + var(--pinned-bottom, 0px));
   transform: translateX(-50%);
   max-width: min(720px, calc(100% - 40px));
   display: flex;
@@ -2579,7 +2563,7 @@ body > .software-cursor {
 .lock-hint {
   position: absolute;
   left: 50%;
-  bottom: 22px;
+  bottom: calc(22px + var(--pinned-bottom, 0px));
   transform: translateX(-50%);
   padding: 7px 14px;
   border-radius: var(--r-md);
@@ -2598,10 +2582,9 @@ body > .software-cursor {
 }
 
 /* ───────── 弹出窗口（对方的一个显示器放在单独的窗口里，见 lib/popout.ts、components/PopoutView.tsx） ─────────
- * 画面铺满窗口（平时让出顶上的工具栏），工具栏和提示在上面一层（.popout-ui，不挡画面上的鼠标）。
+ * 画面铺满窗口，工具栏和提示在上面一层（.popout-ui，不挡画面上的鼠标）。
  * 弹出窗口总是深色的（见 popout.ts） */
 .popout {
-  --popout-bar-h: 40px;
   position: fixed;
   inset: 0;
   background: var(--stage);
@@ -2614,11 +2597,7 @@ body > .software-cursor {
 }
 .popout-stage {
   position: absolute;
-  inset: var(--popout-bar-h) 0 0 0;
-}
-.popout.immersive .popout-stage,
-.popout.application .popout-stage {
-  top: 0;
+  inset: 0;
 }
 /* 桌面应用窗口本身跟随远端宽高比。铺到边缘，不给编码器取偶数或 DPI 取整留下黑线。 */
 .popout.seamless :is(.remote-screen, .remote-canvas) {
@@ -2637,24 +2616,6 @@ body > .software-cursor {
 .popout-ui > :not(.lock-hint) {
   pointer-events: auto;
 }
-.popout:not(.immersive):not(.application) .popout-ui .stage-overlay {
-  top: var(--popout-bar-h);
-}
-.popout-bar {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: var(--popout-bar-h);
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 0 6px 0 14px;
-  background: var(--surface);
-  border-bottom: 1px solid var(--border);
-  font-size: 13px;
-  z-index: 5;
-}
 .popout-title {
   flex: 0 1 auto;
   font-weight: 600;
@@ -2671,69 +2632,99 @@ body > .software-cursor {
   color: var(--text-2);
 }
 
-/* ───────── 全屏悬浮条（SessionToolbar）：只挡住所选边缘的热区，避免点到远端 ───────── */
+/* ───────── 会话悬浮条：只有短线附近接管点击，边角留给远端的窗口按钮和滚动条。 ───────── */
 .hot-edge {
+  --length: min(112px, 50%);
+  --depth: 8px;
+  --notch: 0px;
   position: absolute;
-  z-index: 6;
+  z-index: 4;
+  margin: auto;
+  touch-action: none;
+  cursor: pointer;
 }
-.hot-edge[data-edge="top"]    { inset: 0 0 auto; height: 6px; }
-.hot-edge[data-edge="bottom"] { inset: auto 0 0; height: 6px; }
-.hot-edge[data-edge="left"]   { inset: 0 auto 0 0; width: 6px; }
-.hot-edge[data-edge="right"]  { inset: 0 0 0 auto; width: 6px; }
-/* 全屏收起时只在原有热区中间留一条细线，长边随停靠方向变化。 */
-.immersive .hot-edge::after {
+@media (any-pointer: coarse) {
+  .hot-edge { --depth: 24px; }
+}
+.app.immersive .hot-edge[data-edge="top"] { --notch: var(--fullscreen-top, 0px); }
+.hot-edge[data-edge="top"] {
+  inset: calc(-1 * var(--notch)) 0 auto;
+  width: var(--length);
+  height: calc(var(--depth) + var(--notch));
+}
+.hot-edge[data-edge="bottom"] { inset: auto 0 0; width: var(--length); height: var(--depth); }
+.hot-edge[data-edge="left"]   { inset: 0 auto 0 0; width: var(--depth); height: var(--length); }
+.hot-edge[data-edge="right"]  { inset: 0 0 0 auto; width: var(--depth); height: var(--length); }
+.hot-edge::after {
   content: "";
   position: absolute;
-  inset: 0;
+  inset: var(--notch) 0 0;
   margin: auto;
-  width: min(64px, 50%);
-  height: min(64px, 50%);
+  width: min(64px, 75%);
+  height: 4px;
   border-radius: 3px;
-  background: rgb(255 255 255 / 0.6);
-  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.3);
+  background: rgb(255 255 255 / 0.8);
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.4), 0 1px 4px rgb(0 0 0 / 0.2);
   pointer-events: none;
-  transition: opacity 0.15s var(--ease);
+}
+.hot-edge:is([data-edge="left"], [data-edge="right"])::after {
+  width: 4px;
+  height: min(64px, 75%);
+}
+@media (forced-colors: active) {
+  .hot-edge::after { border: 2px solid ButtonText; }
 }
 .hot-edge:has(+ .revealed, + .floating-bar .popover, + .floating-bar :focus-visible)::after {
   opacity: 0;
 }
 .floating-bar {
   position: absolute;
+  z-index: 5;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 5px 2px;
+  padding: 5px 8px;
+  min-height: 46px;
   margin: auto;
-  width: min(1100px, calc(100% - 40px));
+  width: min(1180px, calc(100% - 32px));
+  background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--r-lg);
   box-shadow: var(--shadow-lg);
-  transition: transform 0.2s var(--ease), opacity 0.2s var(--ease);
+  transition: transform 0.15s var(--ease), opacity 0.15s var(--ease);
 }
-.popout-bar.floating-bar {
+.popout-bar {
   width: min(620px, calc(100% - 40px));
-  height: 44px;
+  font-size: 13px;
 }
 .floating-bar[data-edge="top"] {
   inset: 8px 0 auto;
-  --hide-bar: translateY(calc(-100% - 16px));
+  --hide-bar: translateY(-6px);
 }
 .floating-bar[data-edge="bottom"] {
   inset: auto 0 8px;
-  --hide-bar: translateY(calc(100% + 16px));
+  --hide-bar: translateY(6px);
 }
 .floating-bar[data-edge="left"] {
   inset: 0 auto 0 8px;
-  --hide-bar: translateX(calc(-100% - 16px));
+  --hide-bar: translateX(-6px);
 }
 .floating-bar[data-edge="right"] {
   inset: 0 8px 0 auto;
-  --hide-bar: translateX(calc(100% + 16px));
+  --hide-bar: translateX(6px);
 }
 .floating-bar:not(.revealed, :has(.popover, :focus-visible)) {
   transform: var(--hide-bar);
   opacity: 0;
+  pointer-events: none;
 }
 
-/* 左右停靠时文字保持正向；矮屏只滚动按钮区，不挤掉切换连接的入口。 */
+/* 左右停靠时文字保持正向；矮屏只滚动中间的操作区，始终能固定、换边、全屏或断开。 */
 .floating-bar.side-bar {
   flex-flow: column nowrap;
+  justify-content: flex-start;
   width: 108px;
   height: max-content;
   max-height: calc(100% - 24px);
@@ -2773,9 +2764,15 @@ body > .software-cursor {
   min-height: 0;
   width: 100%;
   flex-wrap: wrap;
-  justify-content: center;
   overflow-y: auto;
   overscroll-behavior: contain;
+}
+.side-bar .toolbar-controls {
+  max-width: 100%;
+  flex-wrap: wrap;
+  justify-content: center;
+  border-top: 1px solid var(--border);
+  padding-top: 4px;
 }
 .side-bar .tb-btn.icon {
   width: 40px;
@@ -2803,9 +2800,7 @@ body > .software-cursor {
   padding-block: 4px;
 }
 .side-bar .tb-sep {
-  flex-basis: 100%;
-  height: 1px;
-  margin: 4px;
+  display: none;
 }
 .side-bar .popout-stats {
   flex: none;
@@ -2814,6 +2809,9 @@ body > .software-cursor {
 }
 @media (max-height: 480px) {
   .side-bar .addr-stats { display: none; }
+}
+@media (max-height: 260px) {
+  .side-bar :is(.addr, .popout-stats, .popout-title, .dot) { display: none; }
 }
 
 /* 远程应用：仅在选择时显示远端的窗口标题，不显示桌面缩略图。 */
@@ -3166,7 +3164,7 @@ body > .software-cursor {
 /* 正在打开 / 接回终端：不挡住终端里已有的内容 */
 .term-banner {
   position: absolute;
-  top: 12px;
+  top: calc(12px + var(--pinned-top, 0px));
   left: 50%;
   transform: translateX(-50%);
   display: flex;
@@ -3184,25 +3182,6 @@ body > .software-cursor {
 
 /* ───────── 表面与窗口适配 ───────── */
 
-/* 窗口内的控制栏让出更多画面；触屏、全屏悬浮条和独立窗口保留原来的操作尺寸。 */
-@media (pointer: fine) {
-  .toolbar:not(.floating-bar) {
-    --toolbar-h: 36px;
-    gap: 6px;
-  }
-  .toolbar:not(.floating-bar) .addr {
-    height: 28px;
-    gap: 8px;
-    padding-inline: 10px 4px;
-  }
-  .toolbar:not(.floating-bar) .tb-btn { min-height: 30px; }
-  .toolbar:not(.floating-bar) .tb-btn.icon { width: 30px; }
-  .toolbar:not(.floating-bar) .tb-btn:not(.icon) {
-    padding-inline: 6px;
-    gap: 5px;
-    font-size: var(--type-caption);
-  }
-}
 .tile-open {
   position: absolute;
   inset: 0;
@@ -3231,14 +3210,20 @@ body > .software-cursor {
 .tile .tile-close:hover { color: var(--bad); background: var(--bad-soft); }
 
 @media (pointer: fine) and (max-width: 960px) {
-  .toolbar:not(.side-bar) .tb-label { display: none; }
+  .floating-bar:not(.side-bar) .tb-label { display: none; }
+  .floating-bar:not(.side-bar) .tb-btn.icon { width: 30px; }
+  .floating-bar:not(.side-bar) .tb-btn:not(.icon) { padding-inline: 6px; }
+}
+@media (max-width: 880px) {
+  /* 窄窗口让连接信息独占一行，操作按钮一起换行，图钉和全屏仍在一组。 */
+  .session-view:not(.terminal-view) .floating-bar:not(.side-bar) .addr { flex-basis: 100%; }
+  .floating-bar:not(.side-bar) .tb-right { display: contents; }
 }
 @media (max-width: 760px) {
-  .toolbar {
+  .floating-bar {
     padding-block: 6px;
-    gap: 5px;
   }
-  .toolbar:not(.side-bar) .addr { flex: 1 1 210px; }
+  .floating-bar:not(.side-bar) .addr { flex: 1 1 210px; }
   .tb-right .tb-btn:not(.icon) { padding-inline: 6px; }
   .overlay-card { padding: 20px 14px; }
   .settings-nav {
@@ -3304,8 +3289,7 @@ body > .software-cursor {
   .qp-grid { grid-template-columns: minmax(0, 1fr); }
   .qp-grid .segmented { flex-wrap: wrap; }
   .qp-grid .switch { justify-self: start; }
-  .toolbar {
-    gap: 5px;
+  .floating-bar {
     padding-inline: 5px;
   }
   .addr {
@@ -3318,6 +3302,8 @@ body > .software-cursor {
 }
 
 @media (pointer: coarse) {
+  .floating-bar .tb-btn { min-height: 40px; }
+  .floating-bar .tb-btn.icon { width: 40px; }
   .tab-close,
   .tab-add,
   .title-btn,

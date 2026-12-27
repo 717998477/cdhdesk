@@ -215,6 +215,7 @@ export const IconShieldOff = (p: P) =>
   );
 export const IconExpand = (p: P) => base(p, <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />);
 export const IconShrink = (p: P) => base(p, <path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" />);
+export const IconPin = (p: P) => base(p, <path d="M7 3h10l-1.5 2.5v5L19 14v1H5v-1l3.5-3.5v-5L7 3ZM12 15v6" />);
 export const IconToolbar = ({ edge, ...p }: P & { edge: ToolbarEdge }) =>
   base(p, <>
     <rect x="3" y="4" width="18" height="16" rx="2.5" />

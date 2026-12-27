@@ -282,11 +282,7 @@
 }
 
 /* 内容区域保留实色，只有浮动工具、菜单和对话框取样背后的画面。 */
-.toolbar, .popout-bar {
-  background: linear-gradient(125deg, var(--surface-2), var(--surface) 54%, var(--chrome));
-  box-shadow: inset 0 1px 0 var(--border);
-}
-.toolbar .addr, .tb-btn { border-radius: 16px; }
+.floating-bar .addr, .tb-btn { border-radius: 16px; }
 .tb-btn[aria-expanded="true"], .tb-btn[aria-pressed="true"], .tb-btn.on {
   background: var(--cap), var(--accent-soft);
   box-shadow: var(--edge), var(--outline);

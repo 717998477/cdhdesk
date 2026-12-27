@@ -6,6 +6,7 @@ import type { RemoteSession } from "../lib/session";
 import {
   IconArrow, IconClose, IconEllipse, IconLine, IconPencil, IconRectangle, IconToolbar, IconTrash, IconUndo,
 } from "./Icons";
+import { useToolbar } from "./useToolbar";
 
 const TOOLS = { pen: IconPencil, line: IconLine, arrow: IconArrow, rectangle: IconRectangle, ellipse: IconEllipse };
 const COLORS = { red: 0xff4254, yellow: 0xffd33d, green: 0x32da83, blue: 0x38baff };
@@ -25,36 +26,6 @@ export function AnnotationToggle({ s, screen }: Props) {
       <IconPencil size={17} />
     </button>
   );
-}
-
-/** 没有原生 focusgroup 的 WebView：Tab 只停一次，左右键在各组之间移动。 */
-function useToolbar() {
-  const ref = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const bar = ref.current!;
-    if ("focusGroup" in bar) return;
-    const buttons = Array.from(bar.querySelectorAll("button"));
-    const activate = (index: number) => buttons.forEach((b, i) => b.tabIndex = i === index ? 0 : -1);
-    activate(0);
-    const focus = (e: FocusEvent) => activate(buttons.indexOf(e.target as HTMLButtonElement));
-    const key = (e: KeyboardEvent) => {
-      const i = buttons.indexOf(e.target as HTMLButtonElement);
-      const n = buttons.length;
-      const step = getComputedStyle(bar).direction === "rtl" ? -1 : 1;
-      const next = e.key === "Home" ? 0 : e.key === "End" ? n - 1
-        : e.key === "ArrowRight" ? (i + n + step) % n : e.key === "ArrowLeft" ? (i + n - step) % n : -1;
-      if (next < 0) return;
-      e.preventDefault();
-      buttons[next].focus();
-    };
-    bar.addEventListener("focusin", focus);
-    bar.addEventListener("keydown", key);
-    return () => {
-      bar.removeEventListener("focusin", focus);
-      bar.removeEventListener("keydown", key);
-    };
-  }, []);
-  return ref;
 }
 
 /** 主窗口和独立显示器各有一个画板。浮条不在画面里，缩放或滚动时不会跟着走。 */

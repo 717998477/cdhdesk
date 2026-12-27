@@ -1,5 +1,5 @@
 // 全局状态：标签（主页 / 多屏总览 / 会话）、设置页、我的设备、本机（被控端）、服务器状态等。
-// 桌面版的"我的设备"、软件光标和播放声音偏好保存在 config.toml 里；画面增强、本地光标、滚屏方式、悬浮条位置是这台电脑自己显示的偏好，
+// 桌面版的"我的设备"、软件光标和播放声音偏好保存在 config.toml 里，悬浮条偏好按登录用户保存；画面增强、本地光标、滚屏方式
 // 和对方无关，存在 WebView / 浏览器的 localStorage 里；其余只在控制台打开期间有效。
 import { useCallback, useSyncExternalStore } from "react";
 import { api } from "./api";
@@ -29,7 +29,7 @@ import { SCROLL_STYLES, type ScrollStyle } from "./scroll-style";
 import { DEFAULT_PRESET, type PresetId } from "./presets";
 import type { DesktopMode, RemoteSession } from "./session";
 import type { TerminalSession } from "./terminal";
-import { TOOLBAR_EDGES, type ToolbarEdge } from "./toolbar";
+import { TOOLBAR_EDGES, type ToolbarPreferences } from "./toolbar";
 
 /** 一个标签里的连接：桌面（画面）或者终端（见 terminal.ts） */
 export type Session = RemoteSession | TerminalSession;
@@ -127,7 +127,8 @@ interface State {
   webDecoders: Codec[];
   nativeDecoders: Codec[];
   immersive: boolean;
-  toolbarEdge: ToolbarEdge;
+  toolbar: ToolbarPreferences;
+  toolbarSaveFailed: boolean;
   /** 发起会话和重连时读取；修改设置不会打断当前连接。 */
   route: RoutePolicy;
   /** 只在新建会话时读取，断线重连沿用会话内的选择。 */
@@ -167,6 +168,7 @@ const SOFTWARE_CURSOR_KEY = "airhand.softwareCursor";
 const PLAY_REMOTE_SOUND_KEY = "airhand.playRemoteSound";
 const SCROLL_STYLE_KEY = "airhand.scrollStyle";
 const TOOLBAR_EDGE_KEY = "airhand.toolbarEdge";
+const TOOLBAR_PINNED_KEY = "airhand.toolbarPinned";
 const ROUTE_KEY = "airhand.route";
 
 function loadRoute(): RoutePolicy {
@@ -175,16 +177,6 @@ function loadRoute(): RoutePolicy {
     return v === "preferDirect" || v === "relayOnly" ? v : "auto";
   } catch {
     return "auto";
-  }
-}
-
-/** 没设置过或无法读取时，仍然从顶部唤出。 */
-function loadToolbarEdge(): ToolbarEdge {
-  try {
-    const v = globalThis.localStorage?.getItem(TOOLBAR_EDGE_KEY);
-    return TOOLBAR_EDGES.find((edge) => edge === v) ?? "top";
-  } catch {
-    return "top";
   }
 }
 
@@ -211,6 +203,7 @@ export function loadLocalCursor(): boolean {
 const injected = globalThis as {
   __AIRHAND_SOFTWARE_CURSOR__?: boolean | null;
   __AIRHAND_PLAY_REMOTE_SOUND__?: boolean;
+  __AIRHAND_TOOLBAR__?: ToolbarPreferences;
   __AIRHAND_METAL_CODECS__?: unknown;
 };
 function loadToggle(key: string, saved: boolean | undefined, fallback: boolean): boolean {
@@ -221,6 +214,20 @@ function loadToggle(key: string, saved: boolean | undefined, fallback: boolean):
   } catch {
     return fallback;
   }
+}
+
+function loadToolbar(): ToolbarPreferences {
+  const saved = api.kind === "desktop" ? injected.__AIRHAND_TOOLBAR__ : undefined;
+  let edge: string | null | undefined = saved?.edge;
+  try {
+    edge ??= globalThis.localStorage?.getItem(TOOLBAR_EDGE_KEY);
+  } catch {
+    // 浏览器禁用了本地存储。
+  }
+  return {
+    edge: TOOLBAR_EDGES.find((e) => e === edge) ?? "top",
+    pinned: loadToggle(TOOLBAR_PINNED_KEY, saved?.pinned, false),
+  };
 }
 
 /** 滚屏方式的设置（读不到就是自动滚动） */
@@ -276,7 +283,8 @@ let state: State = {
   update: null,
   ...decoderSupport([], api.kind === "desktop" ? injected.__AIRHAND_METAL_CODECS__ : undefined),
   immersive: false,
-  toolbarEdge: loadToolbarEdge(),
+  toolbar: loadToolbar(),
+  toolbarSaveFailed: false,
   route: loadRoute(),
   playRemoteSound: loadToggle(PLAY_REMOTE_SOUND_KEY, injected.__AIRHAND_PLAY_REMOTE_SOUND__, true),
   soundSaveFailed: false,
@@ -464,10 +472,14 @@ export const store = {
       : !saveLocal(PLAY_REMOTE_SOUND_KEY, playRemoteSound ? "1" : "0");
     if (state.playRemoteSound === playRemoteSound && state.soundSaveFailed !== soundSaveFailed) set({ soundSaveFailed });
   },
-  setToolbarEdge: (toolbarEdge: ToolbarEdge) => {
-    if (toolbarEdge === state.toolbarEdge) return;
-    saveLocal(TOOLBAR_EDGE_KEY, toolbarEdge);
-    set({ toolbarEdge });
+  setToolbar: async (change: Partial<ToolbarPreferences>) => {
+    const toolbar = { ...state.toolbar, ...change };
+    if (toolbar.edge === state.toolbar.edge && toolbar.pinned === state.toolbar.pinned) return;
+    set({ toolbar, toolbarSaveFailed: false });
+    const saved = api.saveToolbar
+      ? await api.saveToolbar(toolbar).then(() => true, () => false)
+      : saveLocal(TOOLBAR_EDGE_KEY, toolbar.edge) && saveLocal(TOOLBAR_PINNED_KEY, toolbar.pinned ? "1" : "0");
+    if (!saved && state.toolbar === toolbar) set({ toolbarSaveFailed: true });
   },
   /** 画面增强：记下来，所有会话马上按它重画 */
   setEnhance: (enhance: EnhanceLevel) => {

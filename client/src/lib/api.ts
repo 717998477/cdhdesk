@@ -17,6 +17,7 @@ import type { MediaView, ViewOutput } from "./console";
 import type { LocalFiles } from "./files";
 import type { Lang } from "./i18n";
 import type { ThemePref } from "./theme";
+import type { ToolbarPreferences } from "./toolbar";
 import type { VisibilityWindow } from "./visibility";
 import type { Wallpaper } from "./wallpaper";
 
@@ -465,7 +466,7 @@ export interface SavedDevice {
   quality: QualitySettings | null;
   /** 上次用的鼠标模式；没有（自动、之前的版本、网页版刚记下的）就是自动 */
   mouse?: MouseMode | null;
-  /** 操作这台 Mac 时互换物理 Ctrl 和 Command 键，默认关闭 */
+  /** 操作这台电脑时互换物理 Ctrl 和 Command 键，默认关闭 */
   swapCtrlCommand?: boolean;
   /** 新建远程桌面时请求防窥。实际状态、是否允许和防窥方式仍由对方决定。 */
   autoPrivacy?: boolean;
@@ -969,6 +970,7 @@ export interface Backend {
   loadWallpaper(): Promise<Wallpaper>;
   saveWallpaper(value: Wallpaper): Promise<void>;
   savePlayRemoteSound?(on: boolean): Promise<void>;
+  saveToolbar?(toolbar: ToolbarPreferences): Promise<void>;
   /** 语言被切换（包括在托盘菜单里切换） */
   onLangChanged(cb: (lang: Lang) => void): () => void;
   /** 让窗口全屏（桌面版；网页版只有网页全屏，什么也不做） */

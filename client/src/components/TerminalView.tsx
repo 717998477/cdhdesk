@@ -1,4 +1,4 @@
-// 远程终端的标签页（见 lib/terminal.ts）：上面一条工具栏（连的是哪台、延迟、字号、全屏、断开），下面是终端。
+// 远程终端的标签页（见 lib/terminal.ts）：终端铺满标签页，悬浮条提供字号、全屏、断开等操作。
 // 工具栏、连接中 / 断开时盖在上面的卡片和桌面会话（SessionView）一样。
 import { useEffect, useLayoutEffect, useRef } from "react";
 import "@xterm/xterm/css/xterm.css";
@@ -10,7 +10,7 @@ import { OS } from "../lib/platform";
 import { store, useSession, useSessionTitle, useStore } from "../lib/store";
 import { FONT_SIZES, termErrorText, type TerminalSession } from "../lib/terminal";
 import { IconInfo, IconPlus, IconPower, IconRefresh, IconTerminal, IconTrash, IconWarn } from "./Icons";
-import { FullscreenControls, SessionToolbar } from "./SessionToolbar";
+import { SessionToolbar, ToolbarControls } from "./SessionToolbar";
 import { SessionOverlay } from "./SessionOverlay";
 
 /** 把终端挂到当前位置（同一时刻只会挂在一个地方） */
@@ -49,7 +49,7 @@ export function TerminalView({ s }: { s: TerminalSession }) {
   };
 
   return (
-    <div className={`session-view terminal-view ${immersive ? "immersive" : ""}`}>
+    <div className="session-view terminal-view">
       <SessionToolbar fullscreen={immersive}>
         <div className="addr">
           <div className="addr-title">
@@ -99,7 +99,8 @@ export function TerminalView({ s }: { s: TerminalSession }) {
           >
             A<sup>+</sup>
           </button>
-          <FullscreenControls fullscreen={immersive} target={s} onToggle={fullscreen} />
+        </div>
+        <ToolbarControls fullscreen={immersive} target={s} onToggle={fullscreen}>
           <span className="tb-sep" />
           {live && s.termState === "open" && number !== null && (
             <button className="tb-btn icon danger" title={t("confirm.endTerminal.ok")} aria-label={t("confirm.endTerminal.ok")}
@@ -110,7 +111,7 @@ export function TerminalView({ s }: { s: TerminalSession }) {
           <button className="tb-btn icon" title={t("terminal.disconnect")} aria-label={t("terminal.disconnect")} onClick={() => closeTab(s.id)}>
             <IconPower size={17} />
           </button>
-        </div>
+        </ToolbarControls>
       </SessionToolbar>
 
       <div className="stage term-stage">

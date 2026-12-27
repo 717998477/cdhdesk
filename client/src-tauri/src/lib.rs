@@ -11,7 +11,7 @@
 //! * macOS 的登录时自动启动是系统的登录项（见 [`login_item`]），第一次从"应用程序"文件夹运行时默认打开；
 //! * `config.toml`（见 [`config`]）保存服务器设置、本机的控制码、控制台的"我的设备"
 //!   （见 [`devices`]）。Windows 在安装目录，macOS 在 `~/Library/Application Support/app.airhand.client/`，
-//!   Linux 在 `~/.config/airhand/`；被删掉了会自动重新生成。主窗口大小、主页背景和防窥图片单独存放，临时文件退出时删除（见 [`ephemeral`]）；
+//!   Linux 在 `~/.config/airhand/`；被删掉了会自动重新生成。主窗口大小、悬浮条偏好、主页背景和防窥图片单独存放，临时文件退出时删除（见 [`ephemeral`]）；
 //! * 界面支持中文 / 英文，默认跟随系统语言，选过的记在 `config.toml` 里（见 [`i18n`]）；
 //! * macOS 可以在远程控制时暂停 AWDL（隔空投送等用的 Wi-Fi 直连），走 Wi-Fi 时不再周期性地卡顿（见 `awdl`）；
 //! * 自动检查更新（GitHub Releases，正式版 / 预发布版两个通道），托盘菜单、控制台里一键更新（见 [`update`]）。
@@ -47,6 +47,7 @@ mod single_instance;
 pub mod status;
 mod sysinfo;
 mod theme;
+mod toolbar;
 mod tray;
 #[cfg(target_os = "macos")]
 mod uninstall;
@@ -357,6 +358,7 @@ fn show_console_window(app: &AppHandle) {
     tauri::async_runtime::spawn(async move {
         let handle = app.clone();
         let size = window_size::initial(&app);
+        let toolbar = serde_json::json!(toolbar::initial(&app));
         let min = window_size::MIN.cast::<f64>();
         let builder =
             WebviewWindowBuilder::new(&app, CONSOLE, WebviewUrl::App("index.html".into()))
@@ -391,6 +393,7 @@ fn show_console_window(app: &AppHandle) {
             .initialization_script(format!(
                 "window.__AIRHAND_LANG__ = {:?}; window.__AIRHAND_THEME__ = {:?}; \
                  window.__AIRHAND_SOFTWARE_CURSOR__ = {software_cursor}; \
+                 window.__AIRHAND_TOOLBAR__ = {toolbar}; \
                  window.__AIRHAND_PLAY_REMOTE_SOUND__ = {play_remote_sound};",
                 i18n::current().code(),
                 theme.code()
@@ -1876,6 +1879,7 @@ pub fn run() {
             set_theme,
             wallpaper::wallpaper_load,
             wallpaper::wallpaper_save,
+            toolbar::toolbar_save,
             set_play_remote_sound,
             host_state,
             read_terminal,

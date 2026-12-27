@@ -10,7 +10,7 @@ import type { Popout } from "../lib/popout";
 import type { RemoteSession } from "../lib/session";
 import { isDesktop, useSession, useSessionTitle, useStore } from "../lib/store";
 import { IconPopIn, IconWarn } from "./Icons";
-import { FullscreenControls, SessionToolbar } from "./SessionToolbar";
+import { SessionToolbar, ToolbarControls } from "./SessionToolbar";
 import { SystemShortcuts } from "./SystemShortcuts";
 import { ApplicationStatus } from "./ApplicationPanel";
 import { AnnotationPanel, AnnotationToggle } from "./Annotation";
@@ -59,28 +59,31 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
 
   return (
     <>
-      {!seamless && <SessionToolbar fullscreen={fullscreen} popout application={s.application}>
+      {!seamless && <SessionToolbar fullscreen={fullscreen} popout>
         <span className={`dot ${s.state}`} />
         <span className="popout-title ellipsis" title={title}>{title}</span>
         <span className="popout-stats">
           {live ? `${Math.round(st.fps)} fps · ${rtt != null ? rtt : "—"} ms` : sessionStateText(s)}
         </span>
-        {live && st.direct !== null && <RouteIndicator direct={st.direct} route={st.route} target={p} popout />}
-        <SystemShortcuts s={s} screen={p.screen} fullscreen={fullscreen} />
-        <AnnotationToggle s={s} screen={p.screen} />
-        <FullscreenControls fullscreen={fullscreen} target={p} onToggle={() => void p.setFullscreen(!fullscreen)} />
-        <button
-          className="tb-btn icon"
-          title={t("session.popIn")}
-          aria-label={t("session.popIn")}
-          onClick={() => {
-            s.dockDisplay(display);
-            window.focus();
-            s.focus();
-          }}
-        >
-          <IconPopIn size={17} />
-        </button>
+        <div className="tb-right">
+          {live && st.direct !== null && <RouteIndicator direct={st.direct} route={st.route} target={p} popout />}
+          <SystemShortcuts s={s} screen={p.screen} fullscreen={fullscreen} />
+          <AnnotationToggle s={s} screen={p.screen} />
+        </div>
+        <ToolbarControls fullscreen={fullscreen} target={p} onToggle={() => void p.setFullscreen(!fullscreen)}>
+          <button
+            className="tb-btn icon"
+            title={t("session.popIn")}
+            aria-label={t("session.popIn")}
+            onClick={() => {
+              s.dockDisplay(display);
+              window.focus();
+              s.focus();
+            }}
+          >
+            <IconPopIn size={17} />
+          </button>
+        </ToolbarControls>
       </SessionToolbar>}
       {!live && (
         <div className="stage-overlay">

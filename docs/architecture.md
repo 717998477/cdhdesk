@@ -393,7 +393,7 @@ Below, "the giver" is the end whose clipboard has the files and "the taker" is t
 
 ## Files on disk
 
-- Settings, this computer's control code and My devices are saved in `config.toml` (see [Configuration file](usage.md#configuration-file)). The tray process saves the main window size and Home wallpaper per user without sending them to the host service. The wallpaper is separate from the privacy image. Logs never go to files: stderr, or `OutputDebugString` for the Windows service
+- Settings, this computer's control code and My devices are saved in `config.toml` (see [Configuration file](usage.md#configuration-file)). The tray process saves the main window size, floating toolbar preferences and Home wallpaper per user without sending them to the host service. The wallpaper is separate from the privacy image. Logs never go to files: stderr, or `OutputDebugString` for the Windows service
 - No WebView is created **while the console is closed** (the host doesn't need one). Receiving files on macOS uses a temporary folder and recovery record for the duration of the transfer
 - The single-instance lock is a kernel object, not a lock file: a named mutex on Windows, an abstract-namespace Unix socket on Linux, a Mach port name registered with the bootstrap server on macOS
 - The console's WebView needs a data directory: it lives in a random subdirectory of the temp directory, runs in private mode (no cookies or cache saved), and is deleted when the window closes or the program exits. If the process is killed, leftovers are removed on the next start. On macOS WKWebView needs no data directory and keeps no website data in private mode

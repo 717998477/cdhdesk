@@ -66,6 +66,7 @@ import { extensionResolution, oriented, validVirtualLayout, type ExtensionChoice
 import { watchLocalScreen } from "./local-screen";
 import { RemoteInput } from "./input";
 import { uiProbe } from "./probe";
+import { OS } from "./platform";
 import { t } from "./i18n";
 import type { Cursor, CursorShape } from "./cursor";
 import type { ShortcutMode } from "./keyboard-lock";
@@ -298,7 +299,7 @@ export class RemoteSession implements GamepadTarget {
   onConnected: ((s: RemoteSession) => void) | null = null;
   /** 画质设置变了：记进我的设备，下次用同样的画质连 */
   onSettingsChange: ((s: RemoteSession) => void) | null = null;
-  /** 按设备记住的偏好，只在对方报告 mac 平台时用于输入 */
+  /** 按设备记住的偏好，收到 hello 后再按双方平台决定是否生效 */
   swapCtrlCommand = false;
   onInputSettingsChange: ((s: RemoteSession) => void) | null = null;
   onDisplaySettingsChange: ((patch: Pick<SavedDevice, "viewStyle" | "virtualDisplay" | "virtualLayout">) => void) | null = null;
@@ -525,7 +526,7 @@ export class RemoteSession implements GamepadTarget {
       this.applyCursor();
       this.emit();
     };
-    input.shouldSwapCtrlCommand = () => this.hostPlatform === "mac" && this.swapCtrlCommand;
+    input.shouldSwapCtrlCommand = () => this.canSwapCtrlCommand && this.swapCtrlCommand;
     input.shouldSyncCapsLock = () => this.hostPlatform === "windows" && !this.application;
     // 让对方"释放所有按键"时它也把手柄放回了原位：之后重新发一遍手柄现在的样子（按着不动的也得告诉它）
     input.onReleaseAll = () => {
@@ -2302,7 +2303,6 @@ export class RemoteSession implements GamepadTarget {
   /** 弹出窗口准备好了：这个显示器的画面换过去，挂上鼠标键盘 */
   private attachPopout(name: string, popout: Popout) {
     this.appPopupBlocked = false;
-    if (this.application) popout.root.classList.add("application");
     const input = this.newInput(popout.screen, (x, y) => this.locatePopout(popout, x, y));
     if (store.get().softwareCursor) input.cursor.attach(popout.root);
     input.setMode(this.input.mode, false);
@@ -2607,8 +2607,13 @@ export class RemoteSession implements GamepadTarget {
     this.input.sendText(text);
   }
 
+  get canSwapCtrlCommand() {
+    // Windows 远程应用不接收 Win 键，不能用它替代 Control。
+    return this.hostPlatform === "mac" || (OS === "mac" && this.hostPlatform === "windows" && !this.application);
+  }
+
   setSwapCtrlCommand(enabled: boolean) {
-    if (this.hostPlatform !== "mac" || this.swapCtrlCommand === enabled) return;
+    if (!this.canSwapCtrlCommand || this.swapCtrlCommand === enabled) return;
     this.swapCtrlCommand = enabled;
     this.onInputSettingsChange?.(this);
     this.emit();

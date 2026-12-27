@@ -393,7 +393,7 @@ RemoteDesktop v2 授予鼠标权限、每路流都有唯一 `mapping_id` 时，A
 
 ## 磁盘上的文件
 
-- 设置、本机的控制码、我的设备保存在 `config.toml` 里（见[配置文件](usage.zh-CN.md#配置文件)）。主窗口大小和主页背景由托盘进程按用户保存，不经过被控端服务。主页背景与防窥图片不共用。日志从不写文件：写到 stderr，Windows 服务写到 `OutputDebugString`
+- 设置、本机的控制码、我的设备保存在 `config.toml` 里（见[配置文件](usage.zh-CN.md#配置文件)）。主窗口大小、悬浮条偏好和主页背景由托盘进程按用户保存，不经过被控端服务。主页背景与防窥图片不共用。日志从不写文件：写到 stderr，Windows 服务写到 `OutputDebugString`
 - 控制台没打开时**不创建 WebView**（被控端用不到它）。在 Mac 上主动接收文件时，临时目录和恢复记录只用于未完成的传输
 - 单实例锁用的是内核对象而不是锁文件：Windows 是命名互斥量，Linux 是抽象命名空间的 Unix 套接字，macOS 是登记在 bootstrap 服务里的 Mach 端口名
 - 控制台的 WebView 需要数据目录：放在临时目录下的随机子目录，开启隐私模式（不保存 Cookie 和缓存），关闭窗口或退出程序时删除；进程被强制结束时，下次启动会清理残留。macOS 的 WKWebView 不需要数据目录，隐私模式下不保存网页数据
