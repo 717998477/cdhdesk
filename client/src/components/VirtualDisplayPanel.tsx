@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { watchLocalScreen } from "../lib/local-screen";
 import type { ExtensionPosition, VirtualDisplaySettings, VirtualLayoutStatus, VirtualMonitor } from "../lib/api";
-import { extensionResolution, resolutionPresets, screenResolution, validVirtualLayout } from "../lib/connection-form";
+import { extensionResolution, MAX_VIRTUAL_MONITORS, resolutionPresets, screenResolution, validVirtualLayout } from "../lib/connection-form";
 import { t } from "../lib/i18n";
 import type { RemoteSession } from "../lib/session";
 import { GlassSelect } from "./LiquidGlass";
@@ -99,7 +99,8 @@ export function VirtualDisplayPanel({ s }: { s: RemoteSession }) {
           </button>
         ))}
         <div className="virtual-actions">
-          <button type="button" className="ghost-btn small" disabled={busy || list.length >= 4} onClick={() => {
+          <button type="button" className="ghost-btn small" disabled={busy || list.length >= MAX_VIRTUAL_MONITORS}
+            title={list.length >= MAX_VIRTUAL_MONITORS ? t("virtual.max") : undefined} onClick={() => {
             setList([...list, manual ? draft({ width: 1920, height: 1080, scale: 0, follow: false }) : single]);
             select(list.length);
           }}>{t("virtual.add")}</button>

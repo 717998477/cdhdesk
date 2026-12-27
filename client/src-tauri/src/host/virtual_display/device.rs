@@ -497,14 +497,18 @@ pub(super) fn version() -> Option<String> {
     real_version()
 }
 
-/// 内置 25.7.23 驱动（11.30.4.434）在 Win10 上稳定、单虚拟屏能跑满 100fps，但只有
-/// 一个交换链线程，多块虚拟屏会串成一块画面、鼠标也错位，所以只提供单虚拟屏，
-/// 不支持多屏布局。其它 26.12.3.88 以上的驱动才认作支持布局。
+/// 内置 25.7.23 驱动（11.30.4.434）在 Win10 上稳定，1～3 块虚拟屏布局正常（实测到第 4 块
+/// 才会串画面、鼠标错位），所以支持布局并把数量上限卡在 3 块（见
+/// `airhand_proto::session::MAX_VIRTUAL_MONITORS`）。26.12.3.88 以上的驱动也有每屏独立
+/// 交换链线程，同样认作支持布局。
 pub(super) fn supports_layout() -> bool {
     real_version().is_some_and(|v| layout_driver(&v))
 }
 
 fn layout_driver(version: &str) -> bool {
+    if version == "11.30.4.434" {
+        return true;
+    }
     let mut parts = version.split('.').map(str::parse::<u16>);
     let [Some(Ok(a)), Some(Ok(b)), Some(Ok(c)), Some(Ok(d)), None] =
         std::array::from_fn(|_| parts.next())
@@ -712,8 +716,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn layout_capability_requires_per_monitor_driver() {
-        assert!(!layout_driver("11.30.4.434"));
+    fn layout_capability_accepts_bundled_and_per_monitor_drivers() {
+        assert!(layout_driver("11.30.4.434"));
+        assert!(!layout_driver("11.30.4.433"));
         assert!(!layout_driver("26.12.3.87"));
         assert!(!layout_driver("27.0.0"));
         assert!(!layout_driver("26.12.3.88.x"));

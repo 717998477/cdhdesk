@@ -461,9 +461,13 @@ pub struct VirtualMonitor {
     pub position: crate::handshake::ExtensionPosition,
 }
 
-/// 空列表恢复自动补屏。限制整组的像素数，不能把单块 8K 的预算乘以屏幕数量。
+/// 虚拟屏最多 3 块：内置的 25.7.23 驱动加到第 4 块时会串画面、鼠标坐标错位，
+/// 1～3 块正常。同时限制整组的像素数，不能把单块 8K 的预算乘以屏幕数量。
+pub const MAX_VIRTUAL_MONITORS: usize = 3;
+
+/// 空列表恢复自动补屏。限制块数和整组像素数。
 pub fn valid_virtual_layout(monitors: &[VirtualMonitor]) -> bool {
-    monitors.len() <= crate::MAX_STREAMS as usize
+    monitors.len() <= MAX_VIRTUAL_MONITORS
         && monitors
             .iter()
             .all(|m| m.settings.valid() && m.settings.width != 0 && !m.settings.follow)
