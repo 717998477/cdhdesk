@@ -105,7 +105,6 @@ pub(super) fn devnode() -> Option<u32> {
 
 /// 能用虚拟显示器：Airhand 装的设备在，本进程有权限启用、停用它
 pub(super) fn usable() -> bool {
-    ensure_compat();
     recorded() && devnode().is_some() && (crate::winsvc::is_agent() || elevated())
 }
 
@@ -137,7 +136,6 @@ fn open() -> Result<(Owned<HDEVINFO>, SP_DEVINFO_DATA)> {
 
 /// 启用 / 停用设备（持久的：重启之后还这样）。启用之后驱动读设置文件、报告虚拟显示器，Windows 要一两秒才认出它
 pub(super) fn set_enabled(on: bool) -> Result<()> {
-    ensure_compat();
     let (set, data) = open()?;
     let params = SP_PROPCHANGE_PARAMS {
         ClassInstallHeader: SP_CLASSINSTALL_HEADER {
@@ -335,8 +333,10 @@ pub(super) fn write_settings(profile: &Profile, gpu: &str) -> Result<()> {
 /// [`install`] 的结果
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Installed {
-    /// 装好了（或者已经是这个版本）
+    /// 装好或升级了驱动，需要重启后才能生效
     Done,
+    /// 驱动已经是安装包里的这一版，不需要重启
+    Current,
     /// 用户在 Windows 的提示里选了不安装
     Declined,
     /// 这台电脑上已经有别的 MttVDD 设备（例如 Sunshine 用的）：没有装（见模块说明）
@@ -468,22 +468,6 @@ fn driver_value(name: &str) -> Option<String> {
         .ok()
 }
 
-fn set_driver_value(name: &str, value: &str) -> Result<()> {
-    let key = driver_key().context("finding the virtual display driver key")?;
-    RegKey::predef(HKEY_LOCAL_MACHINE)
-        .open_subkey_with_flags(key, KEY_READ | KEY_WRITE)?
-        .set_value(name, &value)?;
-    Ok(())
-}
-
-/// Windows 10 的 dxgkrnl 在虚拟显示适配器启动时会比对 PnP/INF 版本和系统的
-/// IndirectKmd.sys 版本（10.0.19041.x）。26.x 驱动的 INF 版本主版本号 >= 21 时，
-/// 微软只对 Intel/AMD/Qualcomm 放行版本不一致，虚拟显示驱动（Microsoft 厂商）会被
-/// 以 0xC0000182 拒绝启动，表现就是驱动显示在线但一块虚拟屏也出不来（上游 issue
-/// #486 的调试结论）。把设备类键里的 DriverVersion 改成旧版同样的 11.x 可绕过这个
-/// 检查；真实版本另存到 RECORD 的 DriverRealVersion，供功能判断和诊断使用。
-const COMPAT_VERSION: &str = "11.30.4.434";
-
 fn version_major(version: &str) -> u32 {
     version
         .split('.')
@@ -492,6 +476,8 @@ fn version_major(version: &str) -> u32 {
         .unwrap_or(0)
 }
 
+/// 装着的虚拟显示驱动真实版本。旧版把 26.x 驱动伪装成 11.30.4.434 时，真实版本记在
+/// RECORD 的 DriverRealVersion 里；安装旧驱动时要把这个值覆盖掉，免得误判。
 fn real_version() -> Option<String> {
     let current = driver_value("DriverVersion")?;
     if version_major(&current) >= 21 {
@@ -506,167 +492,14 @@ fn real_version() -> Option<String> {
         .or(Some(current))
 }
 
-/// 把 26.x 的类键 DriverVersion 和 INF 文件里的 DriverVer 改成 Win10 能接受的 11.x；
-/// 返回这次是否做了修改。
-///
-/// 只改类键不够：Windows 10 的 PnP 在设备启动时还会从 INF（DriverStore 里的副本和
-/// Windows\INF\oemXX.inf）读回 DriverVer，下一次启动又会把 26.x 填回去。INF 文件
-/// 本身是 SYSTEM 可写的（驱动包已经在 driver store 里装好，启动时不重新校验哈希）。
-pub(super) fn ensure_compat() -> bool {
-    let mut changed = false;
-    if let Some(current) = driver_value("DriverVersion")
-        && version_major(&current) >= 21
-    {
-        if let Ok((record, _)) = RegKey::predef(HKEY_LOCAL_MACHINE).create_subkey(RECORD) {
-            let _ = record.set_value("DriverRealVersion", &current);
-        }
-        match set_driver_value("DriverVersion", COMPAT_VERSION) {
-            Ok(()) => {
-                info!(
-                    version = %current,
-                    compat = COMPAT_VERSION,
-                    "patched the virtual display PnP version so Windows 10 starts it"
-                );
-                changed = true;
-            }
-            Err(e) => {
-                warn!(version = %current, "can't patch the virtual display PnP version: {e:#}");
-            }
-        }
-    }
-    if patch_installed_infs() {
-        changed = true;
-    }
-    changed
-}
-
-/// 把已安装的虚拟显示驱动 INF（Windows\INF\oemXX.inf 和 DriverStore 里的副本）的
-/// DriverVer 版本从 26.x 改成 11.x。只改版本号，日期和其余内容保持原样。
-fn patch_installed_infs() -> bool {
-    let mut changed = false;
-    if let Some(inf) = driver_value("InfPath") {
-        let path = Path::new(r"C:\Windows\INF").join(&inf);
-        if patch_inf_version(&path) {
-            info!(path = %path.display(), compat = COMPAT_VERSION, "patched the installed INF driver version");
-            changed = true;
-        }
-    }
-    if let Ok(entries) = std::fs::read_dir(r"C:\Windows\System32\DriverStore\FileRepository") {
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-            if !name.starts_with("mttvdd.inf_amd64") {
-                continue;
-            }
-            if let Ok(files) = std::fs::read_dir(entry.path()) {
-                for file in files.flatten() {
-                    if file.file_name().to_string_lossy().eq_ignore_ascii_case("mttvdd.inf")
-                        && patch_inf_version(&file.path())
-                    {
-                        info!(path = %file.path().display(), compat = COMPAT_VERSION, "patched the driver store INF driver version");
-                        changed = true;
-                    }
-                }
-            }
-        }
-    }
-    changed
-}
-
-fn patch_inf_version(path: &Path) -> bool {
-    let Ok(bytes) = std::fs::read(path) else {
-        return false;
-    };
-    let utf16 = bytes.starts_with(&[0xFF, 0xFE]);
-    let text = if utf16 {
-        let units: Vec<u16> = bytes[2..]
-            .chunks_exact(2)
-            .map(|b| u16::from_le_bytes([b[0], b[1]]))
-            .collect();
-        String::from_utf16_lossy(&units)
-    } else {
-        String::from_utf8_lossy(&bytes).into_owned()
-    };
-    let mut patched = String::with_capacity(text.len() + 8);
-    let mut changed = false;
-    for piece in text.split_inclusive('\n') {
-        let body = piece.strip_suffix('\n').unwrap_or(piece);
-        let (body, ending) = match body.strip_suffix('\r') {
-            Some(body) => (body, if piece.ends_with('\n') { "\r\n" } else { "" }),
-            None => (body, if piece.ends_with('\n') { "\n" } else { "" }),
-        };
-        let trimmed = body.trim_start();
-        if trimmed.starts_with("DriverVer")
-            && let Some(comma) = body.rfind(',')
-        {
-            let version = body[comma + 1..].trim();
-            if version_major(version) >= 21
-                && let Some(at) = body.rfind(version)
-            {
-                patched.push_str(&body[..at]);
-                patched.push_str(COMPAT_VERSION);
-                patched.push_str(&body[at + version.len()..]);
-                patched.push_str(ending);
-                changed = true;
-                continue;
-            }
-        }
-        patched.push_str(piece);
-    }
-    if !changed {
-        return false;
-    }
-    let mut out = Vec::with_capacity(patched.len() * 2 + 2);
-    if utf16 {
-        out.extend_from_slice(&[0xFF, 0xFE]);
-        for unit in patched.encode_utf16() {
-            out.extend_from_slice(&unit.to_le_bytes());
-        }
-    } else {
-        out.extend_from_slice(patched.as_bytes());
-    }
-    if std::fs::write(path, &out).is_ok() {
-        return true;
-    }
-    // 安装程序是管理员身份跑的，DriverStore 里的 INF 归 SYSTEM 所有、管理员只有读权限；
-    // 先把所有者/写权限拿过来再写一次。服务以 SYSTEM 运行时第一次就能写。
-    if unlock_driver_store_file(path) && std::fs::write(path, &out).is_ok() {
-        return true;
-    }
-    warn!(path = %path.display(), "can't patch the installed INF driver version");
-    false
-}
-
-fn unlock_driver_store_file(path: &Path) -> bool {
-    use std::os::windows::process::CommandExt;
-    use std::process::{Command, Stdio};
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let file = path.to_string_lossy().into_owned();
-    for args in [
-        ["/f", file.as_str(), "/a", ""],
-        [file.as_str(), "/grant", "*S-1-5-32-544:F", ""],
-    ] {
-        let program = if args[0] == "/f" { "takeown" } else { "icacls" };
-        let args: Vec<&str> = args.into_iter().filter(|a| !a.is_empty()).collect();
-        let _ = Command::new(program)
-            .args(&args)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW)
-            .status();
-    }
-    true
-}
-
 /// 装着的虚拟显示驱动真实版本（诊断用）。
 pub(super) fn version() -> Option<String> {
     real_version()
 }
 
-/// 用户可能只更新了程序，没同意安装驱动。内置驱动是 26.12.2 发布包，INF 版本号
-/// 26.12.3.88：它已经有每块虚拟屏独立的交换链处理线程，又没有 26.12.3.103 那批
-/// IddCx 1.11 改动（那个版本在 Windows 10 19045 上一块虚拟屏也报告不出来，见上游
-/// issue #541）。25.7.23 只有一个交换链线程，多块屏会串成一块画面、鼠标也错位，
-/// 不算支持布局。
+/// 内置 25.7.23 驱动（11.30.4.434）在 Win10 上稳定、单虚拟屏能跑满 100fps，但只有
+/// 一个交换链线程，多块虚拟屏会串成一块画面、鼠标也错位，所以只提供单虚拟屏，
+/// 不支持多屏布局。其它 26.12.3.88 以上的驱动才认作支持布局。
 pub(super) fn supports_layout() -> bool {
     real_version().is_some_and(|v| layout_driver(&v))
 }
@@ -738,39 +571,53 @@ pub fn install(inf: &Path) -> Result<Installed> {
         .create_subkey(DRIVER_KEY)
         .and_then(|(k, _)| k.set_value("VDDPATH", &dir.as_os_str()))
         .context("writing the driver's settings path")?;
-    let created = create_device()?;
-    if created {
-        // 还没有驱动的时候就停用：装好驱动之后不会先冒出一块显示器
-        if let Err(e) = set_enabled(false) {
-            info!("can't disable the virtual display before installing the driver: {e:#}");
-        }
-    }
+    // 升级时设备已经绑着安装包里的同一版驱动（例如 0.6.67 的 25.7.23）：
+    // 不要再调用 UpdateDriverForPlugAndPlayDevicesW。重装同一版驱动会弹 Windows 的
+    // “要安装这个设备软件吗”确认框（远程时没人点得到），还会重启显示适配器、断开
+    // 远程画面。只有驱动不是这一版（例如换回旧驱动前装过 26.x）才强制更新。
+    let expected = inf_driver_version(inf);
+    let up_to_date = devnode().is_some()
+        && expected.as_deref().is_some_and(|want| real_version().as_deref() == Some(want));
     let mut reboot = BOOL::default();
-    let r = unsafe {
-        UpdateDriverForPlugAndPlayDevicesW(
-            None,
-            &HSTRING::from(HARDWARE_ID),
-            &HSTRING::from(inf),
-            // 内置驱动 26.12.3 升级到 25.7.23 是降级；不加 FORCE 时 Windows 会
-            // 认为 DriverStore 里的 26.12.3 更新而保留它（ERROR_NO_MORE_ITEMS），
-            // 设备仍然用坏掉的新驱动。强制绑定安装包里的驱动，保证版本一致。
-            INSTALLFLAG_FORCE,
-            Some(&mut reboot),
-        )
-    };
-    match r {
-        Ok(()) => {}
-        // 驱动库里已经有同版或更新的驱动，设备用的就是它
-        Err(e) if e.code() == ERROR_NO_MORE_ITEMS.to_hresult() => {}
-        Err(e) => {
-            if created {
-                let _ = remove_device();
+    if up_to_date {
+        info!(
+            version = ?real_version(),
+            "the virtual display driver is already up to date; skipping driver reinstall"
+        );
+    } else {
+        let created = create_device()?;
+        if created {
+            // 还没有驱动的时候就停用：装好驱动之后不会先冒出一块显示器
+            if let Err(e) = set_enabled(false) {
+                info!("can't disable the virtual display before installing the driver: {e:#}");
             }
-            if declined(&e) {
-                info!("the user declined the virtual display driver");
-                return Ok(Installed::Declined);
+        }
+        let r = unsafe {
+            UpdateDriverForPlugAndPlayDevicesW(
+                None,
+                &HSTRING::from(HARDWARE_ID),
+                &HSTRING::from(inf),
+                // 从 26.x 换回安装包里的 25.7.23 是降级；不加 FORCE 时 Windows 会
+                // 认为 DriverStore 里的 26.x 更新而保留它（ERROR_NO_MORE_ITEMS），
+                // 设备仍然用坏掉的驱动。强制绑定安装包里的驱动，保证版本一致。
+                INSTALLFLAG_FORCE,
+                Some(&mut reboot),
+            )
+        };
+        match r {
+            Ok(()) => {}
+            // 驱动库里已经有同版或更新的驱动，设备用的就是它
+            Err(e) if e.code() == ERROR_NO_MORE_ITEMS.to_hresult() => {}
+            Err(e) => {
+                if created {
+                    let _ = remove_device();
+                }
+                if declined(&e) {
+                    info!("the user declined the virtual display driver");
+                    return Ok(Installed::Declined);
+                }
+                return Err(e).context("installing the virtual display driver");
             }
-            return Err(e).context("installing the virtual display driver");
         }
     }
     // 设备和驱动已经装上了，先把安装记录写好；停用失败也要让服务能接管，不能留下半装状态。
@@ -778,25 +625,34 @@ pub fn install(inf: &Path) -> Result<Installed> {
         .create_subkey(RECORD)
         .context("recording the virtual display")?;
     record.set_value("Instance", &INSTANCE)?;
-    // 记住安装的真实版本（26.x 的类键版本马上会被改成 Win10 兼容的 11.x）。
+    // 记住安装的真实版本（覆盖旧版伪装成 11.x 时留下的 DriverRealVersion）。
     let actual = driver_value("DriverVersion");
-    let expected = inf_driver_version(inf);
-    let real = if actual.as_deref().is_some_and(|v| version_major(v) >= 21) {
+    let real = if up_to_date {
+        real_version()
+    } else if actual.as_deref().is_some_and(|v| version_major(v) >= 21) {
         actual
-    } else if expected.as_deref().is_some_and(layout_driver) {
-        expected
     } else {
-        actual
+        expected.or(actual)
     };
-    if let Some(real) = real {
-        let _ = record.set_value("DriverRealVersion", &real);
+    match real {
+        Some(real) => {
+            let _ = record.set_value("DriverRealVersion", &real);
+        }
+        None => {
+            let _ = record.delete_value("DriverRealVersion");
+        }
     }
-    ensure_compat();
-    if let Err(e) = set_enabled(false) {
+    if enabled().is_ok_and(|on| on)
+        && let Err(e) = set_enabled(false)
+    {
         warn!("can't disable the virtual display after installing the driver: {e:#}");
     }
     if reboot.as_bool() {
         warn!("Windows needs a restart to finish installing the virtual display driver");
+    }
+    if up_to_date {
+        info!(inf = ?driver_value("InfPath"), "the virtual display driver is already up to date");
+        return Ok(Installed::Current);
     }
     info!(inf = ?driver_value("InfPath"), "the virtual display driver is installed");
     Ok(Installed::Done)

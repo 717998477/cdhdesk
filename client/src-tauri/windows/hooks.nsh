@@ -134,8 +134,8 @@ LangString AirhandVddFailed 2052 "没能安装虚拟显示器驱动：显示器�
 LangString AirhandVddFailed 1033 "Couldn't install the virtual display driver: wireless second display, remote control with the monitor off and physical display isolation aren't available.$\r$\n$\r$\nYou can retry later by running airhand.exe --install-vdd as administrator."
 LangString AirhandVddForeign 2052 "这台电脑已经装有别的程序（例如 Sunshine）在用的 Virtual Display Driver。Airhand 不改动它，所以不能使用物理屏幕隔离，显示器关了电源时也不能远程控制。"
 LangString AirhandVddForeign 1033 "Another program (Sunshine, for example) already uses a Virtual Display Driver on this computer. Airhand leaves it alone, so physical display isolation isn't available and this computer can't be controlled while its monitor is off."
-LangString AirhandVddReboot 2052 "虚拟显示器驱动已更新。安装完成后请重新启动一次 Windows，重启后新版驱动才能正常创建虚拟屏。"
-LangString AirhandVddReboot 1033 "The virtual display driver was updated. Restart Windows once after installation finishes so the new driver can create virtual displays."
+LangString AirhandVddReboot 2052 "虚拟显示器驱动已更新。安装完成后请重新启动一次 Windows，重启后驱动才能正常创建虚拟屏。"
+LangString AirhandVddReboot 1033 "The virtual display driver was updated. Restart Windows once after installation finishes so the driver can create virtual displays."
 LangString AirhandVddPageTitle 2052 "虚拟显示器驱动"
 LangString AirhandVddPageTitle 1033 "Virtual display driver"
 LangString AirhandVddPageSubtitle 2052 "选择是否一起删除"
@@ -505,13 +505,39 @@ FunctionEnd
   ${If} $AirhandExisting == ""
     DeleteRegValue SHCTX "${AIRHAND_STARTUPKEY}" "Airhand"
   ${EndIf}
-  ; 虚拟显示器驱动（见文件开头）：启动服务之前装好、停用好
+  ; 先把 Airhand 服务/托盘重新启动，再处理可能弹确认框或重置显示适配器的驱动安装。
+  ; 升级时 PREINSTALL 已经停掉了旧版本；如果这里先装驱动，Windows 的“要安装这个设备软件吗”
+  ; 确认框和重启提示会在 Airhand 恢复之前挡住安装，远程连接就再也连不回来（只能另找远程救场）。
+  ${If} $MultiUser.InstallMode == "CurrentUser"
+    DetailPrint "Setting up Airhand for this user…"
+    nsExec::ExecToLog '"$INSTDIR\${MAINBINARYNAME}.exe" --install-user'
+    Pop $0
+    ${If} $0 != 0
+      MessageBox MB_ICONEXCLAMATION "$(AirhandUserFailed)" /SD IDOK
+    ${EndIf}
+  ${Else}
+    DetailPrint "Installing the Airhand service…"
+    nsExec::ExecToLog '"$INSTDIR\${MAINBINARYNAME}.exe" --install'
+    Pop $0
+    ${If} $0 != 0
+      MessageBox MB_ICONEXCLAMATION "$(AirhandServiceFailed)" /SD IDOK
+    ${EndIf}
+  ${EndIf}
+  ; 升级前本会话里开着托盘：先以登录用户的身份重新打开，保证驱动安装弹窗时远程还能连上并操作。
+  ; 完成页上勾着"运行 Airhand"的话还会再打开一次，单实例只留一个
+  ${If} $AirhandRelaunch = 1
+    nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" ""
+  ${EndIf}
+  ; 虚拟显示器驱动（见文件开头）。升级时 --install-vdd 发现驱动已经是这一版就直接返回
+  ; （退出码 4），不再重装驱动，不会弹驱动确认框，也不会重置显示适配器。
   ${If} $MultiUser.InstallMode == "AllUsers"
     ReadRegStr $0 HKLM "${AIRHAND_VDDKEY}" "Instance"
     ${If} $0 != ""
       DetailPrint "Updating the virtual display driver…"
       ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --install-vdd' $0
-      !insertmacro AirhandVddRebootNotice
+      ${If} $0 == 0
+        !insertmacro AirhandVddRebootNotice
+      ${EndIf}
     ${Else}
       ReadRegDWORD $1 HKLM "${AIRHAND_VDDKEY}" "Asked"
       ${If} $1 <> 1
@@ -521,9 +547,9 @@ FunctionEnd
         MessageBox MB_YESNO|MB_ICONQUESTION "$(AirhandAskVdd)" IDNO airhand_vdd_done
         DetailPrint "Installing the virtual display driver…"
         ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --install-vdd' $0
-        !insertmacro AirhandVddRebootNotice
-        ; 2：用户在 Windows 的提示里选了不装，不用再说
-        ${If} $0 == 1
+        ${If} $0 == 0
+          !insertmacro AirhandVddRebootNotice
+        ${ElseIf} $0 == 1
           MessageBox MB_ICONEXCLAMATION "$(AirhandVddFailed)"
         ${ElseIf} $0 == 3
           MessageBox MB_ICONINFORMATION "$(AirhandVddForeign)"
@@ -532,7 +558,7 @@ FunctionEnd
       ${EndIf}
     ${EndIf}
   ${EndIf}
-  ; 虚拟 USB 设备的驱动 usbip-win2（见文件开头）：在启动服务、托盘之前装好
+  ; 虚拟 USB 设备的驱动 usbip-win2（见文件开头）
   !ifdef AIRHAND_USBIP_VERSION
     Call AirhandUsbipMissing
     ${If} $0 == 1
@@ -579,26 +605,6 @@ FunctionEnd
   !ifdef AIRHAND_WINFSP_VERSION
     Call AirhandInstallWinFsp
   !endif
-  ${If} $MultiUser.InstallMode == "CurrentUser"
-    DetailPrint "Setting up Airhand for this user…"
-    nsExec::ExecToLog '"$INSTDIR\${MAINBINARYNAME}.exe" --install-user'
-    Pop $0
-    ${If} $0 != 0
-      MessageBox MB_ICONEXCLAMATION "$(AirhandUserFailed)" /SD IDOK
-    ${EndIf}
-  ${Else}
-    DetailPrint "Installing the Airhand service…"
-    nsExec::ExecToLog '"$INSTDIR\${MAINBINARYNAME}.exe" --install'
-    Pop $0
-    ${If} $0 != 0
-      MessageBox MB_ICONEXCLAMATION "$(AirhandServiceFailed)" /SD IDOK
-    ${EndIf}
-  ${EndIf}
-  ; 升级前本会话里开着托盘：以登录的用户的身份重新打开（不是提升了权限的安装程序的身份）。
-  ; 完成页上勾着"运行 Airhand"的话还会再打开一次，单实例只留一个
-  ${If} $AirhandRelaunch = 1
-    nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" ""
-  ${EndIf}
 !macroend
 
 ; ───────────────────────────── 卸载程序 ─────────────────────────────

@@ -13,7 +13,7 @@
 //! | `--install-user` | 仅为当前用户安装：复制完文件后记下安装位置（见 [`user`]） | 用户自己 |
 //! | `--stop` | 升级：覆盖文件之前停下这一份 Airhand（服务、托盘），运行的是旧版本 | 安装时的身份 |
 //! | `--uninstall` | 卸载：删除这一份注册的东西，停下它；文件由卸载程序删除 | 安装时的身份 |
-//! | `--install-vdd` | 安装（升级）虚拟显示器驱动（见 `host::virtual_display`）。退出码：0 装好了，2 用户在 Windows 的提示里选了不装，3 已经有别人装的 | 管理员 |
+//! | `--install-vdd` | 安装（升级）虚拟显示器驱动（见 `host::virtual_display`）。退出码：0 装好了（需要重启），2 用户在 Windows 的提示里选了不装，3 已经有别人装的，4 已经是可用版本且不需要重启 | 管理员 |
 //! | `--uninstall-vdd` | 删除 Airhand 装的虚拟显示器驱动（卸载时用户勾选了的话） | 管理员 |
 //! | `--install-audio` | 没有输出设备时装上虚拟声卡（见 `host::audio::virtual_sound`）：装上之后被控端才有声音可采 | 管理员 |
 //! | `--uninstall-audio` | 删掉虚拟声卡设备（设置里关掉"使用虚拟声卡"时，没有权限就经 UAC 运行它） | 管理员 |
@@ -677,6 +677,7 @@ fn install_vdd() -> i32 {
         Ok(Installed::Done) => 0,
         Ok(Installed::Declined) => 2,
         Ok(Installed::Foreign) => 3,
+        Ok(Installed::Current) => 4,
         Err(e) => {
             eprintln!("--install-vdd failed: {e:#}");
             1
