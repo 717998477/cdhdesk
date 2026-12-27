@@ -29,12 +29,18 @@ export function VirtualDisplayPanel({ s }: { s: RemoteSession }) {
   useEffect(() => watchLocalScreen(setScreen), []);
   const initial = status?.settings;
   const [mode, setMode] = useState(initial?.follow ? "local" : initial?.width ? "custom" : "host");
-  const [single, setSingle] = useState(() => draft({
+  const initialSingle: VirtualDisplaySettings = {
     width: initial?.width || status?.width || screen.width,
     height: initial?.height || status?.height || screen.height,
     scale: initial?.scale ?? 0, follow: false,
-  }));
-  const [list, setList] = useState(() => layout?.monitors.map(m => draft(m.settings, m.position)) ?? []);
+  };
+  const [single, setSingle] = useState(() => draft(initialSingle));
+  // 已经有一块在用的默认虚拟屏（例如云电脑「总是使用虚拟显示器」）时，面板直接显示为虚拟屏 1；
+  // 只有本机真实显示器、没有默认虚拟屏时列表保持为空，第一次添加才创建虚拟屏 1。
+  const hasDefaultVirtual = !!status && status.state === "ready" && status.width > 0;
+  const [list, setList] = useState(() => layout?.monitors.length
+    ? layout.monitors.map(m => draft(m.settings, m.position))
+    : layout && hasDefaultVirtual ? [draft(initialSingle)] : []);
   const [index, setIndex] = useState(0);
   const [error, setError] = useState<"extension.invalid" | "virtual.limit" | null>(null);
   const widthInput = useRef<HTMLInputElement>(null);
@@ -101,16 +107,15 @@ export function VirtualDisplayPanel({ s }: { s: RemoteSession }) {
         <div className="virtual-actions">
           <button type="button" className="ghost-btn small" disabled={busy || list.length >= MAX_VIRTUAL_MONITORS}
             title={list.length >= MAX_VIRTUAL_MONITORS ? t("virtual.max") : undefined} onClick={() => {
-            const added = draft({ width: 1920, height: 1080, scale: 0, follow: false });
             if (!manual) {
-              // 当前单屏就是虚拟屏 1，第一次添加直接组成「虚拟屏 1 + 虚拟屏 2」并选中 2。
+              // 本机真实显示器不算虚拟屏：第一次添加只新建 1 块（虚拟屏 1）。
               const base = mode === "local"
                 ? { ...single, width: String(screen.width), height: String(screen.height) }
                 : { ...single };
-              setList([base, added]);
-              select(1);
+              setList([base]);
+              select(0);
             } else {
-              setList([...list, added]);
+              setList([...list, draft({ width: 1920, height: 1080, scale: 0, follow: false })]);
               select(list.length);
             }
           }}>{t("virtual.add")}</button>
