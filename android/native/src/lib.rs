@@ -73,7 +73,7 @@ fn guard<T>(default: T, f: impl FnOnce() -> T) -> T {
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_airhand_android_core_Native_init(
-    env: JNIEnv,
+    mut env: JNIEnv,
     _: JClass,
     filter: JString,
 ) {
@@ -97,7 +97,7 @@ pub extern "system" fn Java_app_airhand_android_core_Native_protocolVersion(
 /// 校验服务器证书指纹：合法返回 null，否则返回原因（英文）
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_airhand_android_core_Native_checkFingerprint(
-    env: JNIEnv,
+    mut env: JNIEnv,
     _: JClass,
     fp: JString,
 ) -> jstring {
@@ -112,7 +112,7 @@ pub extern "system" fn Java_app_airhand_android_core_Native_checkFingerprint(
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_airhand_android_core_Native_ctlStart(
-    env: JNIEnv,
+    mut env: JNIEnv,
     _: JClass,
     cfg: JString,
 ) -> jlong {
@@ -153,7 +153,7 @@ pub extern "system" fn Java_app_airhand_android_core_Native_ctlStop(
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_airhand_android_core_Native_ctlPollEvent(
-    env: JNIEnv,
+    mut env: JNIEnv,
     _: JClass,
     h: jlong,
     timeout_ms: jint,
@@ -167,7 +167,7 @@ pub extern "system" fn Java_app_airhand_android_core_Native_ctlPollEvent(
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_airhand_android_core_Native_ctlCall(
-    env: JNIEnv,
+    mut env: JNIEnv,
     _: JClass,
     h: jlong,
     json: JString,
@@ -272,7 +272,7 @@ pub extern "system" fn Java_app_airhand_android_core_Native_ctlMic(
 /// 本机摄像头的一帧 baseline JPEG（1280×720 以内、不超过 512 KiB），由 Kotlin 的 RemoteCamera 调用。
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_airhand_android_core_Native_ctlCamera(
-    env: JNIEnv,
+    mut env: JNIEnv,
     _: JClass,
     h: jlong,
     sid: jint,
@@ -307,7 +307,7 @@ pub extern "system" fn Java_app_airhand_android_core_Native_screenRelease(
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_airhand_android_core_Native_screenAction(
-    env: JNIEnv,
+    mut env: JNIEnv,
     _: JClass,
     id: jlong,
     json: JString,
@@ -334,7 +334,7 @@ pub extern "system" fn Java_app_airhand_android_core_Native_screenFrame(
 /// 列出对方复制的文件里的目录（`path` 是 JSON 数组）：`{"entries":[...]}` 或 `{"error":"..."}`。阻塞的
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_airhand_android_core_Native_filesList(
-    env: JNIEnv,
+    mut env: JNIEnv,
     _: JClass,
     key: jlong,
     path: JString,
@@ -350,7 +350,7 @@ pub extern "system" fn Java_app_airhand_android_core_Native_filesList(
 /// 打开对方的一个文件（读的时候才取）：文件的编号，公告不在了是 0
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_airhand_android_core_Native_filesOpen(
-    env: JNIEnv,
+    mut env: JNIEnv,
     _: JClass,
     key: jlong,
     path: JString,
@@ -406,7 +406,7 @@ pub extern "system" fn Java_app_airhand_android_core_Native_filesReady(
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_airhand_android_core_Native_hostStart(
-    env: JNIEnv,
+    mut env: JNIEnv,
     _: JClass,
     cfg: JString,
 ) -> jlong {
@@ -446,7 +446,7 @@ pub extern "system" fn Java_app_airhand_android_core_Native_hostStop(
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_airhand_android_core_Native_hostPollEvent(
-    env: JNIEnv,
+    mut env: JNIEnv,
     _: JClass,
     h: jlong,
     timeout_ms: jint,
@@ -461,7 +461,7 @@ pub extern "system" fn Java_app_airhand_android_core_Native_hostPollEvent(
 /// 执行 [`host::Op`]。参数不对时抛 IllegalArgumentException
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_airhand_android_core_Native_hostCall(
-    env: JNIEnv,
+    mut env: JNIEnv,
     _: JClass,
     h: jlong,
     json: JString,
@@ -477,7 +477,7 @@ pub extern "system" fn Java_app_airhand_android_core_Native_hostCall(
 /// 渲染线程每一轮调用：有变化时返回 [`host::video::Tick`] 的 JSON，否则 null
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_airhand_android_core_Native_hostTick(
-    env: JNIEnv,
+    mut env: JNIEnv,
     _: JClass,
     h: jlong,
 ) -> jstring {

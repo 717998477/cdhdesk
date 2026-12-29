@@ -71,6 +71,7 @@ pub mod tasks;
 pub mod trace;
 #[cfg(feature = "client")]
 pub mod transport;
+#[cfg(feature = "client")]
 pub mod usb_forward;
 pub mod udp;
 pub mod wire;
