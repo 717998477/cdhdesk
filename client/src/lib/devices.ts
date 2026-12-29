@@ -70,7 +70,7 @@ export function patchDevice(
   list: SavedDevice[],
   id: DeviceId,
   patch: Partial<Pick<SavedDevice,
-    "alias" | "quality" | "mouse" | "swapCtrlCommand" | "autoPrivacy" | "autoHostMute" | "viewStyle" | "virtualDisplay" | "virtualLayout"
+    "alias" | "quality" | "mouse" | "swapCtrlCommand" | "autoPrivacy" | "autoHostMute" | "autoCamera" | "viewStyle" | "virtualDisplay" | "virtualLayout"
   >>,
 ) {
   if (!list.some((d) => sameDevice(d, id))) return list;

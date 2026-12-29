@@ -399,6 +399,8 @@ struct Desktop {
     awdl_told: bool,
     /// 控制端确认了握手就算一次远程控制，结束后锁屏、退出防窥（见 [`ending`]）
     presence: ending::Slot,
+    /// 桌面版 USB 重定向隧道（见 `airhand_link::usb_forward`）。
+    usb: Arc<airhand_link::usb_forward::HostUsb>,
     /// 控制端的手柄（见 [`gamepad`]）
     gamepads: Gamepads,
     /// 这台电脑能不能接手柄变了
@@ -496,6 +498,10 @@ impl Desktop {
             gamepad_changes: gamepad::status_changes(),
             gamepad_sent: None,
             gamepad_tick: ticker(GAMEPAD_CHECK),
+            usb: airhand_link::usb_forward::HostUsb::new(
+                senders.out.clone(),
+                tokio::runtime::Handle::current(),
+            ),
             out: senders.out,
             video: senders.video,
             audio: senders.audio,
@@ -1250,6 +1256,15 @@ impl Platform for Desktop {
             Request::Input(_) if self.extension.is_some() && self.view.is_empty() => {}
             // 只有 ScreenCast 的会话只能看，手柄和麦克风也不能用来操作本机。
             Request::Input(_) | Request::Mic(_) if self.injector.is_none() => {}
+            Request::UsbList | Request::UsbStart { .. } | Request::UsbStop { .. }
+            | Request::UsbData { .. }
+                if self.injector.is_none() || self.view_only || self.extension.is_some() => {}
+            Request::UsbList => self.usb.list(),
+            Request::UsbStart { generation, direction, busid } => {
+                self.usb.start(generation, direction, busid);
+            }
+            Request::UsbStop { .. } => self.usb.stop(true),
+            Request::UsbData { generation, data } => self.usb.data(generation, data),
             Request::Camera(_) | Request::CameraFrame { .. }
                 if self.injector.is_none() || self.view_only || self.extension.is_some() => {}
             Request::Camera(0) => self.camera = None,
@@ -1673,6 +1688,7 @@ impl Platform for Desktop {
     async fn stop(mut self) {
         self.annotations = Annotations::default();
         self.camera = None;
+        self.usb.stop(false);
         if let Some(injector) = &mut self.injector {
             injector.cancel();
         }

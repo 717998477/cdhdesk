@@ -16,6 +16,7 @@ use airhand_proto::SessionLane;
 use airhand_proto::handshake::{DeviceAction, SessionMode};
 use airhand_proto::session::{
     ByeReason, DeviceActionStatus, HostHello, HostMsg, InputEvent, Notice, SystemAction,
+    UsbForwardState,
 };
 use anyhow::{Result, bail};
 use bytes::Bytes;
@@ -367,6 +368,22 @@ impl Platform for Phone {
             | Request::VirtualDisplays(_)
             | Request::HostMute(_)
             | Request::Annotate { .. } => {}
+            // USB 重定向只在 Windows 桌面版被控端实现：手机明确回“不支持”，控制端就不会一直等
+            Request::UsbList => {
+                self.out.send(&HostMsg::UsbDevices {
+                    side: "remote".into(),
+                    devices: Vec::new(),
+                    detail: Some("USB 重定向目前只支持 Windows 桌面版".into()),
+                })?;
+            }
+            Request::UsbStart { generation, .. } => {
+                self.out.send(&HostMsg::UsbState {
+                    generation,
+                    state: UsbForwardState::Failed,
+                    detail: Some("USB 重定向目前只支持 Windows 桌面版".into()),
+                })?;
+            }
+            Request::UsbStop { .. } | Request::UsbData { .. } => {}
             // 手机开不了终端（Gate::terminal 默认不提供，终端会话进不来；终端的请求也不会到平台）
             Request::Terminal(_) => {}
         }

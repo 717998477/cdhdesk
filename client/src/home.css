@@ -557,6 +557,10 @@
 .device-actions button:enabled:hover, .more[aria-expanded="true"] { background: var(--press); }
 .device-actions button:disabled { opacity: .6; }
 .device-actions > button:last-child { color: var(--bad); }
+.device-power { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; border-block: 1px solid var(--border); padding-block: 4px; }
+.device-power button { justify-content: center; background: var(--hover); }
+.device-power button.danger { color: var(--bad); }
+.device-power-error { grid-column: 1 / -1; margin: 0; padding: 0 8px; color: var(--bad); font-size: var(--type-caption); }
 .undo-bar { justify-content: space-between; gap: 10px; background: var(--accent-soft); padding: 10px 14px; border-radius: var(--r); }
 .undo-bar button { flex: none; }
 .devices-empty {

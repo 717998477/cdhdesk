@@ -11,7 +11,7 @@ import {
 import { closeTab, fmtCode, hostAction, openSession, toggleFullscreen } from "../lib/actions";
 import { watchLocalScreen } from "../lib/local-screen";
 import { ORIENTATIONS } from "../lib/connection-form";
-import { api, MOUSE_MODES, type DiskMount, type DiskRoot, type HostState, type MouseMode, type Platform } from "../lib/api";
+import { api, MOUSE_MODES, type DiskMount, type DiskRoot, type HostState, type MouseMode, type Platform, type UsbDevice } from "../lib/api";
 import { type MsgKey, t, useT } from "../lib/i18n";
 import { LocalFiles } from "../lib/files";
 import { gamepads } from "../lib/gamepad";
@@ -48,6 +48,7 @@ import {
   IconShieldOff,
   IconSliders,
   IconVolume,
+  IconUsb,
   IconVolumeOff,
   IconWarn,
 } from "./Icons";
@@ -139,6 +140,7 @@ type Menu =
   | "display"
   | "virtualDisplay"
   | "clipboard"
+  | "usb"
   | "audio"
   | "mic"
   | "camera"
@@ -709,6 +711,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
                       onChange={(e) => s.setMicEnabled(e.target.checked)}
                     />
                   </label>
+                  {canSendCamera && <CameraSwitch s={s} output={false} />}
                 </Dropdown>
               )}
             </div>
@@ -796,6 +799,46 @@ export function SessionView({ s }: { s: RemoteSession }) {
                   ))}
                   <div className="dd-sep" />
                   <div className="dd-foot muted small">{t("gamepad.note")}</div>
+                </Dropdown>
+              )}
+            </div>
+          )}
+          {live && api.kind === "desktop" && s.mode === "desktop" && s.hostPlatform === "windows" && (
+            <div className="menu-anchor">
+              <button
+                className={`tb-btn icon ${s.usbState === "ready" ? "on" : ""}`} aria-expanded={menu === "usb"}
+                title={t("usb.title")} aria-label={t("usb.title")}
+                onClick={() => {
+                  if (menu !== "usb") s.requestUsbDevices();
+                  toggleMenu("usb");
+                }}
+              >
+                <IconUsb size={17} />
+                {s.usbState === "failed" ? <span className="tb-dot warn" /> : s.usbState === "ready" && <span className="tb-dot" />}
+              </button>
+              {menu === "usb" && (
+                <Dropdown onClose={closeMenu} className="audio-menu usb-menu">
+                  <div className="usb-menu-head">
+                    <strong>{t("usb.title")}</strong>
+                    <button type="button" className="text-btn" onClick={() => s.requestUsbDevices()}>{t("usb.refresh")}</button>
+                  </div>
+                  {s.usbState && s.usbState !== "stopped" && (
+                    <div className="usb-current">
+                      <span>
+                        {s.usbState === "starting" && t("usb.starting")}
+                        {s.usbState === "ready" && t("usb.ready", { busid: s.usbBusid ?? "" })}
+                        {s.usbState === "failed" && t("usb.failed")}
+                        {s.usbDetail && <span className="muted small block">{s.usbDetail}</span>}
+                      </span>
+                      <button type="button" className="ghost-btn" onClick={() => s.stopUsb()}>{t("usb.stop")}</button>
+                    </div>
+                  )}
+                  <UsbList s={s} side="local" devices={s.usbLocal} detail={s.usbLocalDetail}
+                    action={t("usb.toRemote")} direction="localToRemote" />
+                  <div className="dd-sep" />
+                  <UsbList s={s} side="remote" devices={s.usbRemote} detail={s.usbRemoteDetail}
+                    action={t("usb.toLocal")} direction="remoteToLocal" />
+                  <div className="dd-foot muted small">{t("usb.note")}</div>
                 </Dropdown>
               )}
             </div>
@@ -1243,6 +1286,37 @@ function CameraSwitch({ s, output }: { s: RemoteSession; output: boolean }) {
         onChange={(e) => output ? s.setScreenEnabled(e.target.checked) : s.setCameraEnabled(e.target.checked)} />
     </label>
   );
+}
+
+function UsbList({ s, side, devices, detail, action, direction }: {
+  s: RemoteSession; side: "local" | "remote"; devices: UsbDevice[]; detail: string | null;
+  action: string; direction: "localToRemote" | "remoteToLocal";
+}) {
+  const t = useT();
+  return (
+    <div className="usb-list">
+      <div className="usb-list-title muted small">{t(side === "local" ? "usb.local" : "usb.remote")}</div>
+      {detail && <div className="usb-list-empty muted small">{detail}</div>}
+      {!detail && devices.length === 0 && <div className="usb-list-empty muted small">{t("usb.empty")}</div>}
+      {devices.map((d) => {
+        const active = s.usbState !== null && s.usbState !== "stopped" && s.usbBusid === d.busid;
+        return (
+          <div key={`${side}-${d.busid}`} className={`usb-device ${active ? "active" : ""}`}>
+            <span className="usb-device-meta">
+              <span className="ellipsis">{d.name}</span>
+              <span className="muted small">{d.busid} · {hex4(d.vid)}:{hex4(d.pid)}</span>
+            </span>
+            <button type="button" className="ghost-btn" disabled={active}
+              onClick={() => s.startUsb(direction, d.busid)}>{action}</button>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function hex4(n: number): string {
+  return n.toString(16).padStart(4, "0");
 }
 
 function micProblem(s: RemoteSession): boolean {

@@ -1,0 +1,308 @@
+package app.airhand.android.controller
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.graphics.ImageFormat
+import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraDevice
+import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CaptureRequest
+import android.media.ImageReader
+import android.os.Handler
+import android.os.HandlerThread
+import android.util.Log
+import app.airhand.android.core.CameraState
+import app.airhand.android.core.Native
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
+
+/**
+ * 把本机摄像头作为远程电脑的摄像头（反向 USB 视频）。
+ *
+ * 和 [RemoteMic] 一样，用户的开关和实际采集分开：打开后先等对方把虚拟摄像头插好（ready），
+ * 对方的程序开始读画面（streaming）时才真正打开 Camera2，避免一直占用相机。
+ */
+internal class RemoteCamera(
+    private val allowed: () -> Boolean,
+    private val command: (Int) -> Boolean,
+    private val start: (Capture) -> Unit,
+) {
+    enum class Failure { DENIED, NO_CAMERA, RECORDING, REMOTE }
+
+    data class Status(
+        val host: CameraState = CameraState.UNSUPPORTED,
+        val detail: String? = null,
+        val enabled: Boolean = false,
+        val live: Boolean = false,
+        val failure: Failure? = null,
+    )
+
+    private val _status = MutableStateFlow(Status())
+    val status = _status.asStateFlow()
+    private var generation = 0
+    @Volatile private var capture: Capture? = null
+
+    fun canOpen() = allowed() && !status.value.enabled && status.value.host == CameraState.AVAILABLE
+
+    /** 打开摄像头转发；调用前应已经拿到 CAMERA 权限。 */
+    @Synchronized
+    fun open(): Boolean {
+        if (!canOpen()) return false
+        generation = if (generation == Int.MAX_VALUE) 1 else generation + 1
+        val g = generation
+        if (!command(g)) {
+            generation = 0
+            update(status.value.copy(enabled = false, live = false, failure = Failure.REMOTE))
+            return false
+        }
+        update(status.value.copy(enabled = true, live = false, failure = null))
+        return true
+    }
+
+    @Synchronized
+    fun failDenied() {
+        if (status.value.enabled) return
+        update(status.value.copy(failure = Failure.DENIED))
+    }
+
+    /** 对方报告状态（generation 0 是对方能力/设备状态，其余对应一次打开）。 */
+    @Synchronized
+    fun offer(gen: Int, host: CameraState, detail: String?) {
+        val old = status.value
+        if (gen == 0) {
+            val interrupted = old.enabled && host != CameraState.AVAILABLE &&
+                host != CameraState.READY && host != CameraState.STREAMING
+            if (interrupted) {
+                clearCapture()
+                generation = 0
+                command(0)
+                update(old.copy(host = host, detail = detail, enabled = false, live = false, failure = Failure.REMOTE))
+            } else {
+                update(old.copy(host = host, detail = detail))
+            }
+            return
+        }
+        if (!old.enabled || gen != generation) return
+        when (host) {
+            CameraState.READY -> {
+                clearCapture()
+                update(old.copy(enabled = true, live = false, failure = null))
+            }
+            CameraState.STREAMING -> {
+                update(old.copy(enabled = true, live = true, failure = null))
+                if (capture == null) {
+                    val c = Capture(generation)
+                    capture = c
+                    start(c)
+                }
+            }
+            else -> {
+                clearCapture()
+                generation = 0
+                command(0)
+                update(old.copy(enabled = false, live = false, failure = Failure.REMOTE))
+            }
+        }
+    }
+
+    @Synchronized
+    fun stop(reset: Boolean = false) {
+        if (generation != 0 && status.value.enabled) command(0)
+        generation = 0
+        clearCapture()
+        val old = status.value
+        update(if (reset) Status() else Status(old.host, old.detail))
+    }
+
+    private fun clearCapture() {
+        capture?.stopAction?.invoke()
+        capture = null
+    }
+
+    private fun update(next: Status) {
+        _status.value = next
+    }
+
+    /** 一次打开对应的采集；关掉重开后旧采集的帧和错误都不能落到新的转发里。 */
+    inner class Capture(val tunnelGeneration: Int) {
+        val running get() = capture === this && allowed()
+        @Volatile var stopAction: (() -> Unit)? = null
+
+        fun failed(reason: Failure) = synchronized(this@RemoteCamera) {
+            if (capture !== this) return@synchronized
+            stopAction?.invoke()
+            capture = null
+            generation = 0
+            command(0)
+            update(status.value.copy(enabled = false, live = false, failure = reason))
+        }
+    }
+
+}
+
+/** 在单独的 HandlerThread 上用 Camera2 取 JPEG 帧，约 12 fps，1280×720 左右、质量 78。 */
+internal fun RemoteCamera.Capture.capture(context: Context, handle: Long, sid: Int) {
+    val outer = this
+    if (!running) return
+    if (context.checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+        failed(RemoteCamera.Failure.DENIED)
+        return
+    }
+    val manager = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager ?: run {
+        failed(RemoteCamera.Failure.NO_CAMERA)
+        return
+    }
+    val thread = HandlerThread("airhand-camera").apply { start() }
+    val handler = Handler(thread.looper)
+    var device: CameraDevice? = null
+    var session: CameraCaptureSession? = null
+    var reader: ImageReader? = null
+    val closed = AtomicBoolean(false)
+    fun cleanup() {
+        if (!closed.compareAndSet(false, true)) return
+        runCatching { session?.close() }
+        runCatching { device?.close() }
+        runCatching { reader?.close() }
+        thread.quitSafely()
+    }
+    stopAction = { handler.post { cleanup() } }
+
+    try {
+        val cameraId = manager.cameraIdList.firstOrNull { id ->
+            manager.getCameraCharacteristics(id)
+                .get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+                ?.getOutputSizes(ImageFormat.JPEG)?.isNotEmpty() == true
+        }
+        if (cameraId == null) {
+            failed(RemoteCamera.Failure.NO_CAMERA)
+            cleanup()
+            return
+        }
+        val chars = manager.getCameraCharacteristics(cameraId)
+        val sizes = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+            ?.getOutputSizes(ImageFormat.JPEG).orEmpty()
+        val size = sizes.minByOrNull {
+            abs(it.width.toLong() * it.height - 1280L * 720L) + if (it.width > 1920 || it.height > 1080) 1_000_000_000L else 0L
+        }
+        if (size == null) {
+            failed(RemoteCamera.Failure.NO_CAMERA)
+            cleanup()
+            return
+        }
+        val facing = chars.get(CameraCharacteristics.LENS_FACING) ?: CameraCharacteristics.LENS_FACING_BACK
+        val orientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
+        val jpegOrientation = if (facing == CameraCharacteristics.LENS_FACING_FRONT) (360 - orientation) % 360 else orientation
+        val imageReader = ImageReader.newInstance(size.width, size.height, ImageFormat.JPEG, 2)
+        reader = imageReader
+        val surface = imageReader.surface
+
+        fun schedule() {
+            val s = session ?: return
+            val d = device ?: return
+            if (!running || closed.get()) return
+            handler.postDelayed({
+                if (!running || closed.get()) return@postDelayed
+                try {
+                    val req = d.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
+                    req.addTarget(surface)
+                    req.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
+                    req.set(CaptureRequest.JPEG_ORIENTATION, jpegOrientation)
+                    req.set(CaptureRequest.JPEG_QUALITY, 78.toByte())
+                    val af = chars.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES)
+                    if (af != null && af.any { it == CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE }) {
+                        req.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+                    }
+                    s.capture(req.build(), null, handler)
+                } catch (e: Exception) {
+                    if (running) {
+                        Log.w("airhand", "camera capture failed", e)
+                        failed(RemoteCamera.Failure.RECORDING)
+                        cleanup()
+                    }
+                }
+            }, FRAME_INTERVAL_MS)
+        }
+
+        imageReader.setOnImageAvailableListener({ r ->
+            val image = try { r.acquireLatestImage() } catch (e: Exception) { null } ?: return@setOnImageAvailableListener
+            try {
+                val buf = image.planes[0].buffer
+                val bytes = ByteArray(buf.remaining())
+                buf.get(bytes)
+                if (bytes.size <= 512 * 1024 && bytes.size >= 4 &&
+                    bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() &&
+                    bytes[bytes.size - 2] == 0xFF.toByte() && bytes[bytes.size - 1] == 0xD9.toByte()
+                ) {
+                    if (outer.running) Native.ctlCamera(handle, sid, outer.tunnelGeneration, bytes)
+                }
+            } catch (e: Exception) {
+                Log.w("airhand", "camera frame failed", e)
+            } finally {
+                runCatching { image.close() }
+            }
+            schedule()
+        }, handler)
+
+        manager.openCamera(cameraId, object : CameraDevice.StateCallback() {
+            override fun onOpened(cam: CameraDevice) {
+                if (!running || closed.get()) {
+                    runCatching { cam.close() }
+                    cleanup()
+                    return
+                }
+                device = cam
+                try {
+                    @Suppress("DEPRECATION")
+                    cam.createCaptureSession(listOf(surface), object : CameraCaptureSession.StateCallback() {
+                        override fun onConfigured(s: CameraCaptureSession) {
+                            if (!running || closed.get()) {
+                                runCatching { s.close() }
+                                cleanup()
+                                return
+                            }
+                            session = s
+                            schedule()
+                        }
+                        override fun onConfigureFailed(s: CameraCaptureSession) {
+                            if (running) {
+                                failed(RemoteCamera.Failure.RECORDING)
+                                cleanup()
+                            }
+                        }
+                    }, handler)
+                } catch (e: Exception) {
+                    Log.w("airhand", "camera session failed", e)
+                    if (running) {
+                        failed(RemoteCamera.Failure.RECORDING)
+                        cleanup()
+                    }
+                }
+            }
+
+            override fun onDisconnected(cam: CameraDevice) {
+                runCatching { cam.close() }
+                cleanup()
+                if (running) failed(RemoteCamera.Failure.RECORDING)
+            }
+
+            override fun onError(cam: CameraDevice, error: Int) {
+                runCatching { cam.close() }
+                cleanup()
+                if (running) failed(RemoteCamera.Failure.RECORDING)
+            }
+        }, handler)
+    } catch (e: SecurityException) {
+        failed(RemoteCamera.Failure.DENIED)
+        cleanup()
+    } catch (e: Exception) {
+        Log.w("airhand", "camera open failed", e)
+        if (running) failed(RemoteCamera.Failure.NO_CAMERA)
+        cleanup()
+    }
+}
+
+private const val FRAME_INTERVAL_MS = 80L

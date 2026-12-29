@@ -113,6 +113,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import app.airhand.android.AirhandApp
 import app.airhand.android.R
 import app.airhand.android.controller.RemoteSession
+import app.airhand.android.core.CameraState
 import app.airhand.android.core.Code
 import app.airhand.android.core.Codec
 import app.airhand.android.core.ExtensionState
@@ -808,6 +809,7 @@ private fun AudioPage(session: RemoteSession) {
         onChange = session::setAvSync,
     )
     MicrophoneRow(session)
+    CameraRow(session)
 }
 
 @Composable
@@ -835,6 +837,35 @@ private fun MicrophoneRow(session: RemoteSession) {
         } else {
             pending = session.mic.requestPermission() ?: return@ToggleRow
             permission.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+}
+
+@Composable
+private fun CameraRow(session: RemoteSession) {
+    val ctx = LocalContext.current
+    val cam by session.camera.status.collectAsState()
+    val access by session.access.collectAsState()
+    val hasCamera = remember(ctx) { ctx.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY) }
+    if (access.viewOnly || cam.host == CameraState.UNSUPPORTED || !hasCamera) return
+
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) session.openCamera() else session.cameraPermissionDenied()
+    }
+    ToggleRow(
+        title = stringResource(R.string.camera_toggle),
+        desc = Messages.cameraHint(ctx, cam),
+        checked = cam.enabled,
+        enabled = cam.enabled || cam.host == CameraState.AVAILABLE,
+        warning = cam.failure != null ||
+            (cam.host != CameraState.AVAILABLE && cam.host != CameraState.READY && cam.host != CameraState.STREAMING),
+    ) { on ->
+        if (!on) {
+            session.closeCamera()
+        } else if (ctx.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            session.openCamera()
+        } else {
+            permission.launch(Manifest.permission.CAMERA)
         }
     }
 }

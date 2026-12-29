@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from "react";
 import {
-  forgetDevice, openSession, openTerminal, renameDevice, resetDraft, restoreDevice, setAutoHostMute, setAutoPrivacy,
+  deviceAction, forgetDevice, openSession, openTerminal, renameDevice, resetDraft, restoreDevice, setAutoCamera,
+  setAutoHostMute, setAutoPrivacy,
 } from "../lib/actions";
 import { api, type DevicePresence, type SavedDevice } from "../lib/api";
 import { bestCodec } from "../lib/codec";
@@ -13,8 +14,9 @@ import { isDesktop, selectedRelay, store, useSession, useStore, type Draft } fro
 import { ToggleRow } from "./SettingsView";
 import devicesIllustration from "./devices.svg";
 import {
-  IconAndroid, IconApple, IconAppWindow, IconExtension, IconEye, IconFolder, IconHistory, IconLayers, IconLinux, IconMonitor,
-  IconMore, IconPencil, IconPlus, IconSearch, IconShield, IconTerminal, IconTrash, IconVolumeOff, IconWindows,
+  IconAndroid, IconApple, IconAppWindow, IconCamera, IconExtension, IconEye, IconFolder, IconHistory, IconLayers, IconLinux,
+  IconLock, IconMonitor, IconMore, IconPencil, IconPlus, IconPower, IconRefresh, IconSearch, IconShield, IconTerminal,
+  IconTrash, IconVolumeOff, IconWindows,
 } from "./Icons";
 import { openTransfer } from "./TransferView";
 
@@ -143,6 +145,7 @@ function DeviceItem({ device, online, session, disabled, videoReady, onOpen, onF
   useSession(session);
   const [editing, setEditing] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  const [powerError, setPowerError] = useState<string | null>(null);
   const more = useRef<HTMLButtonElement>(null);
   const actions = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -186,6 +189,11 @@ function DeviceItem({ device, online, session, disabled, videoReady, onOpen, onF
       {!session && isComputer && device.autoHostMute && (
         <span className="device-pref-icon" title={t("devices.autoHostMute")}>
           <IconVolumeOff size={14} /><span className="visually-hidden">{t("devices.autoHostMute")}</span>
+        </span>
+      )}
+      {!session && isComputer && device.autoCamera && (
+        <span className="device-pref-icon" title={t("devices.autoCamera")}>
+          <IconCamera size={14} /><span className="visually-hidden">{t("devices.autoCamera")}</span>
         </span>
       )}
       <span>{code}</span>
@@ -281,6 +289,31 @@ function DeviceItem({ device, online, session, disabled, videoReady, onOpen, onF
             )}
           </div>
           {isComputer && (
+            <div className="device-power" role="group" aria-label={t("devices.powerMenu")}>
+              <button type="button" disabled={disabled} title={t("devices.lockScreen")}
+                onClick={() => {
+                  if (!device.hostKey) { setPowerError(t("devices.pairFirst")); return; }
+                  setPowerError(null);
+                  void deviceAction(device, "lockScreen").then(() => setExpanded(false), () => setPowerError(t("devices.actionFailed")));
+                }}><IconLock size={16} />{t("devices.lockScreen")}</button>
+              <button type="button" className="danger" disabled={disabled} title={t("devices.restart")}
+                onClick={() => {
+                  if (!device.hostKey) { setPowerError(t("devices.pairFirst")); return; }
+                  if (!window.confirm(t("devices.confirmRestart", { name: title }))) return;
+                  setPowerError(null);
+                  void deviceAction(device, "restart").then(() => setExpanded(false), () => setPowerError(t("devices.actionFailed")));
+                }}><IconRefresh size={16} />{t("devices.restart")}</button>
+              <button type="button" className="danger" disabled={disabled} title={t("devices.shutdown")}
+                onClick={() => {
+                  if (!device.hostKey) { setPowerError(t("devices.pairFirst")); return; }
+                  if (!window.confirm(t("devices.confirmShutdown", { name: title }))) return;
+                  setPowerError(null);
+                  void deviceAction(device, "shutdown").then(() => setExpanded(false), () => setPowerError(t("devices.actionFailed")));
+                }}><IconPower size={16} />{t("devices.shutdown")}</button>
+            </div>
+          )}
+          {powerError && <p className="device-power-error" role="alert">{powerError}</p>}
+          {isComputer && (
             <div className="device-preferences">
               {windowsOrMac && (
                 <ToggleRow
@@ -295,6 +328,12 @@ function DeviceItem({ device, online, session, disabled, videoReady, onOpen, onF
                 desc={t("devices.autoHostMuteHint")}
                 checked={device.autoHostMute === true}
                 onChange={(on) => setAutoHostMute(device, on)}
+              />
+              <ToggleRow
+                title={t("devices.autoCamera")}
+                desc={t("devices.autoCameraHint")}
+                checked={device.autoCamera === true}
+                onChange={(on) => setAutoCamera(device, on)}
               />
             </div>
           )}

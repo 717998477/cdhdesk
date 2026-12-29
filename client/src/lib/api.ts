@@ -472,6 +472,8 @@ export interface SavedDevice {
   autoPrivacy?: boolean;
   /** 新建远程桌面时请求静音对方的默认输出，不影响本机播放。 */
   autoHostMute?: boolean;
+  /** 新建远程桌面时自动把本机摄像头作为对方的摄像头（USB 视频）。 */
+  autoCamera?: boolean;
   /** 远程桌面的本地显示方式。默认适应窗口不记，原始大小是 100%。 */
   viewStyle?: { mode: "localFit" } | { mode: "native"; percent: number } | null;
   /** 用户在普通桌面应用的虚拟屏设置，不是 Windows 读回的实际值。 */
@@ -673,6 +675,20 @@ export type Annotation =
   | { type: "stroke"; display: number; color: number; width: number; points: [number, number][] }
   | { type: "undo" | "clear" };
 
+export type DeviceAction = "lockScreen" | "restart" | "shutdown";
+
+export type UsbDirection = "localToRemote" | "remoteToLocal";
+
+export type UsbForwardState = "starting" | "ready" | "failed" | "stopped";
+
+export interface UsbDevice {
+  busid: string;
+  name: string;
+  vid: number;
+  pid: number;
+  bound: boolean;
+}
+
 export type SessionEvent =
   | {
       type: "hello";
@@ -719,6 +735,8 @@ export type SessionEvent =
   /** 被控端能不能接本机的麦克风：会话开始时一次，之后有变化再来；对方的版本旧时没有。detail：出错时的技术信息 */
   | { type: "mic"; state: MicState; detail: string | null }
   | { type: "camera"; generation: number; state: CameraState }
+  | { type: "usbDevices"; side: "local" | "remote"; devices: UsbDevice[]; detail: string | null }
+  | { type: "usbState"; generation: number; state: UsbForwardState; detail: string | null }
   | { type: "hostMute"; on: boolean; failed: boolean }
   | { type: "annotation"; generation: number }
   | { type: "viewOnly"; on: boolean; locked: boolean }
@@ -813,6 +831,12 @@ export type Command =
   /** 打开 / 关闭本机的麦克风（打开之后 Worker 把编好的声音包发给控制端服务，见 media.ts 的 micMessage） */
   | { cmd: "mic"; sid: number; enabled: boolean }
   | { cmd: "camera"; sid: number; generation: number }
+  /** 桌面版：列出本地和远程电脑上可重定向的 USB 设备 */
+  | { cmd: "usbList"; sid: number }
+  /** 桌面版：开始 USB 重定向（generation 每次递增） */
+  | { cmd: "usbForward"; sid: number; generation: number; direction: UsbDirection; busid: string }
+  /** 桌面版：停止 USB 重定向 */
+  | { cmd: "usbStop"; sid: number }
   /** 打开 / 关闭被控端的防窥模式，实际保护范围由对方的 privacy 状态说明 */
   | { cmd: "privacy"; sid: number; on: boolean }
   | { cmd: "extend"; sid: number; on: boolean }
@@ -991,6 +1015,8 @@ export interface Backend {
   loadDevices(): Promise<SavedDevice[] | null>;
   /** 保存整个列表 */
   saveDevices(devices: SavedDevice[]): Promise<void>;
+  /** 对已配对电脑执行一次性操作（锁屏、重启、关机）；restart/shutdown 断线时不能推断成功。 */
+  deviceAction(code: string, hostKey: string, action: DeviceAction): Promise<{ ok: string }>;
   /**
    * 剪贴板里的文件（见 files.ts）。这里复制的文件（粘贴到画面上、拖到画面上的）公告给被控端，它粘贴时才来取
    * （由 `files` 读）；桌面版的本机剪贴板由 Rust 端自己同步，只有拖放走这里

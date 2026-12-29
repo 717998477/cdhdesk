@@ -36,6 +36,9 @@ object Native {
         handle: Long, sid: Int, buf: ByteBuffer, offset: Int, len: Int, seq: Int, start: Boolean, captureUs: Long,
     )
 
+    /** 本机摄像头的一帧 baseline JPEG（最多 512 KiB） */
+    @JvmStatic external fun ctlCamera(handle: Long, sid: Int, generation: Int, jpeg: ByteArray)
+
     @JvmStatic external fun screenCreate(cols: Int, rows: Int): Long
     @JvmStatic external fun screenRelease(id: Long)
     @JvmStatic external fun screenAction(id: Long, json: String): String?

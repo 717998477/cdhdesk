@@ -379,6 +379,71 @@ pub enum HostMsg {
     /// 我们的分支给 Disk 占了 21、后面的变体顺延，33 留给旧版 VirtualDisplays，所以用 34。
     #[n(34)]
     VirtualLayout(#[n(0)] Option<VirtualLayoutStatus>),
+    /// USB 重定向：某一端发现的 USB 设备列表。`side` 是 "local"（控制端）或 "remote"（被控端）；
+    /// `detail` 是没检测到工具/驱动时的说明。
+    #[n(35)]
+    UsbDevices {
+        #[n(0)]
+        side: String,
+        #[n(1)]
+        devices: Vec<UsbDevice>,
+        #[n(2)]
+        detail: Option<String>,
+    },
+    /// USB 重定向隧道状态（走控制通道）。
+    #[n(36)]
+    UsbState {
+        #[n(0)]
+        generation: u32,
+        #[n(1)]
+        state: UsbForwardState,
+        #[n(2)]
+        detail: Option<String>,
+    },
+    /// USB/IP 隧道数据（走大块通道，按顺序，每块最多 32 KiB）。
+    #[n(37)]
+    UsbData {
+        #[n(0)]
+        generation: u32,
+        #[cbor(n(1), with = "minicbor::bytes")]
+        data: Vec<u8>,
+    },
+}
+
+/// 一个可以被 USB/IP 重定向的物理 USB 设备。
+#[derive(Encode, Decode, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsbDevice {
+    #[n(0)]
+    pub busid: String,
+    #[n(1)]
+    pub name: String,
+    #[n(2)]
+    pub vid: u16,
+    #[n(3)]
+    pub pid: u16,
+    #[n(4)]
+    pub bound: bool,
+}
+
+open_enum! {
+    /// USB 重定向方向（以控制端/本地电脑为视角）。
+    pub enum UsbDirection {
+        /// 本地电脑上的 USB 设备重定向到远程电脑。
+        LocalToRemote = 0 => "localToRemote",
+        /// 远程电脑上的 USB 设备重定向到本地电脑。
+        RemoteToLocal = 1 => "remoteToLocal",
+    }
+}
+
+open_enum! {
+    /// USB 重定向隧道状态。
+    pub enum UsbForwardState {
+        Starting = 0 => "starting",
+        Ready = 1 => "ready",
+        Failed = 2 => "failed",
+        Stopped = 3 => "stopped",
+    }
 }
 
 open_enum! {
@@ -704,7 +769,9 @@ impl HostMsg {
         match self {
             HostMsg::Files(Some(m)) => m.lane(),
             HostMsg::Disk(Some(m)) => m.lane(),
-            HostMsg::CursorImage { .. } | HostMsg::Clipboard { .. } => SessionLane::Bulk,
+            HostMsg::CursorImage { .. }
+            | HostMsg::Clipboard { .. }
+            | HostMsg::UsbData { .. } => SessionLane::Bulk,
             HostMsg::Files(None) => SessionLane::Control,
             HostMsg::Disk(None) => SessionLane::Control,
             HostMsg::Hello(_)
@@ -730,7 +797,9 @@ impl HostMsg {
             | HostMsg::Extension { .. }
             | HostMsg::Gamepad { .. }
             | HostMsg::Rumble { .. }
-            | HostMsg::Terminal(_) => SessionLane::Control,
+            | HostMsg::Terminal(_)
+            | HostMsg::UsbDevices { .. }
+            | HostMsg::UsbState { .. } => SessionLane::Control,
         }
     }
 }
@@ -1225,6 +1294,33 @@ pub enum ControllerMsg {
     /// 只在收到 VirtualLayout 能力后发。整体替换本轮布局，不改变防窥开关。
     #[n(31)]
     VirtualLayout(#[n(0)] Vec<VirtualMonitor>),
+    /// 让被控端 / 控制端各自列出本机可重定向的 USB 设备（走控制通道）。
+    #[n(32)]
+    UsbList,
+    /// 开始把某一端的物理 USB 设备通过 USB/IP 隧道重定向到另一端。
+    #[n(33)]
+    UsbStart {
+        #[n(0)]
+        generation: u32,
+        #[n(1)]
+        direction: UsbDirection,
+        #[n(2)]
+        busid: String,
+    },
+    /// 停止当前 USB 重定向。
+    #[n(34)]
+    UsbStop {
+        #[n(0)]
+        generation: u32,
+    },
+    /// USB/IP 隧道数据（走大块通道，按顺序，每块最多 32 KiB）。
+    #[n(35)]
+    UsbData {
+        #[n(0)]
+        generation: u32,
+        #[cbor(n(1), with = "minicbor::bytes")]
+        data: Vec<u8>,
+    },
 }
 
 impl ControllerMsg {
@@ -1233,7 +1329,10 @@ impl ControllerMsg {
             Self::Files(Some(m)) => m.lane(),
             Self::Disk(Some(m)) => m.lane(),
             Self::Files(None) | Self::Disk(None) => SessionLane::Control,
-            Self::Clipboard { .. } => SessionLane::Bulk,
+            Self::Clipboard { .. } | Self::UsbData { .. } => SessionLane::Bulk,
+            Self::UsbList
+            | Self::UsbStart { .. }
+            | Self::UsbStop { .. } => SessionLane::Control,
             Self::Input { .. }
             | Self::Settings(_)
             | Self::RequestKeyframe { .. }

@@ -15,6 +15,8 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- 控制端：用户主动打开麦克风转发。被控端：共享正在播放的声音，不录麦克风。 -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- 控制端：用户主动打开摄像头转发 -->
+    <uses-permission android:name="android.permission.CAMERA" />
     <!-- 被控端：有人在看的时候保持屏幕亮着 -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- 游戏让手柄震动：接着的手柄自己的马达（InputDevice 的 Vibrator） -->
@@ -40,6 +42,7 @@
     <uses-feature android:name="android.software.leanback" android:required="false" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.any" android:required="false" />
 
     <!-- 数据只放在应用自己的目录里：不备份、不迁移到别的设备，卸载时全部删除 -->
     <application

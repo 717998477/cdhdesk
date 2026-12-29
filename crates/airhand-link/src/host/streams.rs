@@ -328,6 +328,28 @@ pub(crate) fn request(m: ControllerMsg) -> Option<Request> {
             Request::VirtualLayout(monitors)
         }
         ControllerMsg::VirtualDisplays { count } => Request::VirtualDisplays(count),
+        ControllerMsg::UsbList => Request::UsbList,
+        ControllerMsg::UsbStart {
+            generation,
+            direction,
+            busid,
+        } => {
+            if generation == 0 || busid.is_empty() || busid.len() > 128 {
+                return None;
+            }
+            Request::UsbStart {
+                generation,
+                direction,
+                busid,
+            }
+        }
+        ControllerMsg::UsbStop { generation } => Request::UsbStop { generation },
+        ControllerMsg::UsbData { generation, data } => {
+            if generation == 0 || data.is_empty() || data.len() > 32 * 1024 {
+                return None;
+            }
+            Request::UsbData { generation, data }
+        }
         ControllerMsg::Terminal(Some(t)) => Request::Terminal(t),
         // 直连的回答交给直连任务，剪贴板里的文件交给 Files（都在读任务里）；对方版本新增的终端消息跳过
         ControllerMsg::Direct(_)
@@ -988,7 +1010,7 @@ mod tests {
             }),
             None
         );
-        let many: Vec<_> = (0..9).map(StreamView::display).collect();
+        let many: Vec<_> = (0..MAX_STREAMS + 2).map(StreamView::display).collect();
         assert_eq!(
             request(ControllerMsg::View {
                 streams: many.clone()

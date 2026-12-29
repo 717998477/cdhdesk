@@ -327,6 +327,18 @@ pub enum SessionEvent {
         generation: u32,
         state: airhand_proto::session::CameraState,
     },
+    /// 某一端列出的 USB 设备（side: local / remote）。
+    UsbDevices {
+        side: String,
+        devices: Vec<airhand_proto::session::UsbDevice>,
+        detail: Option<String>,
+    },
+    /// USB 重定向隧道状态。
+    UsbState {
+        generation: u32,
+        state: airhand_proto::session::UsbForwardState,
+        detail: Option<String>,
+    },
     /// 被控端的防窥模式（见 [`super`] 的"防窥模式"）：会话开始时一次，之后有变化再来。
     /// 被控端不支持时不会有。`detail`：没能打开时给排查问题用的技术信息（英文）
     Privacy {
@@ -615,6 +627,8 @@ pub(super) struct SessionIo {
     pub disk: (super::disk::DiskClient, mpsc::Receiver<DiskMsg>),
     /// 被控端剪贴板里最新的文件（网页版、Android 从这里取）
     pub remote: Arc<std::sync::Mutex<Option<RemoteOffer>>>,
+    /// 桌面版 USB 重定向。
+    pub usb: Arc<crate::usb_forward::ControllerUsb>,
 }
 
 /// 会话的直连任务（[`crate::direct::controller`]）：被控端发来的候选地址交给它
@@ -662,6 +676,7 @@ pub(super) async fn run(
         files: (files, _files_task),
         disk: (disk_in, mut disk_rx),
         remote,
+        usb,
     } = io;
     let mut file_notices = files.notices();
     let notices_ui = ui.clone();
@@ -1113,6 +1128,20 @@ pub(super) async fn run(
                         camera.status(generation, state);
                         let _ = out.event(SessionEvent::Camera { generation, state });
                     }
+                }
+                HostMsg::UsbDevices { side, devices, detail } => {
+                    let _ = out.event(SessionEvent::UsbDevices { side, devices, detail });
+                }
+                HostMsg::UsbState { generation, state, detail } => {
+                    let state = if state.is_known() {
+                        state
+                    } else {
+                        airhand_proto::session::UsbForwardState::Failed
+                    };
+                    usb.on_host_state(generation, state, detail);
+                }
+                HostMsg::UsbData { generation, data } => {
+                    usb.host_data(generation, data);
                 }
                 HostMsg::Mic { state, detail } => {
                     // 对方版本新增的状态：不知道能不能接，当作不支持（界面不显示麦克风）

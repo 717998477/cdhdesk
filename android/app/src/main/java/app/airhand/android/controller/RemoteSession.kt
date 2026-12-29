@@ -1,11 +1,14 @@
 package app.airhand.android.controller
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
 import app.airhand.android.AirhandApp
+import app.airhand.android.core.CameraState
 import app.airhand.android.core.ClipFiles
 import app.airhand.android.core.Codec
 import app.airhand.android.core.DecoderStats
@@ -114,6 +117,7 @@ class RemoteSession(
     val phase: StateFlow<Phase> = _phase.asStateFlow()
 
     private val saved = app.devices.get(deviceId)
+    private var cameraAutoPending = initialMode == Mode.CONTROL && saved?.autoCamera == true
     val hostName = MutableStateFlow(saved?.title() ?: "")
     val hostOs = MutableStateFlow(saved?.hostOs ?: "")
     val hello = MutableStateFlow<HostHello?>(null)
@@ -314,6 +318,35 @@ class RemoteSession(
         },
     )
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val cameraDispatcher = Dispatchers.IO.limitedParallelism(1)
+    internal val camera = RemoteCamera(
+        allowed = {
+            !closed && !background && !viewOnly && mode != Mode.TV && phase.value == Phase.Live &&
+                sid >= 0 && handle != 0L && handle == client.handle()
+        },
+        command = { generation -> command { Commands.camera(it, generation) } },
+        start = { capture ->
+            val h = handle
+            val s = sid
+            scope.launch(cameraDispatcher) { capture.capture(app, h, s) }
+        },
+    )
+
+    /** 打开本机摄像头转发（需要 CAMERA 权限，界面先申请权限）。 */
+    fun openCamera(): Boolean {
+        if (app.checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            camera.failDenied()
+            return false
+        }
+        cameraAutoPending = false
+        return camera.open()
+    }
+
+    fun closeCamera() = camera.stop()
+
+    fun cameraPermissionDenied() = camera.failDenied()
+
     private val sender = InputSender { events -> if (!viewOnly) command { Commands.input(it, events) } }
 
     fun start() {
@@ -390,6 +423,7 @@ class RemoteSession(
                     // 重连的 Hello 早于新画面。不能因为上一条连接有过视频就重新接管系统快捷键。
                     videoSize.value = null
                     mic.stop(reset = true)
+                    camera.stop(reset = true)
                     hostMute.value = null
                     extensionDisplay.update { it?.let { display -> ExtensionDisplay(display.size) } }
                     resetPrivacy()
@@ -445,6 +479,7 @@ class RemoteSession(
             _phase.value = Phase.Failed(Problem("failed", e.toString()))
         } finally {
             mic.stop(reset = true)
+                    camera.stop(reset = true)
             stopAudio()
             client.release()
             if (closed) _phase.value = Phase.Closed
@@ -735,6 +770,17 @@ class RemoteSession(
             "mic" -> {
                 if (viewOnly || mode == Mode.TV || closed) return
                 mic.offer(MicState.fromWire(e.optStringOrNull("state")), e.optStringOrNull("detail"))
+            }
+            "camera" -> {
+                if (viewOnly || mode == Mode.TV || closed) return
+                val gen = e.optInt("generation")
+                val state = CameraState.fromWire(e.optStringOrNull("state")) ?: return
+                camera.offer(gen, state, e.optStringOrNull("detail"))
+                if (gen == 0 && state == CameraState.AVAILABLE && cameraAutoPending && !background) {
+                    cameraAutoPending = false
+                    if (app.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) camera.open()
+                    else camera.failDenied()
+                }
             }
             "privacy" -> {
                 if (mode != Mode.CONTROL) return
@@ -1029,11 +1075,13 @@ class RemoteSession(
         _access.value = next
         if (next.viewOnly) {
             mic.stop(reset = true)
+                    camera.stop(reset = true)
             sender.clear()
             mouseLock.value = false
             captureShortcuts.value = false
             privacyWanted = false
             hostMuteWanted = false
+            cameraAutoPending = false
             hostMute.value = null
             resetPrivacy()
             resetGamepads()
@@ -1133,7 +1181,10 @@ class RemoteSession(
     fun setBackground(bg: Boolean) {
         if (background == bg) return
         background = bg
-        if (bg) mic.stop()
+        if (bg) {
+            mic.stop()
+            camera.stop()
+        }
         applyBackground()
     }
 
@@ -1145,6 +1196,7 @@ class RemoteSession(
     fun close() {
         if (closed) return
         mic.stop(reset = true)
+                    camera.stop(reset = true)
         closed = true
         signal()
         val (h, s) = handle to sid

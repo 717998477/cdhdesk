@@ -408,3 +408,8 @@ export const IconWinRestore = () =>
     </>,
   );
 export const IconWinClose = () => win(<path d="M.5.5l9 9M9.5.5l-9 9" />);
+
+export const IconUsb = (p: P) => base(p, <>
+  <circle cx="12" cy="16" r="2" />
+  <path d="M12 14V5M12 8l3.5-2.5M12 11l-3.5-2.5M18 5.5h-2.5M8.5 8.5V6" />
+</>);

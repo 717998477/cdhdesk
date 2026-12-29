@@ -90,6 +90,14 @@
 ; WinFsp 的卸载信息（它的 MSI 写的）：有就是装了
 !define AIRHAND_WINFSP_UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\WinFsp"
 
+; usbipd-win（USB 设备重定向导出设备的一端，见 src-tauri/windows/usbipd/README.md）：下载好了才带上
+!if /FileExists "${__FILEDIR__}\usbipd\usbipd.msi"
+  !if /FileExists "${__FILEDIR__}\usbipd\usbipd.nsh"
+    !include "${__FILEDIR__}\usbipd\usbipd.nsh"
+    !define AIRHAND_USBIPD_MSI "${__FILEDIR__}\usbipd\usbipd.msi"
+  !endif
+!endif
+
 ; usbip-win2 的卸载信息（它的 Inno Setup 安装程序的 AppId）：有就是装了
 !define AIRHAND_USBIP_UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\{199505b0-b93d-4521-a8c7-897818e0205a}_is1"
 
@@ -153,6 +161,8 @@ LangString AirhandUsbipNeedsAdmin 1033 "Installing it needs administrator rights
 LangString AirhandUsbipFailed 2052 "没能安装 usbip-win2（$0），这台电脑暂时不能使用虚拟 USB 手柄、麦克风和摄像头。$\r$\n$\r$\n以后可以重新运行 Airhand 的安装程序再装，或者从 github.com/vadimgrn/usbip-win2/releases 下载安装。"
 LangString AirhandWinFspFailed 2052 "没能安装 WinFsp（$0），这台电脑暂时不能把对方的盘挂成盘符；以后可以重新运行 Airhand 的安装程序，或者从 winfsp.dev 下载安装。"
 LangString AirhandWinFspFailed 1033 "Couldn't install WinFsp ($0), so this computer can't mount the other side's disks as drive letters for now; run the Airhand installer again later, or install it from winfsp.dev."
+LangString AirhandUsbipdFailed 2052 "没能安装 usbipd-win（$0），这台电脑暂时不能共享 USB 设备给远程电脑。$\r$\n$\r$\n以后可以重新运行 Airhand 的安装程序再装，或者从 github.com/dorssel/usbipd-win 下载安装。"
+LangString AirhandUsbipdFailed 1033 "Couldn't install usbipd-win ($0), so this computer can't share USB devices with a remote computer for now.$\r$\n$\r$\nYou can run the Airhand installer again later, or install it from github.com/dorssel/usbipd-win."
 LangString AirhandUsbipFailed 1033 "Couldn't install usbip-win2 ($0). Virtual USB gamepads, microphones and cameras are unavailable for now.$\r$\n$\r$\nYou can run the Airhand installer again later, or install it from github.com/vadimgrn/usbip-win2/releases."
 
 ; 选择安装目录的页面：说明两种方式各能装在哪里（不符合时"下一步"不能点，见 .onVerifyInstDir）
@@ -466,6 +476,53 @@ Function AirhandInstallWinFsp
 FunctionEnd
 !endif
 
+!ifdef AIRHAND_USBIPD_VERSION
+; 这台电脑装没装 usbipd-win（64 位 Program Files 下的 usbipd.exe）：结果在 $0（1：还没装）
+Function AirhandUsbipdMissing
+  Push $1
+  StrCpy $0 0
+  ${If} ${IsNativeAMD64}
+    StrCpy $1 "$PROGRAMFILES64\usbipd-win\usbipd.exe"
+    ${IfNot} ${FileExists} "$1"
+      StrCpy $0 1
+    ${EndIf}
+  ${EndIf}
+  Pop $1
+FunctionEnd
+!endif
+
+!ifdef AIRHAND_USBIPD_VERSION
+; 装 usbipd-win：装过、没有管理员权限就算了
+Function AirhandInstallUsbipd
+  Call AirhandUsbipdMissing
+  ${If} $0 != 1
+    Return
+  ${EndIf}
+  ${If} $AirhandAdmin != 1
+    Return
+  ${EndIf}
+  DetailPrint "Installing usbipd-win ${AIRHAND_USBIPD_VERSION} (needed for USB device forwarding)"
+  InitPluginsDir
+  File "/oname=$PLUGINSDIR\usbipd-win.msi" "${AIRHAND_USBIPD_MSI}"
+  ClearErrors
+  ExecWait '"$SYSDIR\msiexec.exe" /i "$PLUGINSDIR\usbipd-win.msi" /qn /norestart' $0
+  ${If} ${Errors}
+    StrCpy $0 "can't run msiexec"
+  ${EndIf}
+  Delete "$PLUGINSDIR\usbipd-win.msi"
+  ${If} $0 == "0"
+    DetailPrint "usbipd-win is installed"
+    Return
+  ${EndIf}
+  ${If} $0 == "3010"
+    DetailPrint "usbipd-win is installed (restart to finish)"
+    Return
+  ${EndIf}
+  DetailPrint "usbipd-win couldn't be installed ($0)"
+  MessageBox MB_ICONEXCLAMATION "$(AirhandUsbipdFailed)" /SD IDOK
+FunctionEnd
+!endif
+
 ; 静默安装在复制文件之前失败：模板已经用 SetOutPath 建好了安装目录，空着的话删掉，然后退出
 Function AirhandQuitBeforeInstall
   SetOutPath $TEMP
@@ -604,6 +661,10 @@ FunctionEnd
   ; WinFsp（远程磁盘要的，见文件开头）：装过就不动，没装过、有管理员权限才安静地装（MSI 要提升权限）
   !ifdef AIRHAND_WINFSP_VERSION
     Call AirhandInstallWinFsp
+  !endif
+  ; usbipd-win（USB 设备重定向导出设备要的，见开头）：装过就不动，没装过、有管理员权限才安静地装
+  !ifdef AIRHAND_USBIPD_VERSION
+    Call AirhandInstallUsbipd
   !endif
 !macroend
 

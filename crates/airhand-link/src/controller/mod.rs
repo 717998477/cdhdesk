@@ -101,7 +101,7 @@ use airhand_proto::handshake::{
 use airhand_proto::media;
 use airhand_proto::session::{
     Annotation, ControllerMsg, DeviceActionStatus, HostMsg, InputEvent, MAX_CLIPBOARD_TEXT,
-    QualitySettings, StreamView, VirtualDisplaySettings, VirtualMonitor,
+    QualitySettings, StreamView, UsbDirection, VirtualDisplaySettings, VirtualMonitor,
 };
 use airhand_proto::signal::{
     ClientMsg, DevicePresence, MAX_WATCHED_DEVICES, ResumeToken, ServerMsg, SessionGrant,
@@ -319,6 +319,21 @@ pub enum Command {
         sid: u32,
         count: u8,
     },
+    /// 列出本机（本地电脑）的物理 USB 设备，并让远程电脑也列出它的设备。
+    UsbList {
+        sid: u32,
+    },
+    /// 开始 USB 重定向；generation 每次递增（0 不合法，停止用 UsbStop）。
+    UsbForward {
+        sid: u32,
+        generation: u32,
+        direction: UsbDirection,
+        busid: String,
+    },
+    /// 停止 USB 重定向。
+    UsbStop {
+        sid: u32,
+    },
     /// 把界面复制的文本发给被控端（网页版、Android：剪贴板由界面自己读）。走大块通道，网络慢、
     /// 前面还排着好几次没发完时丢掉这一次
     Clipboard {
@@ -415,6 +430,9 @@ impl Command {
             | Command::VirtualDisplay { sid, .. }
             | Command::VirtualLayout { sid, .. }
             | Command::VirtualDisplays { sid, .. }
+            | Command::UsbList { sid }
+            | Command::UsbForward { sid, .. }
+            | Command::UsbStop { sid }
             | Command::Clipboard { sid, .. }
             | Command::ClipboardSync { sid, .. }
             | Command::ClipboardCleared { sid }
@@ -516,6 +534,8 @@ struct SessionHandle {
     hold_given_up: Arc<AtomicU32>,
     /// 被控端剪贴板里最新的文件（网页版、Android 从这里取，见 [`ControllerService::remote_files`]）
     remote: Arc<Mutex<Option<RemoteOffer>>>,
+    /// 桌面版 USB 重定向。
+    usb: Arc<crate::usb_forward::ControllerUsb>,
 }
 
 /// 一个会话的麦克风
@@ -784,6 +804,11 @@ impl ControllerService {
         let (bulk_tx, bulk_rx) = mpsc::channel(BULK_QUEUE);
         let (mic_tx, mic_rx) = mpsc::channel(MIC_QUEUE);
         let camera = crate::camera::Feed::new();
+        let usb = crate::usb_forward::ControllerUsb::new(
+            bulk_tx.clone(),
+            self.inner.rt.clone(),
+            ui.clone(),
+        );
         let mic = Mic {
             tx: mic_tx,
             on: AtomicBool::new(false),
@@ -853,6 +878,7 @@ impl ControllerService {
             files: (files.clone(), files_task),
             disk: (disk.clone(), disk_rx),
             remote: remote.clone(),
+            usb: usb.clone(),
         };
         let registration = link.registration;
         let inner = self.inner.clone();
@@ -883,6 +909,7 @@ impl ControllerService {
                 held: Arc::default(),
                 hold_given_up: Arc::default(),
                 remote,
+                usb,
             },
         );
         info!(sid, code, host = %grant.host_name, %safety, "session established");
@@ -997,6 +1024,37 @@ impl ControllerService {
                 }
                 s.camera.request(generation);
                 return s.tx.send(ControllerMsg::Camera { generation });
+            }
+            Command::UsbList { sid } => {
+                let sessions = self.inner.sessions.lock().unwrap();
+                let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
+                if s.tx.view_only() || s.terminal {
+                    return Err(Problem::failed("USB redirection is unavailable for this session"));
+                }
+                s.tx.send(ControllerMsg::UsbList)?;
+                let usb = s.usb.clone();
+                drop(sessions);
+                self.inner.rt.spawn_blocking(move || {
+                    let (devices, detail) = crate::usb_forward::list_local();
+                    usb.emit_devices("local", devices, detail);
+                });
+                return Ok(());
+            }
+            Command::UsbForward { sid, generation, direction, busid } => {
+                let sessions = self.inner.sessions.lock().unwrap();
+                let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
+                if s.tx.view_only() || s.terminal {
+                    return Err(Problem::failed("USB redirection is unavailable for this session"));
+                }
+                s.tx.send(ControllerMsg::UsbStart { generation, direction, busid: busid.clone() })?;
+                s.usb.start(generation, direction, busid);
+                return Ok(());
+            }
+            Command::UsbStop { sid } => {
+                let sessions = self.inner.sessions.lock().unwrap();
+                let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
+                s.usb.stop(true);
+                return s.tx.send(ControllerMsg::UsbStop { generation: 0 });
             }
             Command::Clipboard { sid, text } => {
                 let sessions = self.inner.sessions.lock().unwrap();
@@ -1249,6 +1307,7 @@ impl ControllerService {
     /// 断开会话（[`Command::Disconnect`]）
     pub fn disconnect(&self, sid: u32) {
         if let Some(s) = self.inner.sessions.lock().unwrap().remove(&sid) {
+            s.usb.stop(false);
             // 关掉终端标签后马上再开，不必等旧连接超时才能看到它。意外断线由被控端的 Drop 兜底。
             let _ = s.tx.send(if s.terminal {
                 terminal(TermRequest::DetachAll)

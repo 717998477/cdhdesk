@@ -55,6 +55,9 @@ import {
   type SystemAction,
   type FileEntry,
   type FileError,
+  type UsbDevice,
+  type UsbDirection,
+  type UsbForwardState,
 } from "./api";
 import { download as downloadFiles, downloadToFolder, LocalFiles, type ReceiveControl } from "./files";
 import * as media from "./media";
@@ -241,7 +244,19 @@ export class RemoteSession implements GamepadTarget {
   cameraError: CameraError | null = null;
   screenState: CameraState | null = null;
   screenEnabled = false;
+  /** 桌面版 USB 重定向：两端列出的设备、当前隧道状态。 */
+  usbLocal: UsbDevice[] = [];
+  usbRemote: UsbDevice[] = [];
+  usbLocalDetail: string | null = null;
+  usbRemoteDetail: string | null = null;
+  usbGeneration = 0;
+  usbDirection: UsbDirection | null = null;
+  usbBusid: string | null = null;
+  usbState: UsbForwardState | null = null;
+  usbDetail: string | null = null;
   private cameraGeneration = 0;
+  /** 设备偏好：新会话开始时自动把本机摄像头给远程电脑。 */
+  private cameraWanted: boolean;
   private screenGeneration = 0;
   private readonly camera = new CameraCapture(
     (generation, port) => this.view.setCamera(generation, port),
@@ -441,6 +456,7 @@ export class RemoteSession implements GamepadTarget {
     this.audioEnabled = !this.application && store.get().playRemoteSound;
     this.hostMuteWanted = mode === "desktop" && saved?.autoHostMute === true;
     this.privacyWanted = mode === "desktop" && saved?.autoPrivacy === true;
+    this.cameraWanted = mode === "desktop" && saved?.autoCamera === true;
     if (mode !== "desktop") this.clipboardSync = this.gamepadEnabled = false;
     this.code = code;
     this.codeNum = codeToNumber(code);
@@ -599,6 +615,8 @@ export class RemoteSession implements GamepadTarget {
     this.micDetail = null;
     this.micOn = false;
     this.cameraState = this.cameraError = this.screenState = null;
+    this.usbState = null;
+    this.usbDetail = null;
     // 防窥模式也一样：对方重新说。要不要在握手里就告诉它（下面的连接选项）
     this.privacyState = null;
     this.privacyDetail = null;
@@ -932,7 +950,11 @@ export class RemoteSession implements GamepadTarget {
       case "camera":
         if (this.mode !== "desktop") return;
         if (ev.generation === 0) {
-          if (!this.cameraEnabled && ev.state === "available") this.cameraState = ev.state;
+          if (!this.cameraEnabled && ev.state === "available") {
+            this.cameraState = ev.state;
+            if (this.cameraWanted && !this.viewOnly && this.foreground) this.setCameraEnabled(true);
+            this.emit();
+          }
           break;
         }
         // 迟到的 Ready / Streaming 绝不能自行打开本机摄像头。
@@ -942,6 +964,27 @@ export class RemoteSession implements GamepadTarget {
         if (ev.state === "streaming") void this.camera.start(ev.generation);
         else if (ev.state === "ready") this.camera.stop();
         else this.setCameraEnabled(false);
+        break;
+      case "usbDevices":
+        if (ev.side === "remote") {
+          this.usbRemote = ev.devices;
+          this.usbRemoteDetail = ev.detail;
+        } else {
+          this.usbLocal = ev.devices;
+          this.usbLocalDetail = ev.detail;
+        }
+        this.emit();
+        break;
+      case "usbState":
+        if (!this.usbGeneration || ev.generation !== this.usbGeneration) return;
+        this.usbState = ev.state;
+        this.usbDetail = ev.detail;
+        if (ev.state === "stopped") {
+          this.usbGeneration = 0;
+          this.usbDirection = null;
+          this.usbBusid = null;
+        }
+        this.emit();
         break;
       case "privacy": {
         if (this.mode !== "desktop") return;
@@ -1724,6 +1767,7 @@ export class RemoteSession implements GamepadTarget {
     this.syncAudio();
     this.syncMic();
     this.syncGamepads();
+    if (v && this.cameraWanted && !this.cameraEnabled && this.cameraState === "available") this.setCameraEnabled(true);
   }
 
   /** 把本机的手柄插到对方电脑上（开关）。关掉时对方拔掉它们，打开时重新发一遍手柄现在的样子 */
@@ -1785,6 +1829,7 @@ export class RemoteSession implements GamepadTarget {
     if (on && (this.disposed || !this.foreground || this.state !== "live" || this.sid === null ||
       this.mode !== "desktop" || !this.cameraState || this.cameraState === "unsupported")) return;
     this.cameraEnabled = on;
+    this.cameraWanted = on;
     if (on) {
       this.cameraGeneration = (this.cameraGeneration + 1) >>> 0 || 1;
       this.cameraError = null;
@@ -1796,6 +1841,36 @@ export class RemoteSession implements GamepadTarget {
     if (this.sid !== null) {
       this.command({ cmd: "camera", sid: this.sid, generation: on ? this.cameraGeneration : 0 });
     }
+    this.emit();
+  }
+
+  /** 桌面版：刷新本机和远程电脑的 USB 设备列表。 */
+  requestUsbDevices() {
+    if (this.disposed || this.application || this.viewOnly || this.state !== "live" || this.sid === null) return;
+    this.command({ cmd: "usbList", sid: this.sid });
+  }
+
+  /** 桌面版：开始把一端电脑上的 USB 设备重定向到另一端。 */
+  startUsb(direction: UsbDirection, busid: string) {
+    if (this.disposed || this.application || this.viewOnly || this.state !== "live" || this.sid === null) return;
+    this.usbGeneration = (this.usbGeneration + 1) >>> 0 || 1;
+    this.usbDirection = direction;
+    this.usbBusid = busid;
+    this.usbState = "starting";
+    this.usbDetail = null;
+    this.command({ cmd: "usbForward", sid: this.sid, generation: this.usbGeneration, direction, busid });
+    this.emit();
+  }
+
+  /** 桌面版：停止 USB 重定向。 */
+  stopUsb() {
+    if (!this.usbGeneration) return;
+    this.usbGeneration = 0;
+    this.usbDirection = null;
+    this.usbBusid = null;
+    this.usbState = null;
+    this.usbDetail = null;
+    if (this.sid !== null && !this.disposed) this.command({ cmd: "usbStop", sid: this.sid });
     this.emit();
   }
 
@@ -2419,6 +2494,7 @@ export class RemoteSession implements GamepadTarget {
       this.annotating = false;
       if (this.cameraEnabled) this.setCameraEnabled(false);
       this.cameraState = this.cameraError = null;
+      this.stopUsb();
       for (const input of this.inputs) input.reset();
       this.cursorVisible = true;
       this.cursorInFrame = false;
@@ -2426,7 +2502,8 @@ export class RemoteSession implements GamepadTarget {
       this.remoteFiles = null;
       this.resumeClipboard = this.clipboardSync;
       this.clipboardSync = false;
-      this.micEnabled = this.privacyWanted = this.hostMuteWanted = false;
+      this.micEnabled = this.privacyWanted = this.hostMuteWanted = this.cameraWanted = false;
+      this.stopUsb();
       this.micState = this.gamepadState = this.privacyState = this.hostMute = null;
       this.resetVirtualDisplays();
       this.hostMuteFailed = this.privacyWarning = false;

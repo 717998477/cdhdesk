@@ -3,7 +3,7 @@
   "build": {
     "beforeDevCommand": "node scripts/fetch-conpty.mjs && npm run dev",
     "beforeBuildCommand": "node scripts/fetch-conpty.mjs && npm run build",
-    "beforeBundleCommand": "node scripts/fetch-conpty.mjs && node scripts/fetch-usbip-win2.mjs && node scripts/fetch-winfsp.mjs"
+    "beforeBundleCommand": "node scripts/fetch-conpty.mjs && node scripts/fetch-usbip-win2.mjs && node scripts/fetch-usbipd-win.mjs && node scripts/fetch-winfsp.mjs"
   },
   "bundle": {
     "resources": {
@@ -19,6 +19,7 @@
       "windows/audio/devcon-x64.exe": "audio/devcon-x64.exe",
       "windows/audio/LICENSE.txt": "audio/LICENSE.txt",
       "windows/usbip/LICENSE.txt": "usbip/LICENSE.txt",
+      "windows/usbipd/usbipd.msi": "usbipd/usbipd.msi",
       "windows/winfsp/winfsp.msi": "winfsp/winfsp.msi"
     }
   }

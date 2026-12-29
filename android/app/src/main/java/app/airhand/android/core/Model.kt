@@ -147,6 +147,22 @@ data class DisplayInfo(val index: Int, val name: String, val width: Int, val hei
     }
 }
 
+/** 反向摄像头（`CameraState`，JSON 里的名字是 camelCase） */
+enum class CameraState(val wire: String) {
+    UNSUPPORTED("unsupported"),
+    AVAILABLE("available"),
+    READY("ready"),
+    STREAMING("streaming"),
+    BUSY("busy"),
+    NO_DRIVER("noDriver"),
+    NO_PERMISSION("noPermission"),
+    FAILED("failed");
+
+    companion object {
+        fun fromWire(s: String?) = entries.firstOrNull { it.wire == s }
+    }
+}
+
 /** 被控端会话开始时的信息（`SessionEvent::Hello`） */
 data class HostHello(
     val hostname: String,

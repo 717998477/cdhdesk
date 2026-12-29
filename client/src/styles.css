@@ -3663,3 +3663,17 @@ body > .software-cursor {
   gap: 10px;
   flex-wrap: wrap;
 }
+
+.usb-menu { width: min(360px, 82vw); max-height: 72vh; overflow-y: auto; }
+.usb-menu-head, .usb-current, .usb-device { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; }
+.usb-menu-head { border-bottom: 1px solid var(--border); }
+.usb-current { background: var(--accent-soft); border-radius: var(--r); margin: 6px 8px; align-items: flex-start; }
+.usb-current > span { min-width: 0; }
+.usb-list { padding: 4px 0; }
+.usb-list-title { padding: 4px 10px; font-weight: 600; }
+.usb-list-empty { padding: 6px 10px; }
+.usb-device { padding: 6px 10px; border-radius: var(--r); }
+.usb-device:hover { background: var(--hover); }
+.usb-device.active { background: var(--accent-soft); }
+.usb-device-meta { display: flex; flex-direction: column; min-width: 0; gap: 2px; }
+.usb-device button { flex: none; white-space: nowrap; }

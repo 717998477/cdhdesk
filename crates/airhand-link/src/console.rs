@@ -310,6 +310,14 @@ pub enum Call {
         #[serde(flatten)]
         opts: ConnectOptions,
     },
+    /// 对已配对电脑执行一次性操作（锁屏、重启、关机）。`hostKey` 是配对接到的被控端公钥（hex）。
+    DeviceAction {
+        code: String,
+        host_key: String,
+        #[serde(default)]
+        resume: Option<airhand_proto::signal::ResumeToken>,
+        action: airhand_proto::handshake::DeviceAction,
+    },
     /// 测量控制台到这里的往返时间
     Ping,
     /// 控制台这边复制了文件（用户选中的那几项）：公告给被控端（见模块说明的"剪贴板里的文件"）
@@ -1108,6 +1116,19 @@ impl Console {
             Call::RemoteClose { sid, file } => {
                 self.remote.lock().unwrap().remove(&(sid, file));
                 Ok(Value::Null)
+            }
+            Call::DeviceAction { code, host_key, resume, action } => {
+                let out = self.out.clone();
+                let svc = self.svc.clone();
+                let id = req.id;
+                tokio::spawn(async move {
+                    let r = match svc.device_action(&code, &host_key, resume, action).await {
+                        Ok(status) => Ok(serde_json::json!({ "ok": status })),
+                        Err(p) => Err(p),
+                    };
+                    out.reply(id, r);
+                });
+                return;
             }
             Call::DiskRoots { sid } => {
                 // 要等被控端回答：放到一个任务里，先不挡住别的命令

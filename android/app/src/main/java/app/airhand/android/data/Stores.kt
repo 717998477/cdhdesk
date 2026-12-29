@@ -372,6 +372,8 @@ data class SavedDevice(
     val autoPrivacy: Boolean = false,
     /** 新建远程控制会话时请求静音对方的默认输出。 */
     val autoHostMute: Boolean = false,
+    /** 新建远程控制会话时自动把本机摄像头作为对方的摄像头。 */
+    val autoCamera: Boolean = false,
     val server: String = "",
 ) {
     val id get() = deviceKey(server, code)
@@ -390,6 +392,7 @@ data class SavedDevice(
         .put("swapCtrlCommand", swapCtrlCommand)
         .put("autoPrivacy", autoPrivacy)
         .put("autoHostMute", autoHostMute)
+        .put("autoCamera", autoCamera)
 
     companion object {
         fun parse(o: JSONObject) = SavedDevice(
@@ -404,6 +407,7 @@ data class SavedDevice(
             swapCtrlCommand = o.optBoolean("swapCtrlCommand"),
             autoPrivacy = o.opt("autoPrivacy") == true,
             autoHostMute = o.opt("autoHostMute") == true,
+            autoCamera = o.opt("autoCamera") == true,
         )
     }
 }
@@ -477,6 +481,11 @@ class DeviceStore internal constructor(primary: String, text: String?, private v
     @Synchronized
     fun setAutoHostMute(id: String, on: Boolean) {
         set(_flow.value.map { if (it.id == id) it.copy(autoHostMute = on) else it })
+    }
+
+    @Synchronized
+    fun setAutoCamera(id: String, on: Boolean) {
+        set(_flow.value.map { if (it.id == id) it.copy(autoCamera = on) else it })
     }
 
     @Synchronized

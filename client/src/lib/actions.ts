@@ -257,6 +257,13 @@ export const setAutoPrivacy = (id: devices.DeviceId, autoPrivacy: boolean) =>
   setDevices(devices.patchDevice(store.get().devices, id, { autoPrivacy }));
 export const setAutoHostMute = (id: devices.DeviceId, autoHostMute: boolean) =>
   setDevices(devices.patchDevice(store.get().devices, id, { autoHostMute }));
+export const setAutoCamera = (id: devices.DeviceId, autoCamera: boolean) =>
+  setDevices(devices.patchDevice(store.get().devices, id, { autoCamera }));
+export async function deviceAction(device: SavedDevice, action: "lockScreen" | "restart" | "shutdown"): Promise<void> {
+  if (!device.hostKey) throw new Error("pairing_required");
+  const r = await api.deviceAction(device.code, device.hostKey, action);
+  if (r.ok !== "accepted") throw new Error(r.ok || "actionFailed");
+}
 export const forgetDevice = (id: devices.DeviceId) => setDevices(devices.forgetDevice(store.get().devices, id));
 export const restoreDevice = (d: SavedDevice) => setDevices(devices.restoreDevice(store.get().devices, d));
 

@@ -603,6 +603,7 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
                 onAction = { confirming = d to it },
                 onAutoPrivacy = { app.devices.setAutoPrivacy(d.id, it) },
                 onAutoHostMute = { app.devices.setAutoHostMute(d.id, it) },
+                onAutoCamera = { app.devices.setAutoCamera(d.id, it) },
                 onCancel = { cancel(d.code) },
                 onRename = { renaming = d },
                 onCopy = {
@@ -970,6 +971,7 @@ private fun DeviceRow(
     onAction: (DeviceAction) -> Unit,
     onAutoPrivacy: (Boolean) -> Unit,
     onAutoHostMute: (Boolean) -> Unit,
+    onAutoCamera: (Boolean) -> Unit,
     onCancel: () -> Unit,
     onRename: () -> Unit,
     onCopy: () -> Unit,
@@ -1068,6 +1070,7 @@ private fun DeviceRow(
                         preference(R.string.device_auto_privacy, d.autoPrivacy, onAutoPrivacy)
                     }
                     if (os.isComputer) preference(R.string.device_auto_host_mute, d.autoHostMute, onAutoHostMute)
+                    if (os.isComputer) preference(R.string.device_auto_camera, d.autoCamera, onAutoCamera)
 
                     val actions = DeviceAction.forHost(os)
                     if (actions.isNotEmpty()) HorizontalDivider()

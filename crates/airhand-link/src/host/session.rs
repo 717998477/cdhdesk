@@ -190,6 +190,18 @@ pub enum Request {
     VirtualLayout(Vec<airhand_proto::session::VirtualMonitor>),
     /// 旧控制端兼容：额外新建的虚拟屏数量（0 表示移除额外虚拟屏）。
     VirtualDisplays(u8),
+    /// 列出被控端（远程电脑）上的物理 USB 设备。
+    UsbList,
+    /// 开始 USB 重定向。
+    UsbStart {
+        generation: u32,
+        direction: airhand_proto::session::UsbDirection,
+        busid: String,
+    },
+    /// 停止 USB 重定向。
+    UsbStop { generation: u32 },
+    /// 控制端发来的 USB/IP 隧道数据。
+    UsbData { generation: u32, data: Vec<u8> },
     /// 远程终端的请求：会话自己处理（[`super::terminal`]），不会到平台
     Terminal(TermRequest),
 }

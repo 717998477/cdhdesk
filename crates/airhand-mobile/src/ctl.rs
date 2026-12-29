@@ -312,6 +312,20 @@ impl Ctl {
         let _ = self.svc.mic(sid, bytes::Bytes::copy_from_slice(packet));
     }
 
+    /// 本机摄像头的一帧 baseline JPEG。
+    pub fn camera(&self, sid: u32, generation: u32, jpeg: &[u8]) {
+        if jpeg.len() >= 4
+            && jpeg.len() <= airhand_proto::session::MAX_CAMERA_JPEG
+            && jpeg[0] == 0xFF
+            && jpeg[1] == 0xD8
+            && jpeg[jpeg.len() - 2] == 0xFF
+            && jpeg[jpeg.len() - 1] == 0xD9
+        {
+            self.svc
+                .camera(sid, generation, bytes::Bytes::copy_from_slice(jpeg));
+        }
+    }
+
     /// 执行命令，返回 JSON：`{"ok": ...}` 或 `{"err": Problem}`
     pub fn call(&self, json: &str) -> String {
         let cmd: Cmd = match serde_json::from_str(json) {

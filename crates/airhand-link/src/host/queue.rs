@@ -99,6 +99,9 @@ impl Place {
             | HostMsg::Gamepad { .. }
             | HostMsg::Files(_)
             | HostMsg::Disk(_)
+            | HostMsg::UsbDevices { .. }
+            | HostMsg::UsbState { .. }
+            | HostMsg::UsbData { .. }
             // 终端的输出按顺序排队（排满了稍后再试，见 super::terminal）
             | HostMsg::Terminal(_) => queued(None),
         }

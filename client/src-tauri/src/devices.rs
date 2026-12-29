@@ -52,6 +52,8 @@ const MAX_TEXT: usize = 200;
 const MAX_CODE: usize = 1024;
 
 /// 一台设备。和控制台之间是 JSON（camelCase）；`code` 在内存里是 6 位数字，写进文件之前才加密（[`seal`]）
+fn is_false(v: &bool) -> bool { !*v }
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Device {
@@ -90,6 +92,9 @@ pub struct Device {
     /// 新建远程桌面时请求静音对方的默认输出，与本机播放无关。
     #[serde(default)]
     pub auto_host_mute: bool,
+    /// 新建远程桌面时自动开启本机摄像头转发。
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub auto_camera: bool,
     #[serde(default)]
     pub view_style: Option<ViewStyle>,
     /// 普通桌面的虚拟屏请求。Windows 读回的实际值、扩展屏的握手尺寸都不保存在这里。
@@ -240,6 +245,7 @@ fn from_table(t: &Table) -> Option<Device> {
         swap_ctrl_command: t.get("swap_ctrl_command").and_then(Item::as_bool) == Some(true),
         auto_privacy: t.get("auto_privacy").and_then(Item::as_bool) == Some(true),
         auto_host_mute: t.get("auto_host_mute").and_then(Item::as_bool) == Some(true),
+        auto_camera: t.get("auto_camera").and_then(Item::as_bool) == Some(true),
         view_style: t.get("view_style").and_then(view_style_from),
         virtual_display: t.get("virtual_display").and_then(virtual_display_from),
         virtual_layout: t
@@ -408,6 +414,9 @@ pub fn to_table(d: &Device) -> Option<Table> {
     if d.auto_host_mute {
         t["auto_host_mute"] = toml_edit::value(true);
     }
+    if d.auto_camera {
+        t["auto_camera"] = toml_edit::value(true);
+    }
     if let Some(style) = d.view_style.filter(ViewStyle::valid) {
         let mut it = InlineTable::new();
         match style {
@@ -547,6 +556,7 @@ mod tests {
             swap_ctrl_command: true,
             auto_privacy: true,
             auto_host_mute: true,
+            auto_camera: false,
             view_style: Some(ViewStyle::Native { percent: 150 }),
             virtual_layout: vec![],
             virtual_display: Some(VirtualDisplaySettings {
@@ -640,6 +650,7 @@ mod tests {
             swap_ctrl_command: false,
             auto_privacy: false,
             auto_host_mute: false,
+            auto_camera: false,
             view_style: None,
             virtual_display: None,
             last_used: 0,

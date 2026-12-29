@@ -4,7 +4,9 @@ import android.content.Context
 import android.text.format.DateUtils
 import androidx.annotation.StringRes
 import app.airhand.android.R
+import app.airhand.android.controller.RemoteCamera
 import app.airhand.android.controller.RemoteMic
+import app.airhand.android.core.CameraState
 import app.airhand.android.core.GamepadSupport
 import app.airhand.android.core.MicState
 import app.airhand.android.core.Notice
@@ -81,6 +83,30 @@ object Messages {
             }
         }
         return ctx.getString(res, mic.detail.orEmpty())
+    }
+
+    internal fun cameraHint(ctx: Context, cam: RemoteCamera.Status): String {
+        val res = when (cam.failure) {
+            RemoteCamera.Failure.DENIED -> R.string.camera_denied
+            RemoteCamera.Failure.NO_CAMERA -> R.string.camera_no_camera
+            RemoteCamera.Failure.RECORDING -> R.string.camera_record_failed
+            RemoteCamera.Failure.REMOTE -> when (cam.host) {
+                CameraState.BUSY -> R.string.camera_busy
+                CameraState.NO_DRIVER -> R.string.camera_no_driver
+                CameraState.NO_PERMISSION -> R.string.camera_no_permission
+                else -> R.string.camera_stopped
+            }
+            null -> when (cam.host) {
+                CameraState.AVAILABLE -> if (cam.enabled) R.string.camera_starting else R.string.camera_desc
+                CameraState.READY -> if (cam.live) R.string.camera_live else R.string.camera_ready
+                CameraState.STREAMING -> R.string.camera_live
+                CameraState.BUSY -> R.string.camera_busy
+                CameraState.NO_DRIVER -> R.string.camera_no_driver
+                CameraState.NO_PERMISSION -> R.string.camera_no_permission
+                else -> R.string.camera_unavailable
+            }
+        }
+        return ctx.getString(res)
     }
 
     /** 对方能不能接手柄、为什么不能（和控制台的 gamepadHint 一样）：怎么装驱动、给权限按对方的平台说 */

@@ -485,6 +485,10 @@ export class ConsoleLink {
     return () => void this.onlineListeners.delete(cb);
   }
 
+  deviceAction(code: string, hostKey: string, action: "lockScreen" | "restart" | "shutdown") {
+    return this.call<{ ok: string }>("deviceAction", { code, hostKey, action });
+  }
+
   watchDevices(server: string, saved: readonly SavedDevice[], update: (presence: DevicePresence) => void) {
     const devices: DeviceWatch["devices"] = [];
     const codes = new Map<number, string>();
