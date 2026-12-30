@@ -413,6 +413,9 @@ struct CtrlTunnel {
     direction: UsbDirection,
     busid: String,
     tx: Option<mpsc::UnboundedSender<Vec<u8>>>,
+    /// 本机 usbipd 还没接好时对方先送到的数据（典型是 usbip 的 40 字节导入请求）：
+    /// 不能丢，等隧道接好再补写；否则对方只能等到 20 秒超时。
+    pending: Vec<Vec<u8>>,
     task: Option<AbortHandle>,
     start_task: Option<AbortHandle>,
     attaching: bool,
@@ -509,6 +512,7 @@ impl ControllerUsb {
                     direction,
                     busid: busid.clone(),
                     tx: None,
+                    pending: Vec::new(),
                     task: None,
                     start_task: None,
                     attaching: false,
@@ -643,6 +647,20 @@ impl ControllerUsb {
         };
         if let Some(old) = t.task.replace(task.abort_handle()) {
             old.abort();
+        }
+        let pending = std::mem::take(&mut t.pending);
+        if !pending.is_empty() {
+            crate::trace::line(
+                "usb",
+                format!(
+                    "controller gen {generation} flush {} early chunk(s), {}B",
+                    pending.len(),
+                    pending.iter().map(Vec::len).sum::<usize>()
+                ),
+            );
+        }
+        for d in &pending {
+            let _ = tx.send(d.clone());
         }
         t.tx = Some(tx);
         t.attaching = false;
@@ -865,19 +883,31 @@ impl ControllerUsb {
 
     /// 会话读循环收到远程隧道数据：交给本机 TCP 写任务（不阻塞读循环）。
     pub fn host_data(&self, generation: u32, data: Vec<u8>) {
-        let (tx, has) = {
-            let m = self.inner.lock().unwrap();
-            match m.get(&generation) {
-                Some(t) => (t.tx.clone(), true),
-                None => (None, false),
+        let (tx, has, full) = {
+            let mut m = self.inner.lock().unwrap();
+            match m.get_mut(&generation) {
+                Some(t) => match &t.tx {
+                    Some(tx) => (Some(tx.clone()), true, false),
+                    None => {
+                        let full = t.pending.len() >= 128;
+                        if !full {
+                            t.pending.push(data.clone());
+                        }
+                        (None, true, full)
+                    }
+                },
+                None => (None, false, false),
             }
         };
         crate::trace::line(
             "usb",
             format!(
-                "controller gen {generation} rx data {}B tunnel={has} bridge={}",
+                "controller gen {generation} rx data {}B tunnel={has} bridge={}{}",
                 data.len(),
-                tx.is_some()
+                tx.is_some(),
+                if tx.is_none() && has && !full { " (buffered)" }
+                else if full { " (dropped: early buffer full)" }
+                else { "" }
             ),
         );
         if let Some(tx) = tx {
@@ -930,6 +960,8 @@ impl Drop for ControllerUsb {
 
 struct HostTunnel {
     tx: Option<mpsc::UnboundedSender<Vec<u8>>>,
+    /// 被控端 usbip 还没连上监听端口时先到的数据：留着，等桥接接好后按顺序写入。
+    pending: Vec<Vec<u8>>,
     task: Option<AbortHandle>,
     start_task: Option<AbortHandle>,
     bound_busid: Option<String>,
@@ -1036,6 +1068,7 @@ impl HostUsb {
                 generation,
                 HostTunnel {
                     tx: None,
+                    pending: Vec::new(),
                     task: None,
                     start_task: None,
                     bound_busid: None,
@@ -1259,6 +1292,20 @@ impl HostUsb {
         if let Some(old) = t.task.replace(task.abort_handle()) {
             old.abort();
         }
+        let pending = std::mem::take(&mut t.pending);
+        if !pending.is_empty() {
+            crate::trace::line(
+                "usb",
+                format!(
+                    "host gen {generation} flush {} early chunk(s), {}B",
+                    pending.len(),
+                    pending.iter().map(Vec::len).sum::<usize>()
+                ),
+            );
+        }
+        for d in &pending {
+            let _ = tx.send(d.clone());
+        }
         t.tx = Some(tx);
         true
     }
@@ -1281,19 +1328,31 @@ impl HostUsb {
     }
 
     pub fn data(&self, generation: u32, data: Vec<u8>) {
-        let (tx, has) = {
-            let m = self.inner.lock().unwrap();
-            match m.get(&generation) {
-                Some(t) => (t.tx.clone(), true),
-                None => (None, false),
+        let (tx, has, full) = {
+            let mut m = self.inner.lock().unwrap();
+            match m.get_mut(&generation) {
+                Some(t) => match &t.tx {
+                    Some(tx) => (Some(tx.clone()), true, false),
+                    None => {
+                        let full = t.pending.len() >= 128;
+                        if !full {
+                            t.pending.push(data.clone());
+                        }
+                        (None, true, full)
+                    }
+                },
+                None => (None, false, false),
             }
         };
         crate::trace::line(
             "usb",
             format!(
-                "host gen {generation} rx data {}B tunnel={has} bridge={}",
+                "host gen {generation} rx data {}B tunnel={has} bridge={}{}",
                 data.len(),
-                tx.is_some()
+                tx.is_some(),
+                if tx.is_none() && has && !full { " (buffered)" }
+                else if full { " (dropped: early buffer full)" }
+                else { "" }
             ),
         );
         if let Some(tx) = tx {
