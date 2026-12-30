@@ -1046,8 +1046,9 @@ impl ControllerService {
                 if s.tx.view_only() || s.terminal {
                     return Err(Problem::failed("USB redirection is unavailable for this session"));
                 }
-                s.tx.send(ControllerMsg::UsbStart { generation, direction, busid: busid.clone() })?;
-                s.usb.start(generation, direction, busid);
+                // 先把本机状态准备好，再通知远程，避免远程状态先到被丢掉
+                s.usb.start(generation, direction, busid.clone());
+                s.tx.send(ControllerMsg::UsbStart { generation, direction, busid })?;
                 return Ok(());
             }
             Command::UsbStop { sid } => {

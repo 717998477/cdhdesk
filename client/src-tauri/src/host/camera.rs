@@ -133,6 +133,7 @@ mod usb {
             return Ok(());
         }
         let plugged = dock.plug(&camera).map_err(failed)?;
+        tracing::info!("camera: virtual {} plugged", if size.is_some() { "screen" } else { "webcam" });
         let mut nv12 = Vec::new();
         let mut last = None;
         while !tx.is_closed() {
@@ -144,11 +145,13 @@ mod usb {
                 if !reading {
                     camera.clear();
                 }
-                tx.send_replace(if reading {
+                let next = if reading {
                     CameraState::Streaming
                 } else {
                     CameraState::Ready
-                });
+                };
+                tracing::info!(?next, "camera: state changed");
+                tx.send_replace(next);
                 last = Some(reading);
             }
             let data = match rx.recv_timeout(Duration::from_millis(80)) {
@@ -166,7 +169,12 @@ mod usb {
                 }
             } else {
                 // 来自网络的数据，再由 dock 检查 JPEG 的帧头、尺寸和上限；坏帧不进设备。
-                let _ = camera.write(&data);
+                if let Err(e) = camera.write(&data) {
+                    static ONCE: AtomicBool = AtomicBool::new(false);
+                    if !ONCE.swap(true, Ordering::Relaxed) {
+                        tracing::warn!(bytes = data.len(), "camera: frame rejected: {e}");
+                    }
+                }
             }
         }
         camera.clear();

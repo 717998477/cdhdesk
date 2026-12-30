@@ -3,6 +3,8 @@ package app.airhand.android.controller
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.ImageFormat
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
@@ -17,6 +19,7 @@ import app.airhand.android.core.CameraState
 import app.airhand.android.core.Native
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.io.ByteArrayOutputStream
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 
@@ -74,6 +77,9 @@ internal class RemoteCamera(
     fun offer(gen: Int, host: CameraState, detail: String?) {
         val old = status.value
         if (gen == 0) {
+            // 能力公告（0 代 Available）不覆盖正在进行的转发状态
+            if (old.enabled && host == CameraState.AVAILABLE &&
+                (old.host == CameraState.READY || old.host == CameraState.STREAMING)) return
             val interrupted = old.enabled && host != CameraState.AVAILABLE &&
                 host != CameraState.READY && host != CameraState.STREAMING
             if (interrupted) {
@@ -90,10 +96,10 @@ internal class RemoteCamera(
         when (host) {
             CameraState.READY -> {
                 clearCapture()
-                update(old.copy(enabled = true, live = false, failure = null))
+                update(old.copy(host = host, enabled = true, live = false, failure = null))
             }
             CameraState.STREAMING -> {
-                update(old.copy(enabled = true, live = true, failure = null))
+                update(old.copy(host = host, enabled = true, live = true, failure = null))
                 if (capture == null) {
                     val c = Capture(generation)
                     capture = c
@@ -104,7 +110,7 @@ internal class RemoteCamera(
                 clearCapture()
                 generation = 0
                 command(0)
-                update(old.copy(enabled = false, live = false, failure = Failure.REMOTE))
+                update(old.copy(host = host, enabled = false, live = false, failure = Failure.REMOTE))
             }
         }
     }
@@ -231,8 +237,13 @@ internal fun RemoteCamera.Capture.capture(context: Context, handle: Long, sid: I
             val image = try { r.acquireLatestImage() } catch (e: Exception) { null } ?: return@setOnImageAvailableListener
             try {
                 val buf = image.planes[0].buffer
-                val bytes = ByteArray(buf.remaining())
+                var bytes = ByteArray(buf.remaining())
                 buf.get(bytes)
+                // 虚拟 UVC 摄像头固定 1280×720 MJPEG；相机的 JPEG 输出尺寸不一定是 720p，
+                // 其他尺寸在这里居中裁成 16:9 并缩放到 1280×720，否则被控端会整帧拒收（黑屏）。
+                if (size.width != 1280 || size.height != 720) {
+                    bytes = fit720(bytes) ?: bytes
+                }
                 if (bytes.size <= 512 * 1024 && bytes.size >= 4 &&
                     bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() &&
                     bytes[bytes.size - 2] == 0xFF.toByte() && bytes[bytes.size - 1] == 0xD9.toByte()
@@ -306,3 +317,33 @@ internal fun RemoteCamera.Capture.capture(context: Context, handle: Long, sid: I
 }
 
 private const val FRAME_INTERVAL_MS = 80L
+
+
+/** 把相机输出的任意尺寸 JPEG 居中裁成 16:9，缩放到 1280×720 并重新压缩为质量 78 的 baseline JPEG。 */
+private fun fit720(jpeg: ByteArray): ByteArray? {
+    return try {
+        val src = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) ?: return null
+        val targetRatio = 1280f / 720f
+        val srcRatio = src.width.toFloat() / src.height.toFloat()
+        val cropW: Int
+        val cropH: Int
+        if (srcRatio > targetRatio) {
+            cropH = src.height
+            cropW = (src.height * targetRatio).toInt().coerceAtMost(src.width)
+        } else {
+            cropW = src.width
+            cropH = (src.width / targetRatio).toInt().coerceAtMost(src.height)
+        }
+        val cropped = Bitmap.createBitmap(src, (src.width - cropW) / 2, (src.height - cropH) / 2, cropW, cropH)
+        val scaled = Bitmap.createScaledBitmap(cropped, 1280, 720, true)
+        val out = ByteArrayOutputStream()
+        scaled.compress(Bitmap.CompressFormat.JPEG, 78, out)
+        if (scaled !== cropped) scaled.recycle()
+        if (cropped !== src) cropped.recycle()
+        src.recycle()
+        out.toByteArray()
+    } catch (e: Exception) {
+        Log.w("airhand", "camera resize failed", e)
+        null
+    }
+}

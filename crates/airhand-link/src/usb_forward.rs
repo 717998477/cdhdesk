@@ -25,6 +25,7 @@ use tokio::task::AbortHandle;
 
 use crate::controller::{SessionEvent, SessionUi};
 use crate::host::Outbox;
+use tracing::{info, warn};
 
 const USBIP_PORT: u16 = 3240;
 const CHUNK: usize = 32 * 1024;
@@ -236,21 +237,72 @@ fn run_bind(busid: &str) -> Result<(), String> {
     if already {
         return Ok(());
     }
-    let r = command(&tool)
+    let mut r = command(&tool)
         .args(["bind", "--busid", busid])
         .output()
         .map_err(|e| format!("无法运行 usbipd：{e}"))?;
+    if !r.status.success() {
+        let first = output_text(&r);
+        let lower = first.to_ascii_lowercase();
+        // 本机装了 UsbDk 之类的 USB 过滤驱动时，usbipd-win 要求 --force 才肯共享
+        if lower.contains("usbdk") || lower.contains("--force") || first.contains("强制") {
+            r = command(&tool)
+                .args(["bind", "--force", "--busid", busid])
+                .output()
+                .map_err(|e| format!("无法运行 usbipd：{e}"))?;
+        }
+    }
     if r.status.success() {
         return Ok(());
     }
     let text = output_text(&r);
-    if text.to_ascii_lowercase().contains("access is denied")
-        || text.to_ascii_lowercase().contains("elevation")
+    let lower = text.to_ascii_lowercase();
+    let denied = lower.contains("access is denied")
+        || lower.contains("elevation")
+        || lower.contains("administrator")
         || text.contains("拒绝访问")
-    {
-        return Err("共享 USB 设备需要管理员权限：请以管理员身份运行 Airhand 后再试".into());
+        || text.contains("管理员")
+        || text.contains("提升")
+        || text.contains("权限");
+    if denied {
+        // Airhand 界面通常以普通权限运行；弹一次 UAC 用管理员权限执行 bind，成功后重新核对状态
+        if let Ok(()) = run_bind_elevated(&tool, busid) {
+            let ok = command(&tool)
+                .arg("list")
+                .output()
+                .ok()
+                .map(|r| String::from_utf8_lossy(&r.stdout).to_string())
+                .and_then(|t| {
+                    parse_usbipd_list(&t)
+                        .into_iter()
+                        .find(|d| d.busid == busid)
+                        .map(|d| d.bound)
+                })
+                .unwrap_or(false);
+            if ok {
+                return Ok(());
+            }
+        }
+        return Err("共享 USB 设备需要管理员权限：请在弹出提示时允许管理员授权，或以管理员身份运行 Airhand 后再试".into());
     }
     Err(format!("共享 USB 设备 {busid} 失败：{text}"))
+}
+
+fn run_bind_elevated(tool: &std::path::Path, busid: &str) -> Result<(), String> {
+    let tool_s = tool.display().to_string().replace('\'', "''");
+    let busid_s = busid.replace('\'', "''");
+    let script = format!(
+        "$p = Start-Process -FilePath '{tool_s}' -ArgumentList @('bind','--busid','{busid_s}') -Verb RunAs -Wait -PassThru -WindowStyle Hidden; exit $p.ExitCode"
+    );
+    let r = command(std::path::Path::new("powershell.exe"))
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .output()
+        .map_err(|e| format!("无法请求管理员权限：{e}"))?;
+    if r.status.success() {
+        Ok(())
+    } else {
+        Err(output_text(&r))
+    }
 }
 
 fn run_unbind(busid: &str) {
@@ -271,17 +323,21 @@ fn run_attach(port: u16, busid: &str) -> Result<(), String> {
     let Some(tool) = find_usbip() else {
         return Err("未检测到 usbip-win2 客户端，请重新运行 Airhand 安装程序安装虚拟 USB 驱动".into());
     };
-    // -t 是 usbip.exe 的顶层选项，要写在子命令前面
+    // -t 是 usbip.exe 的顶层选项，要写在子命令前面；--once 避免连不上时一直重试
+    info!("usb: usbip attach {busid} on local port {port}");
     let r = command(&tool)
         .arg("-t")
         .arg(port.to_string())
-        .args(["attach", "-r", "127.0.0.1", "-b", busid])
+        .args(["attach", "-r", "127.0.0.1", "-b", busid, "--once"])
         .output()
         .map_err(|e| format!("无法运行 usbip：{e}"))?;
     if r.status.success() {
+        info!("usb: usbip attach {busid} ok");
         Ok(())
     } else {
-        Err(format!("接入 USB 设备 {busid} 失败：{}", output_text(&r)))
+        let msg = output_text(&r);
+        warn!("usb: usbip attach {busid} failed: {msg}");
+        Err(format!("接入 USB 设备 {busid} 失败：{msg}"))
     }
 }
 
@@ -318,8 +374,11 @@ struct CtrlInner {
     busid: String,
     tx: Option<mpsc::UnboundedSender<Vec<u8>>>,
     task: Option<AbortHandle>,
+    start_task: Option<AbortHandle>,
     attaching: bool,
     bound_local: bool,
+    local_ready: bool,
+    host_ready: bool,
 }
 
 /// 控制端（本地电脑）的 USB 重定向：导出本机设备，或把远程设备接到本机。
@@ -343,8 +402,11 @@ impl ControllerUsb {
                 busid: String::new(),
                 tx: None,
                 task: None,
+                start_task: None,
                 attaching: false,
                 bound_local: false,
+                local_ready: false,
+                host_ready: false,
             }),
             bulk_tx,
             rt,
@@ -380,74 +442,89 @@ impl ControllerUsb {
             m.generation = generation;
             m.direction = Some(direction);
             m.busid = busid.clone();
+            m.local_ready = false;
+            m.host_ready = false;
+            m.attaching = false;
         }
         self.emit(generation, UsbForwardState::Starting, None);
         match direction {
             UsbDirection::LocalToRemote => {
                 let me = self.clone();
-                self.rt.spawn(async move {
-                    if !cfg!(windows) {
-                        me.emit(
-                            generation,
-                            UsbForwardState::Failed,
-                            Some("USB 重定向目前只支持 Windows 桌面版".into()),
-                        );
-                        return;
-                    }
-                    let b = busid.clone();
-                    let bound = tokio::task::spawn_blocking(move || run_bind(&b)).await;
-                    match bound {
-                        Ok(Ok(())) => {
-                            me.inner.lock().unwrap().bound_local = true;
-                        }
-                        Ok(Err(e)) => {
-                            me.emit(generation, UsbForwardState::Failed, Some(e));
-                            return;
-                        }
-                        Err(e) => {
-                            me.emit(generation, UsbForwardState::Failed, Some(e.to_string()));
-                            return;
-                        }
-                    }
-                    let stream = match tokio::time::timeout(
-                        CONNECT_TIMEOUT,
-                        TcpStream::connect(("127.0.0.1", USBIP_PORT)),
-                    )
-                    .await
-                    {
-                        Ok(Ok(s)) => s,
-                        Ok(Err(e)) => {
-                            me.emit(
-                                generation,
-                                UsbForwardState::Failed,
-                                Some(format!("连接本机 USB/IP 服务（127.0.0.1:{USBIP_PORT}）失败：{e}")),
-                            );
-                            return;
-                        }
-                        Err(_) => {
-                            me.emit(
-                                generation,
-                                UsbForwardState::Failed,
-                                Some(format!("连接本机 USB/IP 服务（127.0.0.1:{USBIP_PORT}）超时")),
-                            );
-                            return;
-                        }
-                    };
-                    if me.is_current(generation) {
-                        me.install_socket(stream, generation);
-                    }
+                let b = busid.clone();
+                let task = self.rt.spawn(async move {
+                    me.start_local_export(generation, b).await;
                 });
+                let mut m = self.inner.lock().unwrap();
+                if m.generation == generation {
+                    m.start_task = Some(task.abort_handle());
+                } else {
+                    task.abort();
+                }
             }
             UsbDirection::RemoteToLocal => {
                 // 等远程导出端连上它自己的 USB/IP 服务（HostMsg::UsbState ready）后，再在本机 attach
             }
             UsbDirection::Unknown(_) => {
-                self.emit(
-                    generation,
-                    UsbForwardState::Failed,
-                    Some("不支持的 USB 重定向方向".into()),
-                );
+                self.fail_now(generation, "不支持的 USB 重定向方向".into());
             }
+        }
+    }
+
+    /// 本地导出：共享本机 USB 设备，连接本机 usbipd 服务并等远程把设备接进去。
+    async fn start_local_export(self: Arc<Self>, generation: u32, busid: String) {
+        info!("usb: bind local device {busid}");
+        let b = busid.clone();
+        let bound = tokio::task::spawn_blocking(move || run_bind(&b)).await;
+        match bound {
+            Ok(Ok(())) => {
+                let still = {
+                    let mut m = self.inner.lock().unwrap();
+                    if m.generation == generation {
+                        m.bound_local = true;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if !still {
+                    let _ = tokio::task::spawn_blocking(move || run_unbind(&busid)).await;
+                    return;
+                }
+            }
+            Ok(Err(e)) => {
+                warn!("usb: bind failed: {e}");
+                self.fail_now(generation, e);
+                return;
+            }
+            Err(e) => {
+                self.fail_now(generation, e.to_string());
+                return;
+            }
+        }
+        let stream = match tokio::time::timeout(
+            CONNECT_TIMEOUT,
+            TcpStream::connect(("127.0.0.1", USBIP_PORT)),
+        )
+        .await
+        {
+            Ok(Ok(s)) => s,
+            Ok(Err(e)) => {
+                self.fail_now(
+                    generation,
+                    format!("连接本机 USB/IP 服务（127.0.0.1:{USBIP_PORT}）失败：{e}"),
+                );
+                return;
+            }
+            Err(_) => {
+                self.fail_now(
+                    generation,
+                    format!("连接本机 USB/IP 服务（127.0.0.1:{USBIP_PORT}）超时"),
+                );
+                return;
+            }
+        };
+        if self.is_current(generation) && self.install_bridge(stream, generation) {
+            self.mark_local_ready(generation);
         }
     }
 
@@ -456,10 +533,12 @@ impl ControllerUsb {
         m.generation == generation && m.direction.is_some()
     }
 
-    fn install_socket(self: &Arc<Self>, stream: TcpStream, generation: u32) {
+    /// 本端 TCP socket 已经接好，可以开始转发；返回 false 表示连接已取消或已被新 generation 取代。
+    fn install_bridge(self: &Arc<Self>, stream: TcpStream, generation: u32) -> bool {
         let (mut rd, mut wr) = stream.into_split();
         let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
         let bulk_tx = self.bulk_tx.clone();
+        let me = self.clone();
         let task = self.rt.spawn(async move {
             let mut buf = vec![0u8; CHUNK];
             loop {
@@ -487,19 +566,84 @@ impl ControllerUsb {
                     }
                 }
             }
+            me.bridge_closed(generation);
         });
         let mut m = self.inner.lock().unwrap();
-        if m.generation != generation {
+        if m.generation != generation || m.direction.is_none() {
             task.abort();
-            return;
+            return false;
         }
         if let Some(old) = m.task.replace(task.abort_handle()) {
             old.abort();
         }
         m.tx = Some(tx);
         m.attaching = false;
-        drop(m);
-        self.emit(generation, UsbForwardState::Ready, None);
+        true
+    }
+
+    fn mark_local_ready(&self, generation: u32) {
+        let ready = {
+            let mut m = self.inner.lock().unwrap();
+            if m.generation != generation || m.direction.is_none() {
+                false
+            } else {
+                m.local_ready = true;
+                m.host_ready && m.tx.is_some()
+            }
+        };
+        if ready {
+            self.emit(generation, UsbForwardState::Ready, None);
+        }
+    }
+
+    fn fail_now(&self, generation: u32, detail: String) {
+        let emit = {
+            let mut m = self.inner.lock().unwrap();
+            if m.generation != generation {
+                false
+            } else {
+                if let Some(t) = m.task.take() {
+                    t.abort();
+                }
+                m.start_task = None;
+                m.tx = None;
+                m.attaching = false;
+                m.local_ready = false;
+                m.host_ready = false;
+                m.generation = 0;
+                m.direction = None;
+                true
+            }
+        };
+        if emit {
+            self.emit(generation, UsbForwardState::Failed, Some(detail));
+        }
+    }
+
+    fn bridge_closed(&self, generation: u32) {
+        let emit = {
+            let mut m = self.inner.lock().unwrap();
+            if m.generation != generation {
+                false
+            } else {
+                m.generation = 0;
+                m.direction = None;
+                m.tx = None;
+                m.task = None;
+                m.start_task = None;
+                m.attaching = false;
+                m.local_ready = false;
+                m.host_ready = false;
+                true
+            }
+        };
+        if emit {
+            self.emit(
+                generation,
+                UsbForwardState::Failed,
+                Some("USB 设备连接已断开".into()),
+            );
+        }
     }
 
     /// 远程端报告的隧道状态（在会话读循环里调用）。
@@ -509,103 +653,148 @@ impl ControllerUsb {
         state: UsbForwardState,
         detail: Option<String>,
     ) {
-        let (direction, busid, spawn_attach) = {
+        let (direction, spawn_attach, emit) = {
             let mut m = self.inner.lock().unwrap();
             if m.generation != generation || m.direction.is_none() {
                 return;
             }
-            let direction = m.direction;
-            let mut spawn_attach = false;
-            if state == UsbForwardState::Ready {
-                if direction == Some(UsbDirection::RemoteToLocal) && !m.attaching && m.tx.is_none() {
-                    m.attaching = true;
-                    spawn_attach = true;
+            let direction = m.direction.unwrap();
+            match state {
+                UsbForwardState::Starting => {
+                    (direction, false, Some((UsbForwardState::Starting, detail)))
                 }
-                if direction == Some(UsbDirection::LocalToRemote) || m.tx.is_some() {
-                    // 本地已经连好，远程也接好了：真正就绪
-                }
-            } else if state == UsbForwardState::Failed {
-                if let Some(t) = m.task.take() {
-                    t.abort();
-                }
-                m.tx = None;
-                m.attaching = false;
-            }
-            (direction, m.busid.clone(), spawn_attach)
-        };
-        if spawn_attach && direction == Some(UsbDirection::RemoteToLocal) {
-            let me = self.clone();
-            self.rt.spawn(async move {
-                let listener = match TcpListener::bind(("127.0.0.1", 0)).await {
-                    Ok(l) => l,
-                    Err(e) => {
-                        me.emit(
-                            generation,
-                            UsbForwardState::Failed,
-                            Some(format!("本机监听 USB/IP 端口失败：{e}")),
-                        );
-                        return;
-                    }
-                };
-                let Ok(port) = listener.local_addr().map(|a| a.port()) else {
-                    me.emit(generation, UsbForwardState::Failed, Some("取不到本机监听端口".into()));
-                    return;
-                };
-                let (cli_tx, mut cli_rx) = tokio::sync::oneshot::channel();
-                let b = busid.clone();
-                tokio::task::spawn_blocking(move || {
-                    let _ = cli_tx.send(run_attach(port, &b));
-                });
-                let accept = tokio::time::timeout(ATTACH_TIMEOUT, listener.accept());
-                tokio::pin!(accept);
-                let mut cli_done = false;
-                let stream = loop {
-                    tokio::select! {
-                        r = &mut accept => {
-                            match r {
-                                Ok(Ok((s, _))) => break Some(s),
-                                Ok(Err(e)) => {
-                                    me.emit(generation, UsbForwardState::Failed, Some(format!("接受 USB/IP 连接失败：{e}")));
-                                    return;
-                                }
-                                Err(_) => {
-                                    me.emit(generation, UsbForwardState::Failed, Some("等待 USB 设备接入超时".into()));
-                                    return;
-                                }
-                            }
+                UsbForwardState::Ready => {
+                    m.host_ready = true;
+                    if direction == UsbDirection::RemoteToLocal {
+                        let go = !m.attaching && m.tx.is_none() && !m.local_ready;
+                        if go {
+                            m.attaching = true;
                         }
-                        r = &mut cli_rx, if !cli_done => {
-                            cli_done = true;
-                            match r {
-                                Ok(Ok(())) => {}
-                                Ok(Err(e)) => {
-                                    me.emit(generation, UsbForwardState::Failed, Some(e));
-                                    return;
-                                }
-                                Err(_) => {}
-                            }
-                        }
-                    }
-                };
-                if let Some(s) = stream {
-                    if me.is_current(generation) {
-                        me.install_socket(s, generation);
+                        (direction, go, None)
                     } else {
-                        drop(s);
+                        let ready = m.local_ready && m.tx.is_some();
+                        (
+                            direction,
+                            false,
+                            Some(if ready {
+                                (UsbForwardState::Ready, None)
+                            } else {
+                                (UsbForwardState::Starting, None)
+                            }),
+                        )
                     }
                 }
-            });
-        } else if state == UsbForwardState::Failed
-            || state == UsbForwardState::Stopped
-            || (state == UsbForwardState::Ready && direction == Some(UsbDirection::LocalToRemote))
-        {
-            if state != UsbForwardState::Ready || detail.is_some() {
-                self.emit(generation, state, detail);
-            } else {
-                self.emit(generation, state, detail);
+                UsbForwardState::Failed | UsbForwardState::Stopped => {
+                    if let Some(t) = m.task.take() {
+                        t.abort();
+                    }
+                    m.tx = None;
+                    m.attaching = false;
+                    m.local_ready = false;
+                    m.host_ready = false;
+                    m.generation = 0;
+                    m.direction = None;
+                    let out_state = if state == UsbForwardState::Stopped {
+                        UsbForwardState::Stopped
+                    } else {
+                        UsbForwardState::Failed
+                    };
+                    (direction, false, Some((out_state, detail)))
+                }
+                _ => (direction, false, Some((state, detail))),
             }
-        } else {
+        };
+        if spawn_attach && direction == UsbDirection::RemoteToLocal {
+            let busid = self.inner.lock().unwrap().busid.clone();
+            let me = self.clone();
+            let task = self.rt.spawn(async move {
+                me.run_local_attach(generation, busid).await;
+            });
+            let mut m = self.inner.lock().unwrap();
+            if m.generation == generation {
+                m.start_task = Some(task.abort_handle());
+            } else {
+                task.abort();
+            }
+        }
+        if let Some((state, detail)) = emit {
             self.emit(generation, state, detail);
+        }
+    }
+
+    /// 远程已经共享它的设备：在本机起临时端口让 usbip.exe attach 进来，并把 TCP 桥接到 Airhand。
+    async fn run_local_attach(self: Arc<Self>, generation: u32, busid: String) {
+        let result: Result<(), String> = tokio::time::timeout(ATTACH_TIMEOUT, async {
+            let listener = TcpListener::bind(("127.0.0.1", 0))
+                .await
+                .map_err(|e| format!("本机监听 USB/IP 端口失败：{e}"))?;
+            let port = listener
+                .local_addr()
+                .map(|a| a.port())
+                .map_err(|_| "取不到本机监听端口".to_string())?;
+            let (cli_tx, mut cli_rx) = tokio::sync::oneshot::channel();
+            let b = busid.clone();
+            tokio::task::spawn_blocking(move || {
+                let _ = cli_tx.send(run_attach(port, &b));
+            });
+            let accept = listener.accept();
+            tokio::pin!(accept);
+            let mut cli_done = false;
+            let mut cli_ok = false;
+            let mut bridged = false;
+            loop {
+                if bridged && cli_ok {
+                    return Ok(());
+                }
+                tokio::select! {
+                    r = &mut accept, if !bridged => {
+                        match r {
+                            Ok((s, _)) => {
+                                if !self.is_current(generation) {
+                                    return Err("已取消".into());
+                                }
+                                if !self.install_bridge(s, generation) {
+                                    return Err("已取消".into());
+                                }
+                                bridged = true;
+                                if cli_ok {
+                                    return Ok(());
+                                }
+                            }
+                            Err(e) => return Err(format!("接受 USB/IP 连接失败：{e}")),
+                        }
+                    }
+                    r = &mut cli_rx, if !cli_done => {
+                        cli_done = true;
+                        match r {
+                            Ok(Ok(())) => {
+                                cli_ok = true;
+                                if bridged {
+                                    return Ok(());
+                                }
+                            }
+                            Ok(Err(e)) => return Err(e),
+                            Err(_) => return Err("usbip attach 意外退出".into()),
+                        }
+                    }
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| Err("等待 USB 设备接入超时".into()));
+        match result {
+            Ok(()) => {
+                info!("usb: local attach ready ({busid})");
+                if self.is_current(generation) {
+                    self.mark_local_ready(generation);
+                }
+            }
+            Err(e) => {
+                if e != "已取消" {
+                    warn!("usb: local attach failed: {e}");
+                    self.fail_now(generation, e);
+                }
+            }
         }
     }
 
@@ -625,18 +814,24 @@ impl ControllerUsb {
 
     /// 停止重定向。`emit` 为真时给界面发 stopped。
     pub fn stop(&self, emit: bool) {
-        let (generation, task, bound, busid) = {
+        let (generation, task, start_task, bound, busid) = {
             let mut m = self.inner.lock().unwrap();
             let generation = m.generation;
             m.generation = 0;
             m.direction = None;
             m.tx = None;
             m.attaching = false;
+            m.local_ready = false;
+            m.host_ready = false;
             let task = m.task.take();
+            let start_task = m.start_task.take();
             let bound = std::mem::replace(&mut m.bound_local, false);
-            (generation, task, bound, m.busid.clone())
+            (generation, task, start_task, bound, m.busid.clone())
         };
         if let Some(t) = task {
+            t.abort();
+        }
+        if let Some(t) = start_task {
             t.abort();
         }
         if bound && !busid.is_empty() {
@@ -664,6 +859,7 @@ struct HostInner {
     generation: u32,
     tx: Option<mpsc::UnboundedSender<Vec<u8>>>,
     task: Option<AbortHandle>,
+    start_task: Option<AbortHandle>,
     bound_busid: Option<String>,
 }
 
@@ -681,6 +877,7 @@ impl HostUsb {
                 generation: 0,
                 tx: None,
                 task: None,
+                start_task: None,
                 bound_busid: None,
             }),
             out,
@@ -716,6 +913,30 @@ impl HostUsb {
         });
     }
 
+    fn is_current(&self, generation: u32) -> bool {
+        self.inner.lock().unwrap().generation == generation
+    }
+
+    fn fail_now(&self, generation: u32, detail: String) {
+        let emit = {
+            let mut m = self.inner.lock().unwrap();
+            if m.generation != generation {
+                false
+            } else {
+                if let Some(t) = m.task.take() {
+                    t.abort();
+                }
+                m.start_task = None;
+                m.tx = None;
+                m.generation = 0;
+                true
+            }
+        };
+        if emit {
+            self.emit(generation, UsbForwardState::Failed, Some(detail));
+        }
+    }
+
     pub fn start(self: &Arc<Self>, generation: u32, direction: UsbDirection, busid: String) {
         if generation == 0 {
             self.stop(true);
@@ -723,129 +944,177 @@ impl HostUsb {
         }
         self.stop(false);
         self.inner.lock().unwrap().generation = generation;
+        self.emit(generation, UsbForwardState::Starting, None);
+        if !cfg!(windows) {
+            self.fail_now(
+                generation,
+                "USB 重定向目前只支持 Windows 桌面版".into(),
+            );
+            return;
+        }
         let me = self.clone();
-        self.rt.spawn(async move {
-            if !cfg!(windows) {
-                me.emit(
+        let task = match direction {
+            UsbDirection::LocalToRemote => {
+                let b = busid.clone();
+                self.rt.spawn(async move {
+                    me.accept_attach(generation, b).await;
+                })
+            }
+            UsbDirection::RemoteToLocal => {
+                let b = busid.clone();
+                self.rt.spawn(async move {
+                    me.export_local(generation, b).await;
+                })
+            }
+            UsbDirection::Unknown(_) => {
+                self.fail_now(generation, "不支持的 USB 重定向方向".into());
+                return;
+            }
+        };
+        let mut m = self.inner.lock().unwrap();
+        if m.generation == generation {
+            m.start_task = Some(task.abort_handle());
+        } else {
+            task.abort();
+        }
+    }
+
+    /// 控制端导出它的设备：远程起临时端口让 usbip.exe attach，把设备的 USB 流量接过 Airhand 隧道。
+    async fn accept_attach(self: Arc<Self>, generation: u32, busid: String) {
+        let result: Result<(), String> = tokio::time::timeout(ATTACH_TIMEOUT, async {
+            let listener = TcpListener::bind(("127.0.0.1", 0))
+                .await
+                .map_err(|e| format!("远程监听 USB/IP 端口失败：{e}"))?;
+            let port = listener
+                .local_addr()
+                .map(|a| a.port())
+                .map_err(|_| "取不到远程监听端口".to_string())?;
+            let (cli_tx, mut cli_rx) = tokio::sync::oneshot::channel();
+            let b = busid.clone();
+            tokio::task::spawn_blocking(move || {
+                let _ = cli_tx.send(run_attach(port, &b));
+            });
+            let accept = listener.accept();
+            tokio::pin!(accept);
+            let mut cli_done = false;
+            let mut cli_ok = false;
+            let mut bridged = false;
+            loop {
+                if bridged && cli_ok {
+                    return Ok(());
+                }
+                tokio::select! {
+                    r = &mut accept, if !bridged => {
+                        match r {
+                            Ok((s, _)) => {
+                                if !self.is_current(generation) {
+                                    return Err("已取消".into());
+                                }
+                                if !self.install_bridge(s, generation) {
+                                    return Err("已取消".into());
+                                }
+                                bridged = true;
+                                if cli_ok {
+                                    return Ok(());
+                                }
+                            }
+                            Err(e) => return Err(format!("接受 USB/IP 连接失败：{e}")),
+                        }
+                    }
+                    r = &mut cli_rx, if !cli_done => {
+                        cli_done = true;
+                        match r {
+                            Ok(Ok(())) => {
+                                cli_ok = true;
+                                if bridged {
+                                    return Ok(());
+                                }
+                            }
+                            Ok(Err(e)) => return Err(e),
+                            Err(_) => return Err("usbip attach 意外退出".into()),
+                        }
+                    }
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| Err("等待 USB 设备接入超时".into()));
+        match result {
+            Ok(()) => {
+                info!("usb: remote attach ready ({busid})");
+                if self.is_current(generation) {
+                    self.emit(generation, UsbForwardState::Ready, None);
+                }
+            }
+            Err(e) => {
+                if e != "已取消" {
+                    warn!("usb: remote attach failed: {e}");
+                    self.fail_now(generation, e);
+                }
+            }
+        }
+    }
+
+    /// 远程导出本机 USB 设备：共享并连接本机 usbipd，等控制端来 attach。
+    async fn export_local(self: Arc<Self>, generation: u32, busid: String) {
+        info!("usb: bind remote device {busid}");
+        let b = busid.clone();
+        let bound = tokio::task::spawn_blocking(move || run_bind(&b)).await;
+        match bound {
+            Ok(Ok(())) => {
+                let still = {
+                    let mut m = self.inner.lock().unwrap();
+                    if m.generation == generation {
+                        m.bound_busid = Some(busid.clone());
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if !still {
+                    let _ = tokio::task::spawn_blocking(move || run_unbind(&busid)).await;
+                    return;
+                }
+            }
+            Ok(Err(e)) => {
+                warn!("usb: remote bind failed: {e}");
+                self.fail_now(generation, e);
+                return;
+            }
+            Err(e) => {
+                self.fail_now(generation, e.to_string());
+                return;
+            }
+        }
+        let stream = match tokio::time::timeout(
+            CONNECT_TIMEOUT,
+            TcpStream::connect(("127.0.0.1", USBIP_PORT)),
+        )
+        .await
+        {
+            Ok(Ok(s)) => s,
+            Ok(Err(e)) => {
+                self.fail_now(generation, format!("连接远程 USB/IP 服务失败：{e}"));
+                return;
+            }
+            Err(_) => {
+                self.fail_now(
                     generation,
-                    UsbForwardState::Failed,
-                    Some("USB 重定向目前只支持 Windows 桌面版".into()),
+                    format!("连接远程 USB/IP 服务（127.0.0.1:{USBIP_PORT}）超时"),
                 );
                 return;
             }
-            me.emit(generation, UsbForwardState::Starting, None);
-            match direction {
-                UsbDirection::LocalToRemote => {
-                    // 控制端已经导出本机（控制端）设备；这里只负责在远程把设备 attach 进来
-                    let listener = match TcpListener::bind(("127.0.0.1", 0)).await {
-                        Ok(l) => l,
-                        Err(e) => {
-                            me.emit(
-                                generation,
-                                UsbForwardState::Failed,
-                                Some(format!("远程监听 USB/IP 端口失败：{e}")),
-                            );
-                            return;
-                        }
-                    };
-                    let Ok(port) = listener.local_addr().map(|a| a.port()) else {
-                        me.emit(generation, UsbForwardState::Failed, Some("取不到远程监听端口".into()));
-                        return;
-                    };
-                    let (cli_tx, mut cli_rx) = tokio::sync::oneshot::channel();
-                    let b = busid.clone();
-                    tokio::task::spawn_blocking(move || {
-                        let _ = cli_tx.send(run_attach(port, &b));
-                    });
-                    let accept = tokio::time::timeout(ATTACH_TIMEOUT, listener.accept());
-                    tokio::pin!(accept);
-                    let mut cli_done = false;
-                    let stream = loop {
-                        tokio::select! {
-                            r = &mut accept => match r {
-                                Ok(Ok((s, _))) => break s,
-                                Ok(Err(e)) => {
-                                    me.emit(generation, UsbForwardState::Failed, Some(format!("接受 USB/IP 连接失败：{e}")));
-                                    return;
-                                }
-                                Err(_) => {
-                                    me.emit(generation, UsbForwardState::Failed, Some("等待 USB 设备接入超时".into()));
-                                    return;
-                                }
-                            },
-                            r = &mut cli_rx, if !cli_done => {
-                                cli_done = true;
-                                match r {
-                                    Ok(Ok(())) => {}
-                                    Ok(Err(e)) => {
-                                        me.emit(generation, UsbForwardState::Failed, Some(e));
-                                        return;
-                                    }
-                                    Err(_) => {}
-                                }
-                            }
-                        }
-                    };
-                    me.install_socket(stream, generation);
-                }
-                UsbDirection::RemoteToLocal => {
-                    // 这里要导出远程电脑上的物理 USB 设备
-                    let b = busid.clone();
-                    let bound = tokio::task::spawn_blocking(move || run_bind(&b)).await;
-                    match bound {
-                        Ok(Ok(())) => {
-                            me.inner.lock().unwrap().bound_busid = Some(busid.clone());
-                        }
-                        Ok(Err(e)) => {
-                            me.emit(generation, UsbForwardState::Failed, Some(e));
-                            return;
-                        }
-                        Err(e) => {
-                            me.emit(generation, UsbForwardState::Failed, Some(e.to_string()));
-                            return;
-                        }
-                    }
-                    let stream = match tokio::time::timeout(
-                        CONNECT_TIMEOUT,
-                        TcpStream::connect(("127.0.0.1", USBIP_PORT)),
-                    )
-                    .await
-                    {
-                        Ok(Ok(s)) => s,
-                        Ok(Err(e)) => {
-                            me.emit(
-                                generation,
-                                UsbForwardState::Failed,
-                                Some(format!("连接远程 USB/IP 服务失败：{e}")),
-                            );
-                            return;
-                        }
-                        Err(_) => {
-                            me.emit(
-                                generation,
-                                UsbForwardState::Failed,
-                                Some(format!("连接远程 USB/IP 服务（127.0.0.1:{USBIP_PORT}）超时")),
-                            );
-                            return;
-                        }
-                    };
-                    me.install_socket(stream, generation);
-                }
-                UsbDirection::Unknown(_) => {
-                    me.emit(
-                        generation,
-                        UsbForwardState::Failed,
-                        Some("不支持的 USB 重定向方向".into()),
-                    );
-                }
-            }
-        });
+        };
+        if self.is_current(generation) && self.install_bridge(stream, generation) {
+            self.emit(generation, UsbForwardState::Ready, None);
+        }
     }
 
-    fn install_socket(self: &Arc<Self>, stream: TcpStream, generation: u32) {
+    fn install_bridge(self: &Arc<Self>, stream: TcpStream, generation: u32) -> bool {
         let (mut rd, mut wr) = stream.into_split();
         let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
         let out = self.out.clone();
+        let me = self.clone();
         let task = self.rt.spawn(async move {
             let mut buf = vec![0u8; CHUNK];
             loop {
@@ -872,18 +1141,40 @@ impl HostUsb {
                     }
                 }
             }
+            me.bridge_closed(generation);
         });
         let mut m = self.inner.lock().unwrap();
         if m.generation != generation {
             task.abort();
-            return;
+            return false;
         }
         if let Some(old) = m.task.replace(task.abort_handle()) {
             old.abort();
         }
         m.tx = Some(tx);
-        drop(m);
-        self.emit(generation, UsbForwardState::Ready, None);
+        true
+    }
+
+    fn bridge_closed(&self, generation: u32) {
+        let emit = {
+            let mut m = self.inner.lock().unwrap();
+            if m.generation != generation {
+                false
+            } else {
+                m.generation = 0;
+                m.tx = None;
+                m.task = None;
+                m.start_task = None;
+                true
+            }
+        };
+        if emit {
+            self.emit(
+                generation,
+                UsbForwardState::Failed,
+                Some("USB 设备连接已断开".into()),
+            );
+        }
     }
 
     pub fn data(&self, generation: u32, data: Vec<u8>) {
@@ -900,16 +1191,20 @@ impl HostUsb {
     }
 
     pub fn stop(&self, emit: bool) {
-        let (generation, task, bound) = {
+        let (generation, task, start_task, bound) = {
             let mut m = self.inner.lock().unwrap();
             let generation = m.generation;
             m.generation = 0;
             m.tx = None;
             let task = m.task.take();
+            let start_task = m.start_task.take();
             let bound = m.bound_busid.take();
-            (generation, task, bound)
+            (generation, task, start_task, bound)
         };
         if let Some(t) = task {
+            t.abort();
+        }
+        if let Some(t) = start_task {
             t.abort();
         }
         if let Some(busid) = bound {
