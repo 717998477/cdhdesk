@@ -352,7 +352,13 @@ fn run_attach(port: u16, busid: &str) -> Result<(), String> {
     };
     // -t 是 usbip.exe 的顶层选项，要写在子命令前面；--once 避免连不上时一直重试
     info!("usb: usbip attach {busid} on local port {port}");
-    crate::trace::line("usb", format!("usbip attach {busid} on local port {port}: start"));
+    crate::trace::line(
+        "usb",
+        format!(
+            "usbip attach {busid} on local port {port}: start ({})",
+            tool.display()
+        ),
+    );
     let r = command(&tool)
         .arg("-t")
         .arg(port.to_string())
@@ -601,6 +607,10 @@ impl ControllerUsb {
                         match r {
                             Ok(0) | Err(_) => break,
                             Ok(n) => {
+                                crate::trace::line(
+                                    "usb",
+                                    format!("controller gen {generation} usbipd -> host {n}B"),
+                                );
                                 let bytes = encode_controller_data(generation, &buf[..n]);
                                 if bulk_tx.send(bytes).await.is_err() {
                                     break;
@@ -611,6 +621,10 @@ impl ControllerUsb {
                     d = rx.recv() => {
                         match d {
                             Some(d) => {
+                                crate::trace::line(
+                                    "usb",
+                                    format!("controller gen {generation} host -> usbipd {}B", d.len()),
+                                );
                                 if wr.write_all(&d).await.is_err() {
                                     break;
                                 }
@@ -797,6 +811,10 @@ impl ControllerUsb {
                     r = &mut accept, if !bridged => {
                         match r {
                             Ok((s, _)) => {
+                                crate::trace::line(
+                                    "usb",
+                                    format!("controller gen {generation} local usbip connected to listener"),
+                                );
                                 if !self.is_current(generation) {
                                     return Err("已取消".into());
                                 }
@@ -847,10 +865,21 @@ impl ControllerUsb {
 
     /// 会话读循环收到远程隧道数据：交给本机 TCP 写任务（不阻塞读循环）。
     pub fn host_data(&self, generation: u32, data: Vec<u8>) {
-        let tx = {
+        let (tx, has) = {
             let m = self.inner.lock().unwrap();
-            m.get(&generation).and_then(|t| t.tx.clone())
+            match m.get(&generation) {
+                Some(t) => (t.tx.clone(), true),
+                None => (None, false),
+            }
         };
+        crate::trace::line(
+            "usb",
+            format!(
+                "controller gen {generation} rx data {}B tunnel={has} bridge={}",
+                data.len(),
+                tx.is_some()
+            ),
+        );
         if let Some(tx) = tx {
             let _ = tx.send(data);
         }
@@ -1084,6 +1113,10 @@ impl HostUsb {
                     r = &mut accept, if !bridged => {
                         match r {
                             Ok((s, _)) => {
+                                crate::trace::line(
+                                    "usb",
+                                    format!("host gen {generation} usbip connected to listener"),
+                                );
                                 if !self.is_current(generation) {
                                     return Err("已取消".into());
                                 }
@@ -1190,6 +1223,10 @@ impl HostUsb {
                         match r {
                             Ok(0) | Err(_) => break,
                             Ok(n) => {
+                                crate::trace::line(
+                                    "usb",
+                                    format!("host gen {generation} usbip -> controller {n}B"),
+                                );
                                 if !send_host_data(&out, generation, &buf[..n]).await {
                                     break;
                                 }
@@ -1199,6 +1236,10 @@ impl HostUsb {
                     d = rx.recv() => {
                         match d {
                             Some(d) => {
+                                crate::trace::line(
+                                    "usb",
+                                    format!("host gen {generation} controller -> usbip {}B", d.len()),
+                                );
                                 if wr.write_all(&d).await.is_err() {
                                     break;
                                 }
@@ -1240,10 +1281,21 @@ impl HostUsb {
     }
 
     pub fn data(&self, generation: u32, data: Vec<u8>) {
-        let tx = {
+        let (tx, has) = {
             let m = self.inner.lock().unwrap();
-            m.get(&generation).and_then(|t| t.tx.clone())
+            match m.get(&generation) {
+                Some(t) => (t.tx.clone(), true),
+                None => (None, false),
+            }
         };
+        crate::trace::line(
+            "usb",
+            format!(
+                "host gen {generation} rx data {}B tunnel={has} bridge={}",
+                data.len(),
+                tx.is_some()
+            ),
+        );
         if let Some(tx) = tx {
             let _ = tx.send(data);
         }
