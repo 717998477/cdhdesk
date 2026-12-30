@@ -154,29 +154,31 @@ pub fn parse_usbipd_list(text: &str) -> Vec<UsbDevice> {
         let Some((vid, pid)) = parse_vid_pid(tokens[1]) else {
             continue;
         };
-        let mut end = tokens.len();
-        let mut bound = false;
-        let lower_last = tokens[end - 1].to_ascii_lowercase();
-        if lower_last == "shared" || lower_last == "attached" || lower_last == "forced" {
-            bound = lower_last == "shared" || lower_last == "forced";
-            end -= 1;
-            if end >= 3 && tokens[end - 1].eq_ignore_ascii_case("not") {
-                bound = false;
-                end -= 1;
-            } else if end >= 3 && tokens[end - 1].eq_ignore_ascii_case("shared") && lower_last == "forced" {
-                bound = true;
-                end -= 1;
+        // 状态在行尾，可能是 "Not shared"、"Shared"、"Attached" 或
+        // "Shared (forced)"（括号和逗号都出现过，不能只比较最后一个词）
+        let clean = |t: &str| {
+            t.trim_matches(|c: char| c == '(' || c == ')' || c == ',' || c == ':')
+                .to_ascii_lowercase()
+        };
+        let mut state_start = tokens.len();
+        while state_start > 2 {
+            let w = clean(tokens[state_start - 1]);
+            if matches!(w.as_str(), "shared" | "not" | "attached" | "forced") {
+                state_start -= 1;
+            } else {
+                break;
             }
-        } else if end >= 4
-            && tokens[end - 2].eq_ignore_ascii_case("not")
-            && tokens[end - 1].eq_ignore_ascii_case("shared")
-        {
-            bound = false;
-            end -= 2;
-        } else if lower_last == "shared," || lower_last == "shared:" {
-            bound = true;
-            end -= 1;
         }
+        let state = tokens[state_start..]
+            .iter()
+            .map(|t| clean(t))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let bound = !state.is_empty()
+            && (state.contains("shared") || state == "forced" || state == "shared forced")
+            && !state.contains("not shared")
+            && !state.contains("attached");
+        let end = if state.is_empty() { tokens.len() } else { state_start };
         let name = if end > 2 {
             tokens[2..end].join(" ")
         } else {
@@ -235,8 +237,13 @@ fn run_bind(busid: &str) -> Result<(), String> {
         })
         .unwrap_or(false);
     if already {
-        crate::trace::line("usb", format!("bind {busid}: already shared"));
-        return Ok(());
+        // 之前失败/旧版本留下的共享状态可能没把 VBoxUSB 驱动装到这台设备上，
+        // 直接复用会导致首次导入报 "Device in error state."。先解除再重新共享，
+        // 让 usbipd 重新走一遍绑定流程。
+        crate::trace::line("usb", format!("bind {busid}: already shared, rebinding"));
+        let _ = command(&tool)
+            .args(["unbind", "--busid", busid])
+            .output();
     }
     crate::trace::line("usb", format!("bind {busid}: running usbipd bind"));
     let mut r = command(&tool)
