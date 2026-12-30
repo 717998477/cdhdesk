@@ -345,6 +345,9 @@ class RemoteSession(
 
     fun closeCamera() = camera.stop()
 
+    /** 切换前置/后置摄像头；正在共享时原地切换采集镜头。 */
+    fun setCameraFront(front: Boolean) = camera.setFront(front)
+
     fun cameraPermissionDenied() = camera.failDenied()
 
     private val sender = InputSender { events -> if (!viewOnly) command { Commands.input(it, events) } }

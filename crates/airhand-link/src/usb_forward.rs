@@ -235,8 +235,10 @@ fn run_bind(busid: &str) -> Result<(), String> {
         })
         .unwrap_or(false);
     if already {
+        crate::trace::line("usb", format!("bind {busid}: already shared"));
         return Ok(());
     }
+    crate::trace::line("usb", format!("bind {busid}: running usbipd bind"));
     let mut r = command(&tool)
         .args(["bind", "--busid", busid])
         .output()
@@ -288,6 +290,31 @@ fn run_bind(busid: &str) -> Result<(), String> {
     Err(format!("共享 USB 设备 {busid} 失败：{text}"))
 }
 
+async fn connect_usbipd() -> Result<TcpStream, String> {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+    // 移动云电脑/穿云（ZTEUsbIpSvc）等虚拟桌面客户端也会监听 IPv4 的 3240 端口。Windows 上
+    // usbipd-win 遇到这种情况只绑在 IPv6 的 [::]:3240，如果还连 127.0.0.1:3240 就会连到别的
+    // USB/IP 服务，对方没有我们的设备，远程 attach 永远报 Device not available。所以先试 IPv6
+    // 回环 ::1，再退回 IPv4 127.0.0.1（没有冲突或系统禁用 IPv6 时用得上）。
+    let candidates = [IpAddr::V6(Ipv6Addr::LOCALHOST), IpAddr::V4(Ipv4Addr::LOCALHOST)];
+    let mut errors = Vec::new();
+    for ip in candidates {
+        let addr = SocketAddr::new(ip, USBIP_PORT);
+        match tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addr)).await {
+            Ok(Ok(s)) => {
+                crate::trace::line("usb", format!("connected to usbipd via {addr}"));
+                return Ok(s);
+            }
+            Ok(Err(e)) => errors.push(format!("{addr} {e}")),
+            Err(_) => errors.push(format!("{addr} 超时")),
+        }
+    }
+    Err(format!(
+        "连接本机 USB/IP 服务（usbipd-win）失败：{}。如果这台电脑装了移动云电脑/穿云等自带 USB 重定向的软件，它可能占用了 3240 端口；请退出该软件后重试",
+        errors.join("；")
+    ))
+}
+
 fn run_bind_elevated(tool: &std::path::Path, busid: &str) -> Result<(), String> {
     let tool_s = tool.display().to_string().replace('\'', "''");
     let busid_s = busid.replace('\'', "''");
@@ -325,17 +352,23 @@ fn run_attach(port: u16, busid: &str) -> Result<(), String> {
     };
     // -t 是 usbip.exe 的顶层选项，要写在子命令前面；--once 避免连不上时一直重试
     info!("usb: usbip attach {busid} on local port {port}");
+    crate::trace::line("usb", format!("usbip attach {busid} on local port {port}: start"));
     let r = command(&tool)
         .arg("-t")
         .arg(port.to_string())
         .args(["attach", "-r", "127.0.0.1", "-b", busid, "--once"])
         .output()
-        .map_err(|e| format!("无法运行 usbip：{e}"))?;
+        .map_err(|e| {
+            crate::trace::line("usb", format!("usbip attach {busid}: spawn failed: {e}"));
+            format!("无法运行 usbip：{e}")
+        })?;
     if r.status.success() {
+        crate::trace::line("usb", format!("usbip attach {busid}: ok"));
         info!("usb: usbip attach {busid} ok");
         Ok(())
     } else {
         let msg = output_text(&r);
+        crate::trace::line("usb", format!("usbip attach {busid}: failed: {msg}"));
         warn!("usb: usbip attach {busid} failed: {msg}");
         Err(format!("接入 USB 设备 {busid} 失败：{msg}"))
     }
@@ -501,25 +534,10 @@ impl ControllerUsb {
                 return;
             }
         }
-        let stream = match tokio::time::timeout(
-            CONNECT_TIMEOUT,
-            TcpStream::connect(("127.0.0.1", USBIP_PORT)),
-        )
-        .await
-        {
-            Ok(Ok(s)) => s,
-            Ok(Err(e)) => {
-                self.fail_now(
-                    generation,
-                    format!("连接本机 USB/IP 服务（127.0.0.1:{USBIP_PORT}）失败：{e}"),
-                );
-                return;
-            }
-            Err(_) => {
-                self.fail_now(
-                    generation,
-                    format!("连接本机 USB/IP 服务（127.0.0.1:{USBIP_PORT}）超时"),
-                );
+        let stream = match connect_usbipd().await {
+            Ok(s) => s,
+            Err(e) => {
+                self.fail_now(generation, e);
                 return;
             }
         };
@@ -616,6 +634,7 @@ impl ControllerUsb {
             }
         };
         if emit {
+            crate::trace::line("usb", format!("controller gen {generation} failed: {detail}"));
             self.emit(generation, UsbForwardState::Failed, Some(detail));
         }
     }
@@ -638,6 +657,7 @@ impl ControllerUsb {
             }
         };
         if emit {
+            crate::trace::line("usb", format!("controller gen {generation} bridge closed"));
             self.emit(
                 generation,
                 UsbForwardState::Failed,
@@ -933,6 +953,7 @@ impl HostUsb {
             }
         };
         if emit {
+            crate::trace::line("usb", format!("host gen {generation} failed: {detail}"));
             self.emit(generation, UsbForwardState::Failed, Some(detail));
         }
     }
@@ -1086,22 +1107,10 @@ impl HostUsb {
                 return;
             }
         }
-        let stream = match tokio::time::timeout(
-            CONNECT_TIMEOUT,
-            TcpStream::connect(("127.0.0.1", USBIP_PORT)),
-        )
-        .await
-        {
-            Ok(Ok(s)) => s,
-            Ok(Err(e)) => {
-                self.fail_now(generation, format!("连接远程 USB/IP 服务失败：{e}"));
-                return;
-            }
-            Err(_) => {
-                self.fail_now(
-                    generation,
-                    format!("连接远程 USB/IP 服务（127.0.0.1:{USBIP_PORT}）超时"),
-                );
+        let stream = match connect_usbipd().await {
+            Ok(s) => s,
+            Err(e) => {
+                self.fail_now(generation, e);
                 return;
             }
         };

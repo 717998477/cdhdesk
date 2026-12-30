@@ -83,6 +83,8 @@
     <string name="device_auto_host_mute">Mute host speakers when connecting</string>
     <string name="device_auto_camera">Share camera when connecting</string>
     <string name="camera_toggle">Camera</string>
+    <string name="camera_front_toggle">Use front camera</string>
+    <string name="camera_front_desc">Switch between the front and rear camera while sharing; the remote virtual camera stays open</string>
     <string name="camera_desc">Use this device\'s camera as the remote webcam (USB video)</string>
     <string name="camera_starting">Starting camera…</string>
     <string name="camera_ready">Camera is ready on the remote computer</string>

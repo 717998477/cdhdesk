@@ -42,6 +42,8 @@ internal class RemoteCamera(
         val enabled: Boolean = false,
         val live: Boolean = false,
         val failure: Failure? = null,
+        /** 使用前置摄像头；默认后置。切换时如果正在共享会原地重启采集，不打断对方的虚拟摄像头。 */
+        val front: Boolean = false,
     )
 
     private val _status = MutableStateFlow(Status())
@@ -101,7 +103,7 @@ internal class RemoteCamera(
             CameraState.STREAMING -> {
                 update(old.copy(host = host, enabled = true, live = true, failure = null))
                 if (capture == null) {
-                    val c = Capture(generation)
+                    val c = Capture(generation, old.front)
                     capture = c
                     start(c)
                 }
@@ -115,13 +117,33 @@ internal class RemoteCamera(
         }
     }
 
+    /**
+     * 切换前置/后置。正在出画面时只换本机采集镜头（沿用同一个 remote generation，
+     * 对方虚拟摄像头保持打开，不会黑屏重来）；还没开始采集时只记住选择。
+     */
+    @Synchronized
+    fun setFront(front: Boolean) {
+        val old = status.value
+        if (old.front == front) return
+        val next = old.copy(front = front)
+        if (old.enabled && generation != 0 && old.host == CameraState.STREAMING) {
+            clearCapture()
+            update(next)
+            val c = Capture(generation, front)
+            capture = c
+            start(c)
+        } else {
+            update(next)
+        }
+    }
+
     @Synchronized
     fun stop(reset: Boolean = false) {
         if (generation != 0 && status.value.enabled) command(0)
         generation = 0
         clearCapture()
         val old = status.value
-        update(if (reset) Status() else Status(old.host, old.detail))
+        update(if (reset) Status() else Status(old.host, old.detail, front = old.front))
     }
 
     private fun clearCapture() {
@@ -134,7 +156,7 @@ internal class RemoteCamera(
     }
 
     /** 一次打开对应的采集；关掉重开后旧采集的帧和错误都不能落到新的转发里。 */
-    inner class Capture(val tunnelGeneration: Int) {
+    inner class Capture(val tunnelGeneration: Int, val front: Boolean = false) {
         val running get() = capture === this && allowed()
         @Volatile var stopAction: (() -> Unit)? = null
 
@@ -178,19 +200,23 @@ internal fun RemoteCamera.Capture.capture(context: Context, handle: Long, sid: I
     stopAction = { handler.post { cleanup() } }
 
     try {
-        val cameraId = manager.cameraIdList.firstOrNull { id ->
-            manager.getCameraCharacteristics(id)
-                .get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
-                ?.getOutputSizes(ImageFormat.JPEG)?.isNotEmpty() == true
+        val wantedFacing = if (front) CameraCharacteristics.LENS_FACING_FRONT else CameraCharacteristics.LENS_FACING_BACK
+        val candidates = manager.cameraIdList.mapNotNull { id ->
+            val c = runCatching { manager.getCameraCharacteristics(id) }.getOrNull() ?: return@mapNotNull null
+            val s = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+                ?.getOutputSizes(ImageFormat.JPEG).orEmpty()
+            if (s.isEmpty()) null else Triple(id, c, s)
         }
-        if (cameraId == null) {
+        // 优先要求的朝向；这台设备没有该朝向（或它不支持 JPEG）时退回任意可用镜头。
+        val picked = candidates.firstOrNull { (_, c, _) ->
+            c.get(CameraCharacteristics.LENS_FACING) == wantedFacing
+        } ?: candidates.firstOrNull()
+        if (picked == null) {
             failed(RemoteCamera.Failure.NO_CAMERA)
             cleanup()
             return
         }
-        val chars = manager.getCameraCharacteristics(cameraId)
-        val sizes = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
-            ?.getOutputSizes(ImageFormat.JPEG).orEmpty()
+        val (cameraId, chars, sizes) = picked
         val size = sizes.minByOrNull {
             abs(it.width.toLong() * it.height - 1280L * 720L) + if (it.width > 1920 || it.height > 1080) 1_000_000_000L else 0L
         }

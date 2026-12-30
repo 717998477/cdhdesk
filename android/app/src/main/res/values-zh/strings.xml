@@ -82,6 +82,8 @@
     <string name="device_auto_host_mute">连接时自动静音被控端</string>
     <string name="device_auto_camera">连接时自动开启摄像头</string>
     <string name="camera_toggle">摄像头</string>
+    <string name="camera_front_toggle">使用前置摄像头</string>
+    <string name="camera_front_desc">共享时可以随时在前置和后置之间切换，对方的虚拟摄像头不会关闭</string>
     <string name="camera_desc">把本机摄像头作为对方的摄像头（USB 视频）</string>
     <string name="camera_starting">正在启动摄像头…</string>
     <string name="camera_ready">对方的摄像头已准备好</string>

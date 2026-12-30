@@ -852,21 +852,30 @@ private fun CameraRow(session: RemoteSession) {
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) session.openCamera() else session.cameraPermissionDenied()
     }
-    ToggleRow(
-        title = stringResource(R.string.camera_toggle),
-        desc = Messages.cameraHint(ctx, cam),
-        checked = cam.enabled,
-        enabled = cam.enabled || cam.host == CameraState.AVAILABLE,
-        warning = cam.failure != null ||
-            (cam.host != CameraState.AVAILABLE && cam.host != CameraState.READY && cam.host != CameraState.STREAMING),
-    ) { on ->
-        if (!on) {
-            session.closeCamera()
-        } else if (ctx.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-            session.openCamera()
-        } else {
-            permission.launch(Manifest.permission.CAMERA)
+    val canUseRemote = cam.enabled || cam.host == CameraState.AVAILABLE
+    Column {
+        ToggleRow(
+            title = stringResource(R.string.camera_toggle),
+            desc = Messages.cameraHint(ctx, cam),
+            checked = cam.enabled,
+            enabled = canUseRemote,
+            warning = cam.failure != null ||
+                (cam.host != CameraState.AVAILABLE && cam.host != CameraState.READY && cam.host != CameraState.STREAMING),
+        ) { on ->
+            if (!on) {
+                session.closeCamera()
+            } else if (ctx.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                session.openCamera()
+            } else {
+                permission.launch(Manifest.permission.CAMERA)
+            }
         }
+        ToggleRow(
+            title = stringResource(R.string.camera_front_toggle),
+            desc = stringResource(R.string.camera_front_desc),
+            checked = cam.front,
+            enabled = canUseRemote || cam.host == CameraState.READY || cam.host == CameraState.STREAMING,
+        ) { front -> session.setCameraFront(front) }
     }
 }
 
