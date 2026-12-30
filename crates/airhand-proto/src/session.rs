@@ -2000,7 +2000,7 @@ mod tests {
             touch: true,
             actions: vec![SystemAction::Unknown(40), SystemAction::Home],
             shown: vec![0],
-            streams: 9,
+            streams: crate::MAX_STREAMS,
         };
         let back: HostHello = minicbor::decode(&minicbor::to_vec(&hello).unwrap()).unwrap();
         assert_eq!(back.codecs, hello.codecs);
