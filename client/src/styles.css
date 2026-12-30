@@ -3677,3 +3677,5 @@ body > .software-cursor {
 .usb-device.active { background: var(--accent-soft); }
 .usb-device-meta { display: flex; flex-direction: column; min-width: 0; gap: 2px; }
 .usb-device button { flex: none; white-space: nowrap; }
+.usb-device-state { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; min-width: 0; max-width: 62%; text-align: right; overflow-wrap: anywhere; }
+.usb-device-state button { align-self: flex-end; }

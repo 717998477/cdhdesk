@@ -330,9 +330,11 @@ pub enum Command {
         direction: UsbDirection,
         busid: String,
     },
-    /// 停止 USB 重定向。
+    /// 停止 USB 重定向；generation 为 0 时停止全部（兼容旧控制端）。
     UsbStop {
         sid: u32,
+        #[serde(default)]
+        generation: u32,
     },
     /// 把界面复制的文本发给被控端（网页版、Android：剪贴板由界面自己读）。走大块通道，网络慢、
     /// 前面还排着好几次没发完时丢掉这一次
@@ -432,7 +434,7 @@ impl Command {
             | Command::VirtualDisplays { sid, .. }
             | Command::UsbList { sid }
             | Command::UsbForward { sid, .. }
-            | Command::UsbStop { sid }
+            | Command::UsbStop { sid, .. }
             | Command::Clipboard { sid, .. }
             | Command::ClipboardSync { sid, .. }
             | Command::ClipboardCleared { sid }
@@ -1051,11 +1053,11 @@ impl ControllerService {
                 s.tx.send(ControllerMsg::UsbStart { generation, direction, busid })?;
                 return Ok(());
             }
-            Command::UsbStop { sid } => {
+            Command::UsbStop { sid, generation } => {
                 let sessions = self.inner.sessions.lock().unwrap();
                 let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
-                s.usb.stop(true);
-                return s.tx.send(ControllerMsg::UsbStop { generation: 0 });
+                s.usb.stop_generation(generation, true);
+                return s.tx.send(ControllerMsg::UsbStop { generation });
             }
             Command::Clipboard { sid, text } => {
                 let sessions = self.inner.sessions.lock().unwrap();

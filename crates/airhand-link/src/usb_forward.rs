@@ -401,9 +401,10 @@ async fn send_host_data(out: &Outbox, generation: u32, data: &[u8]) -> bool {
 
 // ───────────────────────────── 控制端（本地电脑） ─────────────────────────────
 
-struct CtrlInner {
-    generation: u32,
-    direction: Option<UsbDirection>,
+const MAX_TUNNELS: usize = 16;
+
+struct CtrlTunnel {
+    direction: UsbDirection,
     busid: String,
     tx: Option<mpsc::UnboundedSender<Vec<u8>>>,
     task: Option<AbortHandle>,
@@ -414,9 +415,10 @@ struct CtrlInner {
     host_ready: bool,
 }
 
-/// 控制端（本地电脑）的 USB 重定向：导出本机设备，或把远程设备接到本机。
+/// 控制端（本地电脑）的 USB 重定向：可以同时导出多台本机设备，或把多台远程设备接到本机。
+/// 每个 generation 是一条独立隧道，停掉/失败一条不影响其他隧道。
 pub struct ControllerUsb {
-    inner: Mutex<CtrlInner>,
+    inner: Mutex<std::collections::HashMap<u32, CtrlTunnel>>,
     bulk_tx: mpsc::Sender<Bytes>,
     rt: tokio::runtime::Handle,
     ui: Arc<dyn SessionUi>,
@@ -429,18 +431,7 @@ impl ControllerUsb {
         ui: Arc<dyn SessionUi>,
     ) -> Arc<Self> {
         Arc::new(Self {
-            inner: Mutex::new(CtrlInner {
-                generation: 0,
-                direction: None,
-                busid: String::new(),
-                tx: None,
-                task: None,
-                start_task: None,
-                attaching: false,
-                bound_local: false,
-                local_ready: false,
-                host_ready: false,
-            }),
+            inner: Mutex::new(std::collections::HashMap::new()),
             bulk_tx,
             rt,
             ui,
@@ -463,22 +454,68 @@ impl ControllerUsb {
         });
     }
 
-    /// 开始重定向（generation 由界面每次递增）。会先停掉上一次的隧道。
+    fn spawn_unbind(&self, busid: String) {
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let _ = handle.spawn_blocking(move || run_unbind(&busid));
+        } else {
+            let _ = self.rt.spawn_blocking(move || run_unbind(&busid));
+        }
+    }
+
+    fn release(&self, task: Option<AbortHandle>, start_task: Option<AbortHandle>, bound: bool, busid: String) {
+        if let Some(t) = task {
+            t.abort();
+        }
+        if let Some(t) = start_task {
+            t.abort();
+        }
+        if bound && !busid.is_empty() {
+            self.spawn_unbind(busid);
+        }
+    }
+
+    /// 开始一条新的重定向隧道（generation 由界面每次递增）。不会停止其他设备。
     pub fn start(self: &Arc<Self>, generation: u32, direction: UsbDirection, busid: String) {
         if generation == 0 {
             self.stop(true);
             return;
         }
-        self.stop(false);
         {
             let mut m = self.inner.lock().unwrap();
-            m.generation = generation;
-            m.direction = Some(direction);
-            m.busid = busid.clone();
-            m.local_ready = false;
-            m.host_ready = false;
-            m.attaching = false;
+            if m.contains_key(&generation) {
+                drop(m);
+                self.emit(generation, UsbForwardState::Failed, Some("重复的 USB 重定向编号".into()));
+                return;
+            }
+            if m.values().any(|t| t.direction == direction && t.busid == busid) {
+                drop(m);
+                self.emit(generation, UsbForwardState::Failed, Some("这个设备已经在重定向中".into()));
+                return;
+            }
+            if m.len() >= MAX_TUNNELS {
+                drop(m);
+                self.emit(generation, UsbForwardState::Failed, Some("同时重定向的设备太多".into()));
+                return;
+            }
+            m.insert(
+                generation,
+                CtrlTunnel {
+                    direction,
+                    busid: busid.clone(),
+                    tx: None,
+                    task: None,
+                    start_task: None,
+                    attaching: false,
+                    bound_local: false,
+                    local_ready: false,
+                    host_ready: false,
+                },
+            );
         }
+        crate::trace::line(
+            "usb",
+            format!("controller gen {generation} start {direction:?} {busid}"),
+        );
         self.emit(generation, UsbForwardState::Starting, None);
         match direction {
             UsbDirection::LocalToRemote => {
@@ -488,8 +525,8 @@ impl ControllerUsb {
                     me.start_local_export(generation, b).await;
                 });
                 let mut m = self.inner.lock().unwrap();
-                if m.generation == generation {
-                    m.start_task = Some(task.abort_handle());
+                if let Some(t) = m.get_mut(&generation) {
+                    t.start_task = Some(task.abort_handle());
                 } else {
                     task.abort();
                 }
@@ -512,8 +549,8 @@ impl ControllerUsb {
             Ok(Ok(())) => {
                 let still = {
                     let mut m = self.inner.lock().unwrap();
-                    if m.generation == generation {
-                        m.bound_local = true;
+                    if let Some(t) = m.get_mut(&generation) {
+                        t.bound_local = true;
                         true
                     } else {
                         false
@@ -547,11 +584,10 @@ impl ControllerUsb {
     }
 
     fn is_current(&self, generation: u32) -> bool {
-        let m = self.inner.lock().unwrap();
-        m.generation == generation && m.direction.is_some()
+        self.inner.lock().unwrap().contains_key(&generation)
     }
 
-    /// 本端 TCP socket 已经接好，可以开始转发；返回 false 表示连接已取消或已被新 generation 取代。
+    /// 本端 TCP socket 已经接好，可以开始转发；返回 false 表示隧道已取消。
     fn install_bridge(self: &Arc<Self>, stream: TcpStream, generation: u32) -> bool {
         let (mut rd, mut wr) = stream.into_split();
         let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
@@ -587,83 +623,63 @@ impl ControllerUsb {
             me.bridge_closed(generation);
         });
         let mut m = self.inner.lock().unwrap();
-        if m.generation != generation || m.direction.is_none() {
+        let Some(t) = m.get_mut(&generation) else {
             task.abort();
             return false;
-        }
-        if let Some(old) = m.task.replace(task.abort_handle()) {
+        };
+        if let Some(old) = t.task.replace(task.abort_handle()) {
             old.abort();
         }
-        m.tx = Some(tx);
-        m.attaching = false;
+        t.tx = Some(tx);
+        t.attaching = false;
         true
     }
 
     fn mark_local_ready(&self, generation: u32) {
         let ready = {
             let mut m = self.inner.lock().unwrap();
-            if m.generation != generation || m.direction.is_none() {
-                false
-            } else {
-                m.local_ready = true;
-                m.host_ready && m.tx.is_some()
+            match m.get_mut(&generation) {
+                Some(t) => {
+                    t.local_ready = true;
+                    t.host_ready && t.tx.is_some()
+                }
+                None => false,
             }
         };
         if ready {
+            crate::trace::line("usb", format!("controller gen {generation} ready"));
             self.emit(generation, UsbForwardState::Ready, None);
         }
     }
 
     fn fail_now(&self, generation: u32, detail: String) {
-        let emit = {
+        let removed = {
             let mut m = self.inner.lock().unwrap();
-            if m.generation != generation {
-                false
-            } else {
-                if let Some(t) = m.task.take() {
-                    t.abort();
-                }
-                m.start_task = None;
-                m.tx = None;
-                m.attaching = false;
-                m.local_ready = false;
-                m.host_ready = false;
-                m.generation = 0;
-                m.direction = None;
-                true
-            }
+            m.remove(&generation)
         };
-        if emit {
-            crate::trace::line("usb", format!("controller gen {generation} failed: {detail}"));
-            self.emit(generation, UsbForwardState::Failed, Some(detail));
-        }
+        let Some(t) = removed else { return };
+        let CtrlTunnel { task, start_task, bound_local, busid, .. } = t;
+        self.release(task, start_task, bound_local, busid);
+        crate::trace::line("usb", format!("controller gen {generation} failed: {detail}"));
+        self.emit(generation, UsbForwardState::Failed, Some(detail));
     }
 
     fn bridge_closed(&self, generation: u32) {
-        let emit = {
+        let removed = {
             let mut m = self.inner.lock().unwrap();
-            if m.generation != generation {
-                false
-            } else {
-                m.generation = 0;
-                m.direction = None;
-                m.tx = None;
-                m.task = None;
-                m.start_task = None;
-                m.attaching = false;
-                m.local_ready = false;
-                m.host_ready = false;
-                true
-            }
+            m.remove(&generation)
         };
-        if emit {
-            crate::trace::line("usb", format!("controller gen {generation} bridge closed"));
-            self.emit(
-                generation,
-                UsbForwardState::Failed,
-                Some("USB 设备连接已断开".into()),
-            );
-        }
+        let Some(mut t) = removed else { return };
+        // 当前任务就是桥接任务自身，不要再 abort 自己
+        t.task = None;
+        let CtrlTunnel { task, start_task, bound_local, busid, .. } = t;
+        self.release(task, start_task, bound_local, busid);
+        crate::trace::line("usb", format!("controller gen {generation} bridge closed"));
+        self.emit(
+            generation,
+            UsbForwardState::Failed,
+            Some("USB 设备连接已断开".into()),
+        );
     }
 
     /// 远程端报告的隧道状态（在会话读循环里调用）。
@@ -673,71 +689,82 @@ impl ControllerUsb {
         state: UsbForwardState,
         detail: Option<String>,
     ) {
-        let (direction, spawn_attach, emit) = {
+        crate::trace::line(
+            "usb",
+            format!(
+                "controller gen {generation} host state {state:?}{}",
+                detail.as_ref().map(|d| format!(": {d}")).unwrap_or_default()
+            ),
+        );
+        let mut spawn_attach = false;
+        let mut busid = String::new();
+        let mut emit: Option<(UsbForwardState, Option<String>)> = None;
+        let mut remove = false;
+        {
             let mut m = self.inner.lock().unwrap();
-            if m.generation != generation || m.direction.is_none() {
-                return;
-            }
-            let direction = m.direction.unwrap();
+            let Some(t) = m.get_mut(&generation) else { return };
             match state {
                 UsbForwardState::Starting => {
-                    (direction, false, Some((UsbForwardState::Starting, detail)))
+                    emit = Some((UsbForwardState::Starting, detail));
                 }
                 UsbForwardState::Ready => {
-                    m.host_ready = true;
-                    if direction == UsbDirection::RemoteToLocal {
-                        let go = !m.attaching && m.tx.is_none() && !m.local_ready;
-                        if go {
-                            m.attaching = true;
+                    t.host_ready = true;
+                    if t.direction == UsbDirection::RemoteToLocal {
+                        if !t.attaching && t.tx.is_none() && !t.local_ready {
+                            t.attaching = true;
+                            spawn_attach = true;
+                            busid = t.busid.clone();
                         }
-                        (direction, go, None)
+                    } else if t.local_ready && t.tx.is_some() {
+                        emit = Some((UsbForwardState::Ready, None));
                     } else {
-                        let ready = m.local_ready && m.tx.is_some();
-                        (
-                            direction,
-                            false,
-                            Some(if ready {
-                                (UsbForwardState::Ready, None)
-                            } else {
-                                (UsbForwardState::Starting, None)
-                            }),
-                        )
+                        emit = Some((UsbForwardState::Starting, None));
                     }
                 }
                 UsbForwardState::Failed | UsbForwardState::Stopped => {
-                    if let Some(t) = m.task.take() {
-                        t.abort();
-                    }
-                    m.tx = None;
-                    m.attaching = false;
-                    m.local_ready = false;
-                    m.host_ready = false;
-                    m.generation = 0;
-                    m.direction = None;
+                    remove = true;
                     let out_state = if state == UsbForwardState::Stopped {
                         UsbForwardState::Stopped
                     } else {
                         UsbForwardState::Failed
                     };
-                    (direction, false, Some((out_state, detail)))
+                    emit = Some((out_state, detail));
                 }
-                _ => (direction, false, Some((state, detail))),
+                _ => emit = Some((state, detail)),
             }
-        };
-        if spawn_attach && direction == UsbDirection::RemoteToLocal {
-            let busid = self.inner.lock().unwrap().busid.clone();
+        }
+        if remove {
+            let removed = {
+                let mut m = self.inner.lock().unwrap();
+                m.remove(&generation)
+            };
+            if let Some(t) = removed {
+                let CtrlTunnel { task, start_task, bound_local, busid, .. } = t;
+                self.release(task, start_task, bound_local, busid);
+            }
+        }
+        if spawn_attach {
             let me = self.clone();
             let task = self.rt.spawn(async move {
                 me.run_local_attach(generation, busid).await;
             });
             let mut m = self.inner.lock().unwrap();
-            if m.generation == generation {
-                m.start_task = Some(task.abort_handle());
+            if let Some(t) = m.get_mut(&generation) {
+                t.start_task = Some(task.abort_handle());
             } else {
                 task.abort();
             }
         }
         if let Some((state, detail)) = emit {
+            if state == UsbForwardState::Failed {
+                crate::trace::line(
+                    "usb",
+                    format!(
+                        "controller gen {generation} failed{}",
+                        detail.as_ref().map(|d| format!(": {d}")).unwrap_or_default()
+                    ),
+                );
+            }
             self.emit(generation, state, detail);
         }
     }
@@ -822,47 +849,44 @@ impl ControllerUsb {
     pub fn host_data(&self, generation: u32, data: Vec<u8>) {
         let tx = {
             let m = self.inner.lock().unwrap();
-            if m.generation != generation {
-                return;
-            }
-            m.tx.clone()
+            m.get(&generation).and_then(|t| t.tx.clone())
         };
         if let Some(tx) = tx {
             let _ = tx.send(data);
         }
     }
 
-    /// 停止重定向。`emit` 为真时给界面发 stopped。
-    pub fn stop(&self, emit: bool) {
-        let (generation, task, start_task, bound, busid) = {
+    /// 停止某一条隧道（generation 为 0 时停止全部）。`emit` 为真时给界面发 stopped。
+    pub fn stop_generation(&self, generation: u32, emit: bool) {
+        if generation == 0 {
+            self.stop(emit);
+            return;
+        }
+        let removed = {
             let mut m = self.inner.lock().unwrap();
-            let generation = m.generation;
-            m.generation = 0;
-            m.direction = None;
-            m.tx = None;
-            m.attaching = false;
-            m.local_ready = false;
-            m.host_ready = false;
-            let task = m.task.take();
-            let start_task = m.start_task.take();
-            let bound = std::mem::replace(&mut m.bound_local, false);
-            (generation, task, start_task, bound, m.busid.clone())
+            m.remove(&generation)
         };
-        if let Some(t) = task {
-            t.abort();
-        }
-        if let Some(t) = start_task {
-            t.abort();
-        }
-        if bound && !busid.is_empty() {
-            if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                let _ = handle.spawn_blocking(move || run_unbind(&busid));
-            } else {
-                let _ = self.rt.spawn_blocking(move || run_unbind(&busid));
-            }
-        }
-        if emit && generation != 0 {
+        let Some(t) = removed else { return };
+        let CtrlTunnel { task, start_task, bound_local, busid, .. } = t;
+        self.release(task, start_task, bound_local, busid);
+        crate::trace::line("usb", format!("controller gen {generation} stopped by user"));
+        if emit {
             self.emit(generation, UsbForwardState::Stopped, None);
+        }
+    }
+
+    /// 停止全部重定向。`emit` 为真时给界面发 stopped。
+    pub fn stop(&self, emit: bool) {
+        let all = {
+            let mut m = self.inner.lock().unwrap();
+            std::mem::take(&mut *m)
+        };
+        for (generation, t) in all {
+            let CtrlTunnel { task, start_task, bound_local, busid, .. } = t;
+            self.release(task, start_task, bound_local, busid);
+            if emit && generation != 0 {
+                self.emit(generation, UsbForwardState::Stopped, None);
+            }
         }
     }
 }
@@ -875,17 +899,16 @@ impl Drop for ControllerUsb {
 
 // ───────────────────────────── 被控端（远程电脑） ─────────────────────────────
 
-struct HostInner {
-    generation: u32,
+struct HostTunnel {
     tx: Option<mpsc::UnboundedSender<Vec<u8>>>,
     task: Option<AbortHandle>,
     start_task: Option<AbortHandle>,
     bound_busid: Option<String>,
 }
 
-/// 被控端（远程电脑）的 USB 重定向：导出远程设备，或把控制端的设备接到远程。
+/// 被控端（远程电脑）的 USB 重定向：可以同时导出多台远程设备，或把多台控制端设备接到远程。
 pub struct HostUsb {
-    inner: Mutex<HostInner>,
+    inner: Mutex<std::collections::HashMap<u32, HostTunnel>>,
     out: Outbox,
     rt: tokio::runtime::Handle,
 }
@@ -893,13 +916,7 @@ pub struct HostUsb {
 impl HostUsb {
     pub fn new(out: Outbox, rt: tokio::runtime::Handle) -> Arc<Self> {
         Arc::new(Self {
-            inner: Mutex::new(HostInner {
-                generation: 0,
-                tx: None,
-                task: None,
-                start_task: None,
-                bound_busid: None,
-            }),
+            inner: Mutex::new(std::collections::HashMap::new()),
             out,
             rt,
         })
@@ -934,28 +951,39 @@ impl HostUsb {
     }
 
     fn is_current(&self, generation: u32) -> bool {
-        self.inner.lock().unwrap().generation == generation
+        self.inner.lock().unwrap().contains_key(&generation)
+    }
+
+    fn spawn_unbind(&self, busid: String) {
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let _ = handle.spawn_blocking(move || run_unbind(&busid));
+        } else {
+            let _ = self.rt.spawn_blocking(move || run_unbind(&busid));
+        }
+    }
+
+    fn release(&self, task: Option<AbortHandle>, start_task: Option<AbortHandle>, bound: Option<String>) {
+        if let Some(t) = task {
+            t.abort();
+        }
+        if let Some(t) = start_task {
+            t.abort();
+        }
+        if let Some(busid) = bound {
+            self.spawn_unbind(busid);
+        }
     }
 
     fn fail_now(&self, generation: u32, detail: String) {
-        let emit = {
+        let removed = {
             let mut m = self.inner.lock().unwrap();
-            if m.generation != generation {
-                false
-            } else {
-                if let Some(t) = m.task.take() {
-                    t.abort();
-                }
-                m.start_task = None;
-                m.tx = None;
-                m.generation = 0;
-                true
-            }
+            m.remove(&generation)
         };
-        if emit {
-            crate::trace::line("usb", format!("host gen {generation} failed: {detail}"));
-            self.emit(generation, UsbForwardState::Failed, Some(detail));
-        }
+        let Some(t) = removed else { return };
+        let HostTunnel { task, start_task, bound_busid, .. } = t;
+        self.release(task, start_task, bound_busid);
+        crate::trace::line("usb", format!("host gen {generation} failed: {detail}"));
+        self.emit(generation, UsbForwardState::Failed, Some(detail));
     }
 
     pub fn start(self: &Arc<Self>, generation: u32, direction: UsbDirection, busid: String) {
@@ -963,8 +991,32 @@ impl HostUsb {
             self.stop(true);
             return;
         }
-        self.stop(false);
-        self.inner.lock().unwrap().generation = generation;
+        {
+            let mut m = self.inner.lock().unwrap();
+            if m.contains_key(&generation) {
+                drop(m);
+                self.emit(generation, UsbForwardState::Failed, Some("重复的 USB 重定向编号".into()));
+                return;
+            }
+            if m.len() >= MAX_TUNNELS {
+                drop(m);
+                self.emit(generation, UsbForwardState::Failed, Some("同时重定向的设备太多".into()));
+                return;
+            }
+            m.insert(
+                generation,
+                HostTunnel {
+                    tx: None,
+                    task: None,
+                    start_task: None,
+                    bound_busid: None,
+                },
+            );
+        }
+        crate::trace::line(
+            "usb",
+            format!("host gen {generation} start {direction:?} {busid}"),
+        );
         self.emit(generation, UsbForwardState::Starting, None);
         if !cfg!(windows) {
             self.fail_now(
@@ -993,8 +1045,8 @@ impl HostUsb {
             }
         };
         let mut m = self.inner.lock().unwrap();
-        if m.generation == generation {
-            m.start_task = Some(task.abort_handle());
+        if let Some(t) = m.get_mut(&generation) {
+            t.start_task = Some(task.abort_handle());
         } else {
             task.abort();
         }
@@ -1010,6 +1062,10 @@ impl HostUsb {
                 .local_addr()
                 .map(|a| a.port())
                 .map_err(|_| "取不到远程监听端口".to_string())?;
+            crate::trace::line(
+                "usb",
+                format!("host gen {generation} listening 127.0.0.1:{port}, attaching {busid}"),
+            );
             let (cli_tx, mut cli_rx) = tokio::sync::oneshot::channel();
             let b = busid.clone();
             tokio::task::spawn_blocking(move || {
@@ -1064,6 +1120,7 @@ impl HostUsb {
             Ok(()) => {
                 info!("usb: remote attach ready ({busid})");
                 if self.is_current(generation) {
+                    crate::trace::line("usb", format!("host gen {generation} ready"));
                     self.emit(generation, UsbForwardState::Ready, None);
                 }
             }
@@ -1085,8 +1142,8 @@ impl HostUsb {
             Ok(Ok(())) => {
                 let still = {
                     let mut m = self.inner.lock().unwrap();
-                    if m.generation == generation {
-                        m.bound_busid = Some(busid.clone());
+                    if let Some(t) = m.get_mut(&generation) {
+                        t.bound_busid = Some(busid.clone());
                         true
                     } else {
                         false
@@ -1115,6 +1172,7 @@ impl HostUsb {
             }
         };
         if self.is_current(generation) && self.install_bridge(stream, generation) {
+            crate::trace::line("usb", format!("host gen {generation} ready"));
             self.emit(generation, UsbForwardState::Ready, None);
         }
     }
@@ -1153,78 +1211,75 @@ impl HostUsb {
             me.bridge_closed(generation);
         });
         let mut m = self.inner.lock().unwrap();
-        if m.generation != generation {
+        let Some(t) = m.get_mut(&generation) else {
             task.abort();
             return false;
-        }
-        if let Some(old) = m.task.replace(task.abort_handle()) {
+        };
+        if let Some(old) = t.task.replace(task.abort_handle()) {
             old.abort();
         }
-        m.tx = Some(tx);
+        t.tx = Some(tx);
         true
     }
 
     fn bridge_closed(&self, generation: u32) {
-        let emit = {
+        let removed = {
             let mut m = self.inner.lock().unwrap();
-            if m.generation != generation {
-                false
-            } else {
-                m.generation = 0;
-                m.tx = None;
-                m.task = None;
-                m.start_task = None;
-                true
-            }
+            m.remove(&generation)
         };
-        if emit {
-            self.emit(
-                generation,
-                UsbForwardState::Failed,
-                Some("USB 设备连接已断开".into()),
-            );
-        }
+        let Some(mut t) = removed else { return };
+        t.task = None;
+        let HostTunnel { task, start_task, bound_busid, .. } = t;
+        self.release(task, start_task, bound_busid);
+        crate::trace::line("usb", format!("host gen {generation} bridge closed"));
+        self.emit(
+            generation,
+            UsbForwardState::Failed,
+            Some("USB 设备连接已断开".into()),
+        );
     }
 
     pub fn data(&self, generation: u32, data: Vec<u8>) {
         let tx = {
             let m = self.inner.lock().unwrap();
-            if m.generation != generation {
-                return;
-            }
-            m.tx.clone()
+            m.get(&generation).and_then(|t| t.tx.clone())
         };
         if let Some(tx) = tx {
             let _ = tx.send(data);
         }
     }
 
-    pub fn stop(&self, emit: bool) {
-        let (generation, task, start_task, bound) = {
+    /// 停止某一条隧道（generation 为 0 时停止全部）。
+    pub fn stop_generation(&self, generation: u32, emit: bool) {
+        if generation == 0 {
+            self.stop(emit);
+            return;
+        }
+        let removed = {
             let mut m = self.inner.lock().unwrap();
-            let generation = m.generation;
-            m.generation = 0;
-            m.tx = None;
-            let task = m.task.take();
-            let start_task = m.start_task.take();
-            let bound = m.bound_busid.take();
-            (generation, task, start_task, bound)
+            m.remove(&generation)
         };
-        if let Some(t) = task {
-            t.abort();
-        }
-        if let Some(t) = start_task {
-            t.abort();
-        }
-        if let Some(busid) = bound {
-            if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                let _ = handle.spawn_blocking(move || run_unbind(&busid));
-            } else {
-                let _ = self.rt.spawn_blocking(move || run_unbind(&busid));
-            }
-        }
-        if emit && generation != 0 {
+        let Some(t) = removed else { return };
+        let HostTunnel { task, start_task, bound_busid, .. } = t;
+        self.release(task, start_task, bound_busid);
+        crate::trace::line("usb", format!("host gen {generation} stopped"));
+        if emit {
             self.emit(generation, UsbForwardState::Stopped, None);
+        }
+    }
+
+    /// 停止全部重定向。
+    pub fn stop(&self, emit: bool) {
+        let all = {
+            let mut m = self.inner.lock().unwrap();
+            std::mem::take(&mut *m)
+        };
+        for (generation, t) in all {
+            let HostTunnel { task, start_task, bound_busid, .. } = t;
+            self.release(task, start_task, bound_busid);
+            if emit && generation != 0 {
+                self.emit(generation, UsbForwardState::Stopped, None);
+            }
         }
     }
 }

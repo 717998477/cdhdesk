@@ -158,6 +158,15 @@ type TipKind = "awdl" | "windowsToGo" | "audioFailed";
 
 let nextId = 1;
 
+/** 桌面版 USB 重定向的一条隧道（一个设备一个 generation）。 */
+export interface UsbTunnel {
+  generation: number;
+  direction: UsbDirection;
+  busid: string;
+  state: UsbForwardState;
+  detail: string | null;
+}
+
 export class RemoteSession implements GamepadTarget {
   /** 桌面会话（和终端会话一起放在标签里，见 store.ts 的 Session） */
   readonly kind = "desktop" as const;
@@ -244,16 +253,13 @@ export class RemoteSession implements GamepadTarget {
   cameraError: CameraError | null = null;
   screenState: CameraState | null = null;
   screenEnabled = false;
-  /** 桌面版 USB 重定向：两端列出的设备、当前隧道状态。 */
+  /** 桌面版 USB 重定向：两端列出的设备、所有进行中的隧道。 */
   usbLocal: UsbDevice[] = [];
   usbRemote: UsbDevice[] = [];
   usbLocalDetail: string | null = null;
   usbRemoteDetail: string | null = null;
-  usbGeneration = 0;
-  usbDirection: UsbDirection | null = null;
-  usbBusid: string | null = null;
-  usbState: UsbForwardState | null = null;
-  usbDetail: string | null = null;
+  usbTunnels: UsbTunnel[] = [];
+  private usbGeneration = 0;
   private cameraGeneration = 0;
   /** 设备偏好：新会话开始时自动把本机摄像头给远程电脑。 */
   private cameraWanted: boolean;
@@ -615,8 +621,7 @@ export class RemoteSession implements GamepadTarget {
     this.micDetail = null;
     this.micOn = false;
     this.cameraState = this.cameraError = this.screenState = null;
-    this.usbState = null;
-    this.usbDetail = null;
+    this.usbTunnels = [];
     // 防窥模式也一样：对方重新说。要不要在握手里就告诉它（下面的连接选项）
     this.privacyState = null;
     this.privacyDetail = null;
@@ -975,17 +980,17 @@ export class RemoteSession implements GamepadTarget {
         }
         this.emit();
         break;
-      case "usbState":
-        if (!this.usbGeneration || ev.generation !== this.usbGeneration) return;
-        this.usbState = ev.state;
-        this.usbDetail = ev.detail;
+      case "usbState": {
+        const i = this.usbTunnels.findIndex((t) => t.generation === ev.generation);
+        if (i < 0) return;
         if (ev.state === "stopped") {
-          this.usbGeneration = 0;
-          this.usbDirection = null;
-          this.usbBusid = null;
+          this.usbTunnels.splice(i, 1);
+        } else {
+          this.usbTunnels[i] = { ...this.usbTunnels[i], state: ev.state, detail: ev.detail };
         }
         this.emit();
         break;
+      }
       case "privacy": {
         if (this.mode !== "desktop") return;
         const requested = this.privacyState === null && this.privacyWanted;
@@ -1850,27 +1855,39 @@ export class RemoteSession implements GamepadTarget {
     this.command({ cmd: "usbList", sid: this.sid });
   }
 
-  /** 桌面版：开始把一端电脑上的 USB 设备重定向到另一端。 */
+  /** 桌面版：找某个设备当前对应的重定向隧道（同一侧、同一方向、同一 busid）。 */
+  usbTunnelFor(direction: UsbDirection, busid: string): UsbTunnel | undefined {
+    return this.usbTunnels.find((t) => t.direction === direction && t.busid === busid);
+  }
+
+  /** 桌面版：开始把一端电脑上的 USB 设备重定向到另一端。已有的其他设备隧道不受影响。 */
   startUsb(direction: UsbDirection, busid: string) {
     if (this.disposed || this.application || this.viewOnly || this.state !== "live" || this.sid === null) return;
-    this.usbGeneration = (this.usbGeneration + 1) >>> 0 || 1;
-    this.usbDirection = direction;
-    this.usbBusid = busid;
-    this.usbState = "starting";
-    this.usbDetail = null;
-    this.command({ cmd: "usbForward", sid: this.sid, generation: this.usbGeneration, direction, busid });
+    const existing = this.usbTunnelFor(direction, busid);
+    if (existing && existing.state !== "failed") return;
+    // 同一个设备上次失败留下的提示先清掉，再开始新的 generation
+    if (existing) this.usbTunnels = this.usbTunnels.filter((t) => t !== existing);
+    let generation = (this.usbGeneration + 1) >>> 0 || 1;
+    while (this.usbTunnels.some((t) => t.generation === generation)) {
+      generation = (generation + 1) >>> 0 || 1;
+    }
+    this.usbGeneration = generation;
+    this.usbTunnels = [...this.usbTunnels, { generation, direction, busid, state: "starting", detail: null }];
+    this.command({ cmd: "usbForward", sid: this.sid, generation, direction, busid });
     this.emit();
   }
 
-  /** 桌面版：停止 USB 重定向。 */
-  stopUsb() {
-    if (!this.usbGeneration) return;
-    this.usbGeneration = 0;
-    this.usbDirection = null;
-    this.usbBusid = null;
-    this.usbState = null;
-    this.usbDetail = null;
-    if (this.sid !== null && !this.disposed) this.command({ cmd: "usbStop", sid: this.sid });
+  /** 桌面版：停止一条 USB 重定向隧道；不传 generation 时停止全部。 */
+  stopUsb(generation?: number) {
+    const targets = generation === undefined
+      ? this.usbTunnels
+      : this.usbTunnels.filter((t) => t.generation === generation);
+    if (targets.length === 0) return;
+    const stopped = new Set(targets.map((t) => t.generation));
+    this.usbTunnels = this.usbTunnels.filter((t) => !stopped.has(t.generation));
+    if (this.sid !== null && !this.disposed) {
+      this.command({ cmd: "usbStop", sid: this.sid, generation: generation ?? 0 });
+    }
     this.emit();
   }
 

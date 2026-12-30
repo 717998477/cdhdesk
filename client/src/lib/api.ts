@@ -835,8 +835,8 @@ export type Command =
   | { cmd: "usbList"; sid: number }
   /** 桌面版：开始 USB 重定向（generation 每次递增） */
   | { cmd: "usbForward"; sid: number; generation: number; direction: UsbDirection; busid: string }
-  /** 桌面版：停止 USB 重定向 */
-  | { cmd: "usbStop"; sid: number }
+  /** 桌面版：停止 USB 重定向；generation 为 0 时停止全部 */
+  | { cmd: "usbStop"; sid: number; generation?: number }
   /** 打开 / 关闭被控端的防窥模式，实际保护范围由对方的 privacy 状态说明 */
   | { cmd: "privacy"; sid: number; on: boolean }
   | { cmd: "extend"; sid: number; on: boolean }

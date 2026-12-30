@@ -1256,14 +1256,28 @@ impl Platform for Desktop {
             Request::Input(_) if self.extension.is_some() && self.view.is_empty() => {}
             // 只有 ScreenCast 的会话只能看，手柄和麦克风也不能用来操作本机。
             Request::Input(_) | Request::Mic(_) if self.injector.is_none() => {}
+            // USB 重定向不依赖键鼠注入：即使当前会话没有注入器（或处于扩展屏模式）也要照常处理。
+            // 只有明确“仅观看”的会话才拒绝。
             Request::UsbList | Request::UsbStart { .. } | Request::UsbStop { .. }
             | Request::UsbData { .. }
-                if self.injector.is_none() || self.view_only || self.extension.is_some() => {}
-            Request::UsbList => self.usb.list(),
+                if self.view_only => {
+                    airhand_link::trace::line("usb", "host ignored USB request: session is view-only");
+                }
+            Request::UsbList => {
+                airhand_link::trace::line("usb", "host request: list devices");
+                self.usb.list();
+            }
             Request::UsbStart { generation, direction, busid } => {
+                airhand_link::trace::line(
+                    "usb",
+                    format!("host request: start gen {generation} {direction:?} {busid}"),
+                );
                 self.usb.start(generation, direction, busid);
             }
-            Request::UsbStop { .. } => self.usb.stop(true),
+            Request::UsbStop { generation } => {
+                airhand_link::trace::line("usb", format!("host request: stop gen {generation}"));
+                self.usb.stop_generation(generation, true);
+            }
             Request::UsbData { generation, data } => self.usb.data(generation, data),
             Request::Camera(_) | Request::CameraFrame { .. }
                 if self.injector.is_none() || self.view_only || self.extension.is_some() => {}

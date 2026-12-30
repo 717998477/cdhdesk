@@ -806,7 +806,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
           {live && api.kind === "desktop" && s.mode === "desktop" && s.hostPlatform === "windows" && (
             <div className="menu-anchor">
               <button
-                className={`tb-btn icon ${s.usbState === "ready" ? "on" : ""}`} aria-expanded={menu === "usb"}
+                className={`tb-btn icon ${s.usbTunnels.some((u) => u.state === "ready") ? "on" : ""}`} aria-expanded={menu === "usb"}
                 title={t("usb.title")} aria-label={t("usb.title")}
                 onClick={() => {
                   if (menu !== "usb") s.requestUsbDevices();
@@ -814,7 +814,9 @@ export function SessionView({ s }: { s: RemoteSession }) {
                 }}
               >
                 <IconUsb size={17} />
-                {s.usbState === "failed" ? <span className="tb-dot warn" /> : s.usbState === "ready" && <span className="tb-dot" />}
+                {s.usbTunnels.some((u) => u.state === "failed")
+                  ? <span className="tb-dot warn" />
+                  : s.usbTunnels.some((u) => u.state === "ready") && <span className="tb-dot" />}
               </button>
               {menu === "usb" && (
                 <Dropdown onClose={closeMenu} className="audio-menu usb-menu">
@@ -822,17 +824,6 @@ export function SessionView({ s }: { s: RemoteSession }) {
                     <strong>{t("usb.title")}</strong>
                     <button type="button" className="text-btn" onClick={() => s.requestUsbDevices()}>{t("usb.refresh")}</button>
                   </div>
-                  {s.usbState && s.usbState !== "stopped" && (
-                    <div className="usb-current">
-                      <span>
-                        {s.usbState === "starting" && t("usb.starting")}
-                        {s.usbState === "ready" && t("usb.ready", { busid: s.usbBusid ?? "" })}
-                        {s.usbState === "failed" && t("usb.failed")}
-                        {s.usbDetail && <span className="muted small block">{s.usbDetail}</span>}
-                      </span>
-                      <button type="button" className="ghost-btn" onClick={() => s.stopUsb()}>{t("usb.stop")}</button>
-                    </div>
-                  )}
                   <UsbList s={s} side="local" devices={s.usbLocal} detail={s.usbLocalDetail}
                     action={t("usb.toRemote")} direction="localToRemote" />
                   <div className="dd-sep" />
@@ -1299,15 +1290,28 @@ function UsbList({ s, side, devices, detail, action, direction }: {
       {detail && <div className="usb-list-empty muted small">{detail}</div>}
       {!detail && devices.length === 0 && <div className="usb-list-empty muted small">{t("usb.empty")}</div>}
       {devices.map((d) => {
-        const active = s.usbState !== null && s.usbState !== "stopped" && s.usbBusid === d.busid;
+        const tunnel = s.usbTunnelFor(direction, d.busid);
         return (
-          <div key={`${side}-${d.busid}`} className={`usb-device ${active ? "active" : ""}`}>
+          <div key={`${side}-${d.busid}`} className={`usb-device ${tunnel ? "active" : ""}`}>
             <span className="usb-device-meta">
               <span className="ellipsis">{d.name}</span>
               <span className="muted small">{d.busid} · {hex4(d.vid)}:{hex4(d.pid)}</span>
             </span>
-            <button type="button" className="ghost-btn" disabled={active}
-              onClick={() => s.startUsb(direction, d.busid)}>{action}</button>
+            {tunnel ? (
+              <span className="usb-device-state">
+                <span className="small">
+                  {tunnel.state === "starting" && t("usb.starting")}
+                  {tunnel.state === "ready" && t("usb.ready", { busid: d.busid })}
+                  {tunnel.state === "failed" && t("usb.failed")}
+                </span>
+                {tunnel.detail && <span className="muted small">{tunnel.detail}</span>}
+                <button type="button" className="ghost-btn"
+                  onClick={() => s.stopUsb(tunnel.generation)}>{t("usb.stop")}</button>
+              </span>
+            ) : (
+              <button type="button" className="ghost-btn"
+                onClick={() => s.startUsb(direction, d.busid)}>{action}</button>
+            )}
           </div>
         );
       })}
