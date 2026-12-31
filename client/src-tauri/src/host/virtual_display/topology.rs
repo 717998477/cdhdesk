@@ -1168,12 +1168,17 @@ pub(super) fn apply_mode(mode: Mode) -> Result<()> {
         "Windows did not apply the requested virtual display size"
     );
     let got_hz = active_refresh(&next_source).unwrap_or(0);
-    ensure!(
-        got_hz.abs_diff(mode.hz) <= 2,
-        "Windows did not apply the requested virtual display refresh rate ({} Hz, wanted {} Hz)",
-        got_hz,
-        mode.hz
-    );
+    if got_hz.abs_diff(mode.hz) > 2 {
+        // 分辨率已经切过去了；有些驱动/Windows 版本会把刷新率退回 60Hz。
+        // 不能因为刷新率没到 120 就报“无法应用此分辨率”（实际画面已经变了）。
+        tracing::warn!(
+            "virtual display is at {} Hz after applying {}x{}, wanted {} Hz",
+            got_hz,
+            mode.width,
+            mode.height,
+            mode.hz
+        );
+    }
     Ok(())
 }
 

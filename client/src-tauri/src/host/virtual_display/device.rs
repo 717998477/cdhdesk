@@ -251,9 +251,15 @@ fn settings_xml(profile: &Profile, gpu: &str) -> String {
         rates.push(60);
     }
     list.push((mode.width, mode.height, rates));
+    // 其它登记的分辨率也给驱动支持的高刷新率：Windows 可以在不重启驱动的情况下
+    // 切到这些分辨率并保持 120Hz（以前只登记 60Hz，切换后刷新率会掉到 60 甚至被判失败）
+    let mut other_rates = vec![super::VIRTUAL_HZ.clamp(24, 240)];
+    if other_rates[0] != 60 {
+        other_rates.push(60);
+    }
     for (w, h) in profile.sizes() {
         if !list.iter().any(|(lw, lh, _)| (*lw, *lh) == (w, h)) {
-            list.push((w, h, vec![60]));
+            list.push((w, h, other_rates.clone()));
         }
     }
     let gpu = gpu

@@ -227,6 +227,18 @@ impl Plan {
             && f.physical_connected.is_empty()
     }
 
+    /// “总是使用虚拟显示器”时桌面上本来就只有虚拟屏：没有防窥的前提下，
+    /// 可以短暂停用再启用一次驱动来登记新的自定义分辨率（有防窥时绝不能重启）。
+    pub(super) fn can_resize_always(&self, wants: Wants, f: &Facts) -> bool {
+        wants.always
+            && !wants.privacy
+            && !wants.extend
+            && !wants.layout
+            && wants.sessions
+            && f.enabled
+            && f.virtual_active
+    }
+
     /// SetupAPI 即使返回成功，下一轮也可能仍是 Code 22。看到设备真的启用了才取消退避。
     pub fn fill_attempted(&mut self, now: Instant) {
         self.enable_retry_at = Some(now + ENABLE_RETRY);
@@ -533,6 +545,22 @@ mod tests {
         facts.physical_connected.clear();
         facts.physical_stale = true;
         assert!(!plan.can_resize_fill(wants, &facts));
+
+        // 总是使用虚拟显示器：没有防窥时允许为重登记自定义分辨率重启虚拟显示器，
+        // 防窥开启时仍然绝对不允许。
+        let always = Wants {
+            always: true,
+            ..wants
+        };
+        let isolated = Plan::new(true);
+        assert!(isolated.can_resize_always(always, &facts));
+        assert!(!isolated.can_resize_always(
+            Wants {
+                privacy: true,
+                ..always
+            },
+            &facts
+        ));
     }
 
     const MONITOR: Target = (1, 7);

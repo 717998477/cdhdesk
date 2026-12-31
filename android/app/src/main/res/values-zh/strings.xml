@@ -510,7 +510,7 @@
     <string name="virtual_prepared">本次连接中，物理屏幕隔离或无屏补屏时生效。不改变物理屏幕或隐私屏保。</string>
     <string name="virtual_applying">正在调整虚拟屏…</string>
     <string name="virtual_ready">当前虚拟屏。修改可能让画面短暂停顿。</string>
-    <string name="virtual_deferred">为保持隔离，不重启驱动。新分辨率将在本次连接中下次开启物理屏幕隔离时生效。</string>
+    <string name="virtual_deferred">为保持防窥隔离，暂不重启虚拟显示器。请先关闭防窥，再次开启后新分辨率生效。</string>
     <string name="virtual_failed">无法应用此分辨率。请尝试其他尺寸。</string>
     <string name="virtual_scale_failed">Windows 未能应用此缩放。请尝试推荐值，或检查系统自定义缩放。</string>
     <string name="virtual_shared">多台控制端共用时不能更改虚拟屏。</string>

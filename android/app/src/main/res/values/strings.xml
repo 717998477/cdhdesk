@@ -519,7 +519,7 @@
     <string name="virtual_prepared">Applies to display isolation or a headless desktop during this session, not physical monitors or the privacy screen.</string>
     <string name="virtual_applying">Adjusting virtual display…</string>
     <string name="virtual_ready">Current virtual display. Changes may briefly pause video.</string>
-    <string name="virtual_deferred">To keep the display isolated, the driver won’t restart. This resolution takes effect next time you enable isolation in this session.</string>
+    <string name="virtual_deferred">To keep privacy isolation, the virtual display won’t restart. Turn privacy mode off and on again for this resolution to take effect.</string>
     <string name="virtual_failed">Couldn’t apply this resolution. Try another size.</string>
     <string name="virtual_scale_failed">Windows couldn’t apply this scale. Try the recommended value or check custom scaling in Windows.</string>
     <string name="virtual_shared">Changes are unavailable while multiple controllers share the display.</string>

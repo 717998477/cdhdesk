@@ -484,7 +484,7 @@ fn run() {
             // 绝不能这样做（Windows 会恢复物理屏）。新模式留给下一次启用。
             if changed.is_err()
                 && unregistered
-                && plan.can_resize_fill(wants, f)
+                && (plan.can_resize_fill(wants, f) || plan.can_resize_always(wants, f))
                 && topology::current_mode().is_ok()
                 && may_rebuild(settings)
             {
