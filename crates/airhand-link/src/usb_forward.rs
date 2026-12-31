@@ -223,27 +223,23 @@ fn run_bind(busid: &str) -> Result<(), String> {
     let Some(tool) = find_usbipd() else {
         return Err("未检测到 usbipd-win，请重新运行 Airhand 安装程序安装 USB 重定向组件".into());
     };
-    // 已经被共享（包括上一次异常退出留下的）就直接用
-    let already = command(&tool)
+    // 已经是 Shared (forced) 就直接复用。不要先 unbind 再重绑：usbipd-win 的 unbind
+    // 在 UnforceVBoxDriver 里遇到正在释放/重枚举的设备会抛未处理的
+    // ERROR_NO_SUCH_DEVINST 导致 usbipd.exe 崩溃弹窗。
+    let already_forced = command(&tool)
         .arg("list")
         .output()
         .ok()
         .map(|r| String::from_utf8_lossy(&r.stdout).to_string())
-        .and_then(|t| {
-            parse_usbipd_list(&t)
-                .into_iter()
-                .find(|d| d.busid == busid)
-                .map(|d| d.bound)
+        .map(|t| {
+            t.lines().any(|l| {
+                l.split_whitespace().next() == Some(busid) && l.contains("(forced)")
+            })
         })
         .unwrap_or(false);
-    if already {
-        // 之前失败/旧版本留下的共享状态可能没把 VBoxUSB 驱动装到这台设备上，
-        // 直接复用会导致首次导入报 "Device in error state."。先解除再重新共享，
-        // 让 usbipd 重新走一遍绑定流程。
-        crate::trace::line("usb", format!("bind {busid}: already shared, rebinding"));
-        let _ = command(&tool)
-            .args(["unbind", "--busid", busid])
-            .output();
+    if already_forced {
+        crate::trace::line("usb", format!("bind {busid}: already Shared (forced), reuse"));
+        return Ok(());
     }
     crate::trace::line("usb", format!("bind {busid}: running usbipd bind --force"));
     // 必须先带 --force：装了 UsbDk 过滤驱动时，不带 --force 的 bind 虽然返回退出码 0、
@@ -329,7 +325,7 @@ fn run_bind_elevated(tool: &std::path::Path, busid: &str) -> Result<(), String> 
     let tool_s = tool.display().to_string().replace('\'', "''");
     let busid_s = busid.replace('\'', "''");
     let script = format!(
-        "$p = Start-Process -FilePath '{tool_s}' -ArgumentList @('bind','--busid','{busid_s}') -Verb RunAs -Wait -PassThru -WindowStyle Hidden; exit $p.ExitCode"
+        "$p = Start-Process -FilePath '{tool_s}' -ArgumentList @('bind','--force','--busid','{busid_s}') -Verb RunAs -Wait -PassThru -WindowStyle Hidden; exit $p.ExitCode"
     );
     let r = command(std::path::Path::new("powershell.exe"))
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
@@ -343,14 +339,11 @@ fn run_bind_elevated(tool: &std::path::Path, busid: &str) -> Result<(), String> 
 }
 
 fn run_unbind(busid: &str) {
-    if !cfg!(windows) {
-        return;
-    }
-    if let Some(tool) = find_usbipd() {
-        let _ = command(&tool)
-            .args(["unbind", "--busid", busid])
-            .output();
-    }
+    // 停止重定向后不再调用 `usbipd unbind`，让设备保持 Shared (forced) 复用即可。
+    // usbipd-win 5.x 在设备刚释放/正在重枚举时执行 unbind，会在
+    // UnforceVBoxDriver -> SetNullDriver 抛 ERROR_NO_SUCH_DEVINST 未处理异常，
+    // 弹出 "usbipd.exe - 系统错误（基于堆栈的缓冲区溢出）" 窗口。
+    crate::trace::line("usb", format!("unbind {busid}: skipped (keep Shared (forced))"));
 }
 
 fn run_attach(port: u16, busid: &str) -> Result<(), String> {
