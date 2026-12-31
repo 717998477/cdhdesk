@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use airhand_proto::SessionLane;
 use airhand_proto::files::{
-    CHUNK, FileEntry, FileError, FileKind, FileMsg, MAX_OFFER, MAX_SERVING, MAX_TREE, PAGE, reset,
-    valid_path,
+    CHUNK, FileEntry, FileError, FileKind, FileMsg, MAX_OFFER, MAX_SERVING, MAX_TREE, PAGE, relay_chunk,
+    reset, valid_path,
 };
 use airhand_proto::framing::PREFIX;
 use airhand_proto::handshake::SEAL_OVERHEAD;
@@ -49,6 +49,8 @@ pub(super) struct Offer {
     clip: u32,
     provider: Arc<dyn Provider>,
     items: Vec<FileEntry>,
+    /// 剪贴板里的位图公告（大小单独受 MAX_CLIPBOARD_PNG 限制，不能分段）
+    png: bool,
     /// 已经发出去多少字节（双栏的进度条用）
     served: Arc<std::sync::atomic::AtomicU64>,
     /// 暂停（双栏的暂停键）：发着的这一帧写完就停在这儿等
@@ -94,6 +96,7 @@ pub(super) fn offer_clip(inner: &Arc<Inner>, clip: u32, provider: Arc<dyn Provid
             clip,
             provider,
             items: items.clone(),
+            png: false,
             served: Arc::default(),
             paused: Arc::default(),
             relay_ok: OnceLock::new(),
@@ -148,6 +151,7 @@ pub(super) fn offer(
             clip,
             provider,
             items: items.clone(),
+            png,
             served: Arc::default(),
             paused: Arc::default(),
             relay_ok: OnceLock::new(),
@@ -573,17 +577,24 @@ async fn send_file(
     if now.size != req.size || mtime_changed {
         return Err(FileError::Changed.into());
     }
-    // 直连通着就走直连；只能走中转时整个公告不能超过服务器的上限
+    // 直连通着就走直连；只能走中转时：单个普通文件可以按 relay_chunk 分段传（不受整份公告大小限制），
+    // 其它公告（文件夹、位图）仍按原来的整份上限检查
     let conn = match inner.paths.direct() {
         Some(direct) => direct,
         None => {
             if let Some(limit) = inner.limit {
-                let offer = offer.clone();
-                let ok = tokio::task::spawn_blocking(move || offer.within(limit))
-                    .await
-                    .unwrap_or(false);
-                if !ok {
+                if limit == 0 {
                     return Err(FileError::TooLarge.into());
+                }
+                let chunked = !offer.png && offer.items.len() == 1 && offer.items[0].kind == FileKind::File;
+                if !chunked {
+                    let offer = offer.clone();
+                    let ok = tokio::task::spawn_blocking(move || offer.within(limit))
+                        .await
+                        .unwrap_or(false);
+                    if !ok {
+                        return Err(FileError::TooLarge.into());
+                    }
                 }
             }
             inner.paths.relay().clone()
@@ -597,10 +608,15 @@ async fn send_file(
     write(s, Bytes::copy_from_slice(&req.fetch.to_le_bytes())).await?;
     let mut sealer = inner.keys.sealer(req.fetch);
     let mut pos = req.offset;
-    crate::trace::line("lane", format!("发文件开始：{} 字节", req.size));
+    // 和取的一方用同一套分段：一条流最多带 relay_chunk(limit) 字节，其余的开下一条流接着传
+    let end = match inner.limit {
+        Some(limit) if limit > 0 => (req.offset + relay_chunk(limit)).min(req.size),
+        _ => req.size,
+    };
+    crate::trace::line("lane", format!("发文件开始：{} 字节（本段到 {}）", req.size, end));
     let paused = offer.paused.clone();
     let served = offer.served.clone();
-    while pos < req.size {
+    while pos < end {
         // 双栏的暂停：停在这儿不发（额度攒着，对面积压到上限也就不再拷了）
         while paused.load(std::sync::atomic::Ordering::Relaxed) {
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -610,7 +626,7 @@ async fn send_file(
             .wait_for(|u| *u > pos)
             .await
             .map_err(|_| Stop::Broken)?;
-        let n = (until - pos).min(CHUNK as u64).min(req.size - pos) as usize;
+        let n = (until - pos).min(CHUNK as u64).min(end - pos) as usize;
         let (r, frame) = tokio::task::spawn_blocking(move || {
             let mut frame = Vec::with_capacity(PREFIX + n + SEAL_OVERHEAD);
             frame.resize(PREFIX + n, 0);

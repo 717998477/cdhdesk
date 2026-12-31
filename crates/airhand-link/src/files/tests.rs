@@ -345,6 +345,22 @@ async fn too_much_for_the_relay_is_refused() {
     assert_eq!(read_all(&mut f).await.unwrap(), content(600, 5));
 }
 
+/// 只能走中转时，单个大文件按中转上限分段传，不会被整份上限挡住
+#[tokio::test]
+async fn a_large_single_file_is_chunked_through_the_relay() {
+    let t = Temp::new("chunk");
+    let big = content(300 * 1024, 11);
+    std::fs::write(t.0.join("big.bin"), &big).unwrap();
+    let limit = 128 * 1024;
+    let mut pair = pair(Some(limit)).await;
+    pair.giver
+        .offer(Arc::new(LocalFs::new(&[t.0.join("big.bin")])));
+    let offer = next_offer(&mut pair).await;
+    let item = offer.items()[0].clone();
+    let mut f = offer.open(item.path.clone(), item.size, item.mtime);
+    assert_eq!(read_all(&mut f).await.unwrap(), big);
+}
+
 /// 复制之后文件变了：给的一方不给（大小对不上）；公告外面的、过期的公告、取用编号不递增的都不给
 #[tokio::test]
 async fn changed_missing_and_replayed_requests_fail() {

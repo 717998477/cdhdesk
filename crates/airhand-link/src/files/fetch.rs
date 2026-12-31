@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use airhand_proto::SessionLane;
-use airhand_proto::files::{FileEntry, FileError, FileMsg, MAX_FETCHES, WINDOW, reset};
+use airhand_proto::files::{FileEntry, FileError, FileMsg, MAX_FETCHES, WINDOW, relay_chunk, reset};
 use bytes::Bytes;
 use quinn::{ReadError, RecvStream, VarInt};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
@@ -336,6 +336,8 @@ struct Active {
     buf: Bytes,
     /// 额度给到了哪里
     granted: u64,
+    /// 这条流最多发到这里（中转上限内分段；不限时就是文件末尾）
+    end: u64,
     _permit: OwnedSemaphorePermit,
 }
 
@@ -370,6 +372,14 @@ impl RemoteFile {
             if self.active.is_none() {
                 self.start().await?;
             }
+            // 这一段发完了？再取时从当前位置开下一条流（大文件经中转分段，避开单条流的字节上限）
+            if self.active.as_ref().is_some_and(|a| self.pos >= a.end && self.pos < self.size && a.buf.is_empty()) {
+                // 等这一段的收尾把名额清掉（不主动 cancel，stream 自己结束）
+                self.active = None;
+                if self.active.is_none() {
+                    self.start().await?;
+                }
+            }
             let a = self.active.as_mut().expect("started above");
             if !a.buf.is_empty() {
                 let n = out.len().min(a.buf.len());
@@ -385,9 +395,9 @@ impl RemoteFile {
                     return Ok(n);
                 }
                 let a = self.active.as_mut().expect("reading from it");
-                // 读走了一半的额度：再给一个窗口
-                if a.granted < self.size && a.granted - a.at < WINDOW / 2 {
-                    a.granted = (a.at + WINDOW).min(self.size);
+                // 读走了一半的额度：再给一个窗口（不超过这一段的终点）
+                if a.granted < a.end && a.granted - a.at < WINDOW / 2 {
+                    a.granted = (a.at + WINDOW).min(a.end);
                     self.inner.send(FileMsg::Credit {
                         fetch: a.fetch,
                         until: a.granted,
@@ -440,7 +450,12 @@ impl RemoteFile {
             return Err(FileError::Closed);
         }
         let (tx, rx) = mpsc::channel((WINDOW as usize).div_ceil(airhand_proto::files::CHUNK) + 4);
-        let until = (self.pos + WINDOW).min(self.size);
+        // 有中转上限时大文件分段（和给的一方用同一套分段大小）
+        let end = match self.inner.limit {
+            Some(limit) if limit > 0 => (self.pos + relay_chunk(limit)).min(self.size),
+            _ => self.size,
+        };
+        let until = (self.pos + WINDOW).min(end);
         let fetch = {
             let mut r = self.inner.remote.lock().unwrap();
             if !r.offers.contains(&self.clip) {
@@ -453,7 +468,7 @@ impl RemoteFile {
                 Slot {
                     opener: Some(self.inner.keys.opener(fetch)),
                     tx,
-                    expected: self.size - self.pos,
+                    expected: end - self.pos,
                 },
             );
             fetch
@@ -473,6 +488,7 @@ impl RemoteFile {
             at: self.pos,
             buf: Bytes::new(),
             granted: until,
+            end,
             _permit: permit,
         });
         Ok(())
