@@ -245,18 +245,21 @@ fn run_bind(busid: &str) -> Result<(), String> {
             .args(["unbind", "--busid", busid])
             .output();
     }
-    crate::trace::line("usb", format!("bind {busid}: running usbipd bind"));
+    crate::trace::line("usb", format!("bind {busid}: running usbipd bind --force"));
+    // 必须先带 --force：装了 UsbDk 过滤驱动时，不带 --force 的 bind 虽然返回退出码 0、
+    // 列表里也显示 Shared，但实际没有把 VBoxUSB 绑到设备上，随后导入会报
+    // "Device in error state."（事件日志里是 VBoxUsb.ClaimDeviceOnce FileNotFound）。
     let mut r = command(&tool)
-        .args(["bind", "--busid", busid])
+        .args(["bind", "--force", "--busid", busid])
         .output()
         .map_err(|e| format!("无法运行 usbipd：{e}"))?;
     if !r.status.success() {
         let first = output_text(&r);
         let lower = first.to_ascii_lowercase();
-        // 本机装了 UsbDk 之类的 USB 过滤驱动时，usbipd-win 要求 --force 才肯共享
-        if lower.contains("usbdk") || lower.contains("--force") || first.contains("强制") {
+        // 没有 UsbDk 冲突或旧版 usbipd 不认 --force 时退回普通 bind
+        if lower.contains("unknown") || lower.contains("unrecognized") || lower.contains("--force") {
             r = command(&tool)
-                .args(["bind", "--force", "--busid", busid])
+                .args(["bind", "--busid", busid])
                 .output()
                 .map_err(|e| format!("无法运行 usbipd：{e}"))?;
         }
