@@ -265,8 +265,12 @@ fun CodeInput(
     BasicTextField(
         value = tfv,
         onValueChange = { v ->
+            // 输满 6 位提交后输入框会禁用、焦点被移走：这时系统输入法可能回传空串，
+            // 不能把它当成用户删空了（否则六位码刚输完就全部变空）。
+            if (!enabled) return@BasicTextField
             // 码表里的字符：26 个字母 + 数字 2-7，小写自动转大写，0/1 当 O/I
             val digits = v.text.map { Code.normalize(it) }.filter { it in Code.ALPHABET }.take(6).joinToString("")
+            if (digits.isEmpty() && tfv.text.length == 6) return@BasicTextField
             // 和输入框自己的上一个值比（`value` 要等重组才更新）：同一个值只通知一次
             val old = tfv.text
             tfv = TextFieldValue(digits, TextRange(digits.length))

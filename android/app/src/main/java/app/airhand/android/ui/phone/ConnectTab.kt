@@ -242,11 +242,25 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
         if (phase is RemoteSession.Phase.Failed) {
             error = phase.reason
             errorCode = s.code
-            if (phase.reason.needsPairing) askUser = PairingPrompt(s.code, phase.reason, s.mode, s.extension)
+            if (phase.reason.needsPairing) {
+                val cur = askUser
+                // 提前弹出的配对框已经开着时不要换掉（否则用户刚输入的配对码会被清空）
+                if (cur == null || cur.code != s.code) {
+                    askUser = PairingPrompt(s.code, phase.reason, s.mode, s.extension)
+                } else if (cur.problem != phase.reason) {
+                    askUser = cur.copy(problem = phase.reason)
+                }
+            } else if (askUser?.code == s.code) {
+                // 提前弹出的配对框对应的连接其实不是要配对（控制码不对、对方离线等），收起它
+                askUser = null
+            }
             app.endSession(s)
         }
-        // 连上了：这台已经在“我的设备”里，输入框清空
-        if (phase is RemoteSession.Phase.Live && Code.parse(code) == s.code) code = ""
+        // 连上了：这台已经在“我的设备”里，输入框清空；提前弹出的配对框也收起
+        if (phase is RemoteSession.Phase.Live) {
+            if (askUser?.code == s.code) askUser = null
+            if (Code.parse(code) == s.code) code = ""
+        }
     }
     // 终端也一样
     for ((t, p) in phases) key(t) {
@@ -258,10 +272,19 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
             if (p is RemoteSession.Phase.Failed) {
                 error = p.reason
                 errorCode = t.code
-                if (p.reason.needsPairing) askUser = PairingPrompt(t.code, p.reason, null)
+                if (p.reason.needsPairing) {
+                    val cur = askUser
+                    if (cur == null || cur.code != t.code) askUser = PairingPrompt(t.code, p.reason, null)
+                    else if (cur.problem != p.reason) askUser = cur.copy(problem = p.reason)
+                } else if (askUser?.code == t.code) {
+                    askUser = null
+                }
                 app.endTerminal(t)
             }
-            if (p is RemoteSession.Phase.Live && Code.parse(code) == t.code) code = ""
+            if (p is RemoteSession.Phase.Live) {
+                if (askUser?.code == t.code) askUser = null
+                if (Code.parse(code) == t.code) code = ""
+            }
         }
     }
 
@@ -292,6 +315,14 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
         }
         error = null
         errorCode = null
+        // 第一次连接（本机没记过对方公钥）：被控端一定会要求配对码。直接立刻弹出配对框，
+        // 不再先发起一次注定被拒的连接等对方回话，手机上不用卡很久才弹。
+        val known = devices.any { it.code == parsed && !it.hostKey.isNullOrBlank() }
+        if (!known) {
+            askUser = PairingPrompt(parsed, Problem("pairingRequired"), mode, resolution)
+            focus.clearFocus()
+            return
+        }
         app.startSession(parsed, mode, extension = resolution)
         focus.clearFocus()
     }
@@ -320,6 +351,12 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
         }
         error = null
         errorCode = null
+        val known = devices.any { it.code == parsed && !it.hostKey.isNullOrBlank() }
+        if (!known) {
+            askUser = PairingPrompt(parsed, Problem("pairingRequired"), null)
+            focus.clearFocus()
+            return
+        }
         app.startTerminal(parsed)
         focus.clearFocus()
     }
@@ -659,7 +696,14 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
             placeholder = "ABC123",
             keyboardType = KeyboardType.Text,
             validate = { if (Code.parse(it) != null) null else hint },
-            onDismiss = { askUser = null },
+            onDismiss = {
+                askUser = null
+                // 提前弹出的配对框被取消：同时停掉还在后台试探的连接，免得它回来又把配对框弹一遍
+                val cur = app.session.value
+                if (cur != null && cur.server == address && cur.code == c && cur.phase.value is RemoteSession.Phase.Connecting) {
+                    app.endSession(cur)
+                }
+            },
             onSave = {
                 askUser = null
                 if (app.controller !== client) return@EditTextDialog
