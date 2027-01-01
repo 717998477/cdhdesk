@@ -63,12 +63,12 @@ class SecureFlagHook : IXposedHookLoadPackage {
         }
         runCatching {
             XposedHelpers.findClassIfExists("android.view.SurfaceView", cl)?.let { cls ->
-                XposedHelpers.findAndHookMethod(cls, "setSecure", Boolean.TYPE, hook)
+                XposedHelpers.findAndHookMethod(cls, "setSecure", Boolean::class.javaPrimitiveType, hook)
             }
         }
         runCatching {
             XposedHelpers.findClassIfExists("android.view.SurfaceControl\$Builder", cl)?.let { cls ->
-                XposedHelpers.findAndHookMethod(cls, "setSecure", Boolean.TYPE, hook)
+                XposedHelpers.findAndHookMethod(cls, "setSecure", Boolean::class.javaPrimitiveType, hook)
             }
         }
     }
