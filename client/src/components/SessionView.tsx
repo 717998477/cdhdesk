@@ -1291,17 +1291,21 @@ function UsbList({ s, side, devices, detail, action, direction }: {
       {!detail && devices.length === 0 && <div className="usb-list-empty muted small">{t("usb.empty")}</div>}
       {devices.map((d) => {
         const tunnel = s.usbTunnelFor(direction, d.busid);
+        const kind = busidKind(d.busid);
+        const kindLabel = kind === "serial" ? t("usb.serial") : kind === "parallel" ? t("usb.parallel") : kind === "printer" ? t("usb.printer") : null;
         return (
           <div key={`${side}-${d.busid}`} className={`usb-device ${tunnel ? "active" : ""}`}>
             <span className="usb-device-meta">
-              <span className="ellipsis">{d.name}</span>
-              <span className="muted small">{d.busid} · {hex4(d.vid)}:{hex4(d.pid)}</span>
+              <span className="ellipsis">{kindLabel ? `${kindLabel} ${d.name}` : d.name}</span>
+              {kindLabel
+                ? <span className="muted small">{t("usb.portSub")}</span>
+                : <span className="muted small">{d.busid} · {hex4(d.vid)}:{hex4(d.pid)}</span>}
             </span>
             {tunnel ? (
               <span className="usb-device-state">
                 <span className="small">
                   {tunnel.state === "starting" && t("usb.starting")}
-                  {tunnel.state === "ready" && t("usb.ready", { busid: d.busid })}
+                  {tunnel.state === "ready" && (kindLabel ? t("usb.portReady", { name: kindLabel }) : t("usb.ready", { busid: d.busid }))}
                   {tunnel.state === "failed" && t("usb.failed")}
                 </span>
                 {tunnel.detail && <span className="muted small">{tunnel.detail}</span>}
@@ -1321,6 +1325,11 @@ function UsbList({ s, side, devices, detail, action, direction }: {
 
 function hex4(n: number): string {
   return n.toString(16).padStart(4, "0");
+}
+
+function busidKind(busid: string): "serial" | "parallel" | "printer" | null {
+  const k = busid.split(":", 1)[0];
+  return k === "serial" || k === "parallel" || k === "printer" ? k : null;
 }
 
 function micProblem(s: RemoteSession): boolean {

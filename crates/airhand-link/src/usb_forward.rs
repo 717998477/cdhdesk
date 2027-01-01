@@ -7,6 +7,7 @@
 //! 这样不需要两台电脑在同一个局域网，也不会把 USB/IP 端口暴露到公网。当前实现只支持 Windows 桌面版
 //! （Linux/macOS 返回明确的错误说明）。
 
+use std::io::{Read as _, Write as _};
 use std::path::PathBuf;
 use std::process::Command as StdCommand;
 use std::sync::{Arc, Mutex};
@@ -195,25 +196,356 @@ pub fn parse_usbipd_list(text: &str) -> Vec<UsbDevice> {
     out
 }
 
-/// 列出本机物理 USB 设备。第二个返回值是缺少工具/执行失败时的说明。
+/// 列出本机可重定向的设备：USB、串口、并口和打印机。第二个返回值是 USB 组件缺失/执行失败时的说明。
 pub fn list_local() -> (Vec<UsbDevice>, Option<String>) {
     if !cfg!(windows) {
         return (Vec::new(), Some("USB 重定向目前只支持 Windows 桌面版".into()));
     }
-    let Some(tool) = find_usbipd() else {
-        return (
+    let (mut out, detail) = match find_usbipd() {
+        Some(tool) => match command(&tool).arg("list").output() {
+            Ok(r) if r.status.success() => {
+                let text = String::from_utf8_lossy(&r.stdout).to_string();
+                (parse_usbipd_list(&text), None)
+            }
+            Ok(r) => (Vec::new(), Some(format!("列出 USB 设备失败：{}", output_text(&r)))),
+            Err(e) => (Vec::new(), Some(format!("无法运行 usbipd：{e}"))),
+        },
+        None => (
             Vec::new(),
             Some("未检测到 usbipd-win，请重新运行 Airhand 安装程序安装 USB 重定向组件".into()),
-        );
+        ),
     };
-    match command(&tool).arg("list").output() {
-        Ok(r) if r.status.success() => {
-            let text = String::from_utf8_lossy(&r.stdout).to_string();
-            (parse_usbipd_list(&text), None)
-        }
-        Ok(r) => (Vec::new(), Some(format!("列出 USB 设备失败：{}", output_text(&r)))),
-        Err(e) => (Vec::new(), Some(format!("无法运行 usbipd：{e}"))),
+    out.extend(list_ports_and_printers());
+    (out, detail)
+}
+
+/// 带类型前缀的可重定向设备：`serial:COM1`、`parallel:LPT1`、`printer:<名称>`。
+pub fn port_target(busid: &str) -> Option<(&str, &str)> {
+    let (kind, id) = busid.split_once(':')?;
+    match kind {
+        "serial" | "parallel" | "printer" if !id.is_empty() => Some((kind, id)),
+        _ => None,
     }
+}
+
+/// 解析列出串口/并口/打印机的脚本输出（每行 `类型<TAB>名称`）。
+pub fn parse_port_list(text: &str) -> Vec<UsbDevice> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let line = line.trim_end_matches('\r');
+        let Some((kind, id)) = line.split_once('\t') else { continue };
+        let id = id.trim();
+        if id.is_empty() || !matches!(kind, "serial" | "parallel" | "printer") {
+            continue;
+        }
+        let busid = format!("{kind}:{id}");
+        if out.iter().any(|d: &UsbDevice| d.busid == busid) {
+            continue;
+        }
+        out.push(UsbDevice {
+            busid,
+            name: id.to_string(),
+            vid: 0,
+            pid: 0,
+            bound: false,
+        });
+    }
+    out
+}
+
+fn port_list_script() -> &'static str {
+    r#"[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+try { [System.IO.Ports.SerialPort]::GetPortNames() | ForEach-Object { "serial`t$_" } } catch {}
+try {
+  $p = Get-ItemProperty 'HKLM:\HARDWARE\DEVICEMAP\PARALLEL PORTS' -ErrorAction Stop
+  $p.PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' } | ForEach-Object { "parallel`t$($_.Value)" }
+} catch {}
+try { Get-Printer -ErrorAction Stop | ForEach-Object { "printer`t$($_.Name)" } } catch {
+  try { Get-CimInstance Win32_Printer -ErrorAction Stop | ForEach-Object { "printer`t$($_.Name)" } } catch {}
+}"#
+}
+
+fn list_ports_and_printers() -> Vec<UsbDevice> {
+    if !cfg!(windows) {
+        return Vec::new();
+    }
+    match command(std::path::Path::new("powershell.exe"))
+        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", port_list_script()])
+        .output()
+    {
+        Ok(r) if r.status.success() => parse_port_list(&String::from_utf8_lossy(&r.stdout)),
+        _ => Vec::new(),
+    }
+}
+
+/// Windows 串口读超时：没有数据时 100ms 返回 0 字节，泵线程才能及时退出并释放 COM 口。
+#[cfg(windows)]
+mod win_serial {
+    use std::os::windows::io::AsRawHandle;
+
+    #[repr(C)]
+    struct CommTimeouts {
+        read_interval_timeout: u32,
+        read_total_timeout_multiplier: u32,
+        read_total_timeout_constant: u32,
+        write_total_timeout_multiplier: u32,
+        write_total_timeout_constant: u32,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetCommTimeouts(h: *mut core::ffi::c_void, t: *const CommTimeouts) -> i32;
+    }
+
+    pub fn configure(f: &std::fs::File) -> bool {
+        let t = CommTimeouts {
+            read_interval_timeout: 100,
+            read_total_timeout_multiplier: 0,
+            read_total_timeout_constant: 0,
+            write_total_timeout_multiplier: 0,
+            write_total_timeout_constant: 5000,
+        };
+        unsafe { SetCommTimeouts(f.as_raw_handle() as _, &t) != 0 }
+    }
+}
+
+/// 打开本机物理串口/并口，并把字节流泵进返回的本机 TCP 连接；对端经 Airhand 隧道读写它。
+fn open_device_file(kind: &str, id: &str) -> Result<std::fs::File, String> {
+    match kind {
+        "serial" => {
+            let port = id.trim_start_matches(r"\\.\").trim_end_matches(':');
+            let _ = command(std::path::Path::new("mode.com"))
+                .arg(format!("{port}:"))
+                .args(["BAUD=115200", "PARITY=N", "DATA=8", "STOP=1", "XON=OFF"])
+                .output();
+            std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(format!(r"\\.\{port}"))
+                .map_err(|e| format!("打开串口 {port} 失败：{e}"))
+        }
+        "parallel" => {
+            let port = id.trim_start_matches(r"\\.\").trim_end_matches(':');
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(format!(r"\\.\{port}"))
+                .map_err(|e| format!("打开并口 {port} 失败：{e}"))
+        }
+        _ => Err("不是串口或并口".into()),
+    }
+}
+
+fn print_raw(printer: &str, bytes: &[u8]) -> Result<(), String> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let file = std::env::temp_dir().join(format!("airhand-print-{}-{stamp}.bin", std::process::id()));
+    std::fs::write(&file, bytes).map_err(|e| format!("写打印临时文件失败：{e}"))?;
+    let script = r#"$ErrorActionPreference = 'Stop'
+$src = @'
+using System;
+using System.Runtime.InteropServices;
+public static class AirhandRawPrint {
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+  public struct DOCINFO { [MarshalAs(UnmanagedType.LPWStr)] public string pDocName; [MarshalAs(UnmanagedType.LPWStr)] public string pOutputFile; [MarshalAs(UnmanagedType.LPWStr)] public string pDataType; }
+  [DllImport("winspool.drv", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool OpenPrinter(string p, out IntPtr h, IntPtr d);
+  [DllImport("winspool.drv", SetLastError = true)] static extern bool ClosePrinter(IntPtr h);
+  [DllImport("winspool.drv", CharSet = CharSet.Unicode, SetLastError = true)] static extern int StartDocPrinter(IntPtr h, int level, ref DOCINFO di);
+  [DllImport("winspool.drv", SetLastError = true)] static extern bool EndDocPrinter(IntPtr h);
+  [DllImport("winspool.drv", SetLastError = true)] static extern bool StartPagePrinter(IntPtr h);
+  [DllImport("winspool.drv", SetLastError = true)] static extern bool EndPagePrinter(IntPtr h);
+  [DllImport("winspool.drv", SetLastError = true)] static extern bool WritePrinter(IntPtr h, byte[] p, int n, out int w);
+  public static string Send(string printer, string file) {
+    IntPtr h;
+    if (!OpenPrinter(printer, out h, IntPtr.Zero)) return "OpenPrinter " + Marshal.GetLastWin32Error();
+    try {
+      var di = new DOCINFO { pDocName = "Airhand", pDataType = "RAW" };
+      if (StartDocPrinter(h, 1, ref di) == 0) return "StartDocPrinter " + Marshal.GetLastWin32Error();
+      StartPagePrinter(h);
+      byte[] data = System.IO.File.ReadAllBytes(file);
+      int w;
+      bool ok = WritePrinter(h, data, data.Length, out w);
+      EndPagePrinter(h);
+      EndDocPrinter(h);
+      if (!ok) return "WritePrinter " + Marshal.GetLastWin32Error();
+      return "OK";
+    } finally { ClosePrinter(h); }
+  }
+}
+'@
+Add-Type -TypeDefinition $src
+[AirhandRawPrint]::Send($env:AIRHAND_PRINTER, $env:AIRHAND_PRINTFILE)"#;
+    let out = command(std::path::Path::new("powershell.exe"))
+        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script])
+        .env("AIRHAND_PRINTER", printer)
+        .env("AIRHAND_PRINTFILE", &file)
+        .output();
+    let _ = std::fs::remove_file(&file);
+    match out {
+        Ok(r) => {
+            let text = output_text(&r);
+            if r.status.success() && text.trim() == "OK" {
+                Ok(())
+            } else {
+                Err(format!("打印到 {printer} 失败：{text}"))
+            }
+        }
+        Err(e) => Err(format!("无法运行打印组件：{e}")),
+    }
+}
+
+fn pump_serial(sock: std::net::TcpStream, dev: std::fs::File) {
+    #[cfg(windows)]
+    let _ = win_serial::configure(&dev);
+    let Ok(mut sock_r) = sock.try_clone() else { return };
+    let mut sock_w = sock;
+    let _ = sock_w.set_nodelay(true);
+    let Ok(mut dev_w) = dev.try_clone() else { return };
+    let closed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let closed_up = closed.clone();
+    let up = std::thread::spawn(move || {
+        let mut buf = [0u8; 8192];
+        loop {
+            match sock_r.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if dev_w.write_all(&buf[..n]).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+        closed_up.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = sock_r.shutdown(std::net::Shutdown::Both);
+    });
+    let mut dev_r = dev;
+    let mut buf = [0u8; 8192];
+    loop {
+        match dev_r.read(&mut buf) {
+            // 串口读超时：0 字节不是断开，检查一下另一方向是否已经关了
+            Ok(0) => {
+                if closed.load(std::sync::atomic::Ordering::Relaxed) {
+                    break;
+                }
+            }
+            Ok(n) => {
+                if sock_w.write_all(&buf[..n]).is_err() {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    closed.store(true, std::sync::atomic::Ordering::Relaxed);
+    let _ = sock_w.shutdown(std::net::Shutdown::Both);
+    let _ = up.join();
+}
+
+fn pump_writer(mut sock: std::net::TcpStream, mut dev: std::fs::File) {
+    let mut buf = [0u8; 8192];
+    loop {
+        match sock.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                if dev.write_all(&buf[..n]).is_err() {
+                    break;
+                }
+            }
+        }
+    }
+    let _ = sock.shutdown(std::net::Shutdown::Both);
+}
+
+fn pump_printer(mut sock: std::net::TcpStream, printer: &str) {
+    let _ = sock.set_read_timeout(Some(Duration::from_millis(250)));
+    let mut job: Vec<u8> = Vec::new();
+    let mut buf = [0u8; 65536];
+    let flush = |job: &mut Vec<u8>| {
+        if job.is_empty() {
+            return;
+        }
+        if let Err(e) = print_raw(printer, job) {
+            crate::trace::line("usb", format!("printer {printer}: {e}"));
+        }
+        job.clear();
+    };
+    loop {
+        match sock.read(&mut buf) {
+            Ok(0) => {
+                flush(&mut job);
+                break;
+            }
+            Ok(n) => job.extend_from_slice(&buf[..n]),
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
+                flush(&mut job);
+            }
+            Err(_) => {
+                flush(&mut job);
+                break;
+            }
+        }
+    }
+    let _ = sock.shutdown(std::net::Shutdown::Both);
+}
+
+/// 把本机物理设备（串口/并口/打印机）接成本机临时 TCP 服务，返回连上它的一条流给隧道桥接。
+async fn open_device_stream(busid: &str) -> Result<TcpStream, String> {
+    if !cfg!(windows) {
+        return Err("串口/并口/打印机重定向目前只支持 Windows 桌面版".into());
+    }
+    let (kind, id) = port_target(busid).ok_or_else(|| "未知的端口重定向设备".to_string())?;
+    let kind = kind.to_string();
+    let id = id.to_string();
+    let listener = TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .map_err(|e| format!("本机设备通道监听失败：{e}"))?;
+    let addr = listener
+        .local_addr()
+        .map_err(|e| format!("取不到本机设备通道端口：{e}"))?;
+    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel::<Result<(), String>>();
+    std::thread::spawn(move || {
+        let dev = if kind == "printer" {
+            None
+        } else {
+            match open_device_file(&kind, &id) {
+                Ok(f) => Some(f),
+                Err(e) => {
+                    let _ = ready_tx.send(Err(e));
+                    return;
+                }
+            }
+        };
+        let sock = match std::net::TcpStream::connect(addr) {
+            Ok(s) => s,
+            Err(e) => {
+                let _ = ready_tx.send(Err(format!("连接本机设备通道失败：{e}")));
+                return;
+            }
+        };
+        let _ = ready_tx.send(Ok(()));
+        match kind.as_str() {
+            "serial" => pump_serial(sock, dev.unwrap()),
+            "parallel" => pump_writer(sock, dev.unwrap()),
+            "printer" => pump_printer(sock, &id),
+            _ => {}
+        }
+    });
+    let stream = tokio::time::timeout(Duration::from_secs(8), async {
+        match ready_rx.await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => return Err(e),
+            Err(_) => return Err("设备泵意外退出".to_string()),
+        }
+        let (s, _) = listener
+            .accept()
+            .await
+            .map_err(|e| format!("连接本机设备通道失败：{e}"))?;
+        Ok(s)
+    })
+    .await
+    .map_err(|_| "打开设备超时".to_string())??;
+    Ok(stream)
 }
 
 fn run_bind(busid: &str) -> Result<(), String> {
@@ -422,6 +754,7 @@ struct CtrlTunnel {
     task: Option<AbortHandle>,
     start_task: Option<AbortHandle>,
     attaching: bool,
+    host_detail: Option<String>,
     bound_local: bool,
     local_ready: bool,
     host_ready: bool,
@@ -519,6 +852,7 @@ impl ControllerUsb {
                     task: None,
                     start_task: None,
                     attaching: false,
+                    host_detail: None,
                     bound_local: false,
                     local_ready: false,
                     host_ready: false,
@@ -555,6 +889,17 @@ impl ControllerUsb {
 
     /// 本地导出：共享本机 USB 设备，连接本机 usbipd 服务并等远程把设备接进去。
     async fn start_local_export(self: Arc<Self>, generation: u32, busid: String) {
+        if port_target(&busid).is_some() {
+            match open_device_stream(&busid).await {
+                Ok(stream) => {
+                    if self.is_current(generation) && self.install_bridge(stream, generation) {
+                        self.mark_local_ready(generation);
+                    }
+                }
+                Err(e) => self.fail_now(generation, e),
+            }
+            return;
+        }
         info!("usb: bind local device {busid}");
         let b = busid.clone();
         let bound = tokio::task::spawn_blocking(move || run_bind(&b)).await;
@@ -676,14 +1021,18 @@ impl ControllerUsb {
             match m.get_mut(&generation) {
                 Some(t) => {
                     t.local_ready = true;
-                    t.host_ready && t.tx.is_some()
+                    if t.host_ready && t.tx.is_some() {
+                        Some(if port_target(&t.busid).is_some() { t.host_detail.clone() } else { None })
+                    } else {
+                        None
+                    }
                 }
-                None => false,
+                None => None,
             }
         };
-        if ready {
+        if let Some(detail) = ready {
             crate::trace::line("usb", format!("controller gen {generation} ready"));
-            self.emit(generation, UsbForwardState::Ready, None);
+            self.emit(generation, UsbForwardState::Ready, detail);
         }
     }
 
@@ -708,12 +1057,13 @@ impl ControllerUsb {
         // 当前任务就是桥接任务自身，不要再 abort 自己
         t.task = None;
         let CtrlTunnel { task, start_task, bound_local, busid, .. } = t;
+        let port = port_target(&busid).is_some();
         self.release(task, start_task, bound_local, busid);
         crate::trace::line("usb", format!("controller gen {generation} bridge closed"));
         self.emit(
             generation,
             UsbForwardState::Failed,
-            Some("USB 设备连接已断开".into()),
+            Some(if port { "设备连接已断开".into() } else { "USB 设备连接已断开".into() }),
         );
     }
 
@@ -744,6 +1094,7 @@ impl ControllerUsb {
                 }
                 UsbForwardState::Ready => {
                     t.host_ready = true;
+                    t.host_detail = detail.clone();
                     if t.direction == UsbDirection::RemoteToLocal {
                         if !t.attaching && t.tx.is_none() && !t.local_ready {
                             t.attaching = true;
@@ -751,7 +1102,8 @@ impl ControllerUsb {
                             busid = t.busid.clone();
                         }
                     } else if t.local_ready && t.tx.is_some() {
-                        emit = Some((UsbForwardState::Ready, None));
+                        let port_detail = if port_target(&t.busid).is_some() { detail.clone() } else { None };
+                        emit = Some((UsbForwardState::Ready, port_detail));
                     } else {
                         emit = Some((UsbForwardState::Starting, None));
                     }
@@ -806,6 +1158,10 @@ impl ControllerUsb {
 
     /// 远程已经共享它的设备：在本机起临时端口让 usbip.exe attach 进来，并把 TCP 桥接到 Airhand。
     async fn run_local_attach(self: Arc<Self>, generation: u32, busid: String) {
+        if port_target(&busid).is_some() {
+            self.run_local_attach_port(generation, busid).await;
+            return;
+        }
         let result: Result<(), String> = tokio::time::timeout(ATTACH_TIMEOUT, async {
             let listener = TcpListener::bind(("127.0.0.1", 0))
                 .await
@@ -879,6 +1235,51 @@ impl ControllerUsb {
                 if e != "已取消" {
                     warn!("usb: local attach failed: {e}");
                     self.fail_now(generation, e);
+                }
+            }
+        }
+    }
+
+    /// 远程物理端口/打印机已经接好：在本机开一个只监听 127.0.0.1 的 TCP 端口，本机程序连上它就能用远程设备。
+    async fn run_local_attach_port(self: Arc<Self>, generation: u32, busid: String) {
+        let listener = match TcpListener::bind(("127.0.0.1", 0)).await {
+            Ok(l) => l,
+            Err(e) => {
+                self.fail_now(generation, format!("本机监听端口失败：{e}"));
+                return;
+            }
+        };
+        let addr = match listener.local_addr() {
+            Ok(a) => a,
+            Err(e) => {
+                self.fail_now(generation, format!("取不到本机监听地址：{e}"));
+                return;
+            }
+        };
+        if !self.is_current(generation) {
+            return;
+        }
+        {
+            let mut m = self.inner.lock().unwrap();
+            if let Some(t) = m.get_mut(&generation) {
+                t.local_ready = true;
+            }
+        }
+        self.emit(
+            generation,
+            UsbForwardState::Ready,
+            Some(format!("本机 TCP {addr}（用串口/打印工具连接这个地址）")),
+        );
+        crate::trace::line("usb", format!("controller gen {generation} port listening on {addr} for {busid}"));
+        match listener.accept().await {
+            Ok((s, _)) => {
+                if self.is_current(generation) {
+                    self.install_bridge(s, generation);
+                }
+            }
+            Err(e) => {
+                if self.is_current(generation) {
+                    self.fail_now(generation, format!("接受本机连接失败：{e}"));
                 }
             }
         }
@@ -1119,6 +1520,10 @@ impl HostUsb {
 
     /// 控制端导出它的设备：远程起临时端口让 usbip.exe attach，把设备的 USB 流量接过 Airhand 隧道。
     async fn accept_attach(self: Arc<Self>, generation: u32, busid: String) {
+        if port_target(&busid).is_some() {
+            self.accept_port_attach(generation, busid).await;
+            return;
+        }
         let result: Result<(), String> = tokio::time::timeout(ATTACH_TIMEOUT, async {
             let listener = TcpListener::bind(("127.0.0.1", 0))
                 .await
@@ -1204,6 +1609,18 @@ impl HostUsb {
 
     /// 远程导出本机 USB 设备：共享并连接本机 usbipd，等控制端来 attach。
     async fn export_local(self: Arc<Self>, generation: u32, busid: String) {
+        if port_target(&busid).is_some() {
+            match open_device_stream(&busid).await {
+                Ok(stream) => {
+                    if self.is_current(generation) && self.install_bridge(stream, generation) {
+                        crate::trace::line("usb", format!("host gen {generation} port export ready"));
+                        self.emit(generation, UsbForwardState::Ready, None);
+                    }
+                }
+                Err(e) => self.fail_now(generation, e),
+            }
+            return;
+        }
         info!("usb: bind remote device {busid}");
         let b = busid.clone();
         let bound = tokio::task::spawn_blocking(move || run_bind(&b)).await;
@@ -1243,6 +1660,45 @@ impl HostUsb {
         if self.is_current(generation) && self.install_bridge(stream, generation) {
             crate::trace::line("usb", format!("host gen {generation} ready"));
             self.emit(generation, UsbForwardState::Ready, None);
+        }
+    }
+
+    /// 控制端导出它的端口/打印机：远程开一个只监听 127.0.0.1 的 TCP 端口，远程程序连上它即可使用控制端的设备。
+    async fn accept_port_attach(self: Arc<Self>, generation: u32, busid: String) {
+        let listener = match TcpListener::bind(("127.0.0.1", 0)).await {
+            Ok(l) => l,
+            Err(e) => {
+                self.fail_now(generation, format!("远程监听端口失败：{e}"));
+                return;
+            }
+        };
+        let addr = match listener.local_addr() {
+            Ok(a) => a,
+            Err(e) => {
+                self.fail_now(generation, format!("取不到远程监听地址：{e}"));
+                return;
+            }
+        };
+        if !self.is_current(generation) {
+            return;
+        }
+        self.emit(
+            generation,
+            UsbForwardState::Ready,
+            Some(format!("远程 TCP {addr}（在远程电脑用串口/打印工具连接这个地址）")),
+        );
+        crate::trace::line("usb", format!("host gen {generation} port listening on {addr} for {busid}"));
+        match listener.accept().await {
+            Ok((s, _)) => {
+                if self.is_current(generation) {
+                    self.install_bridge(s, generation);
+                }
+            }
+            Err(e) => {
+                if self.is_current(generation) {
+                    self.fail_now(generation, format!("接受远程连接失败：{e}"));
+                }
+            }
         }
     }
 
@@ -1425,5 +1881,17 @@ Persisted:\n";
         assert!(d[1].bound);
         assert_eq!(d[1].name, "USB Mass Storage Device");
         assert_eq!(d[2].busid, "2-1");
+    }
+
+    #[test]
+    fn parses_serial_parallel_printer_list() {
+        let d = parse_port_list("serial\tCOM3\r\nparallel\tLPT1\nprinter\tHP LaserJet MFP M232-M237\nserial\tCOM3\nbad\tignored\n");
+        assert_eq!(d.len(), 3);
+        assert_eq!(d[0].busid, "serial:COM3");
+        assert_eq!(d[0].name, "COM3");
+        assert_eq!(d[1].busid, "parallel:LPT1");
+        assert_eq!(d[2].busid, "printer:HP LaserJet MFP M232-M237");
+        assert_eq!(port_target(&d[2].busid), Some(("printer", "HP LaserJet MFP M232-M237")));
+        assert!(port_target("1-4").is_none());
     }
 }
