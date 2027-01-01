@@ -3,3 +3,8 @@
 -keepclasseswithmembernames class * {
     native <methods>;
 }
+
+# LSPosed 模块入口由 assets/xposed_init 按类名加载；Xposed API 由 LSPosed 在运行时提供
+-keep class app.airhand.android.xposed.** { *; }
+-keep class de.robv.android.xposed.** { *; }
+-dontwarn de.robv.android.xposed.**

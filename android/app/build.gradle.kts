@@ -4,7 +4,7 @@ plugins {
 }
 
 // 产品版本与桌面客户端一致（client/src-tauri/tauri.conf.json）；发布时 CI 按 tag 改写（.github/scripts/set-version.mjs）
-val appVersion = "0.6.92"
+val appVersion = "0.6.93"
 
 /**
  * versionCode 由版本号算出：主版本 × 1000000 + 次版本 × 10000 + 修订号 × 100 + 后缀（rc.N → N，正式版 → 99）。
@@ -197,6 +197,8 @@ dependencies {
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.compose.material.icons)
     debugImplementation(libs.androidx.compose.ui.tooling)
+    // LSPosed 模块：只在编译时引用 Xposed API，运行时由 LSPosed 提供
+    compileOnly("de.robv.android.xposed:api:82")
 
     testImplementation(libs.junit)
     testImplementation(libs.json)

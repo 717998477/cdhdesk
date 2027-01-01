@@ -380,6 +380,26 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
                     action = stringResource(R.string.retry),
                     onAction = { RootGrant.ensureAsync(ctx) },
                 )
+                SettingRow(
+                    Icons.Outlined.VisibilityOff,
+                    stringResource(R.string.lsp_hook_title),
+                    stringResource(
+                        if (findLsposed(ctx) != null) R.string.lsp_hook_desc else R.string.lsp_hook_missing,
+                    ),
+                ) {
+                    FilledTonalButton(
+                        onClick = {
+                            val pkg = findLsposed(ctx)
+                            val intent = pkg?.let { ctx.packageManager.getLaunchIntentForPackage(it) }
+                            if (intent != null) {
+                                runCatching { ctx.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                            } else {
+                                scope.launch { snackbar.showSnackbar(ctx.getString(R.string.lsp_hook_missing)) }
+                            }
+                        },
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    ) { Text(stringResource(R.string.open_lsposed)) }
+                }
                 PermissionRow(
                     icon = Icons.Outlined.Folder,
                     title = stringResource(R.string.perm_files),
@@ -649,6 +669,11 @@ private fun SharingCard(code: String?, server: ServerState, onCopy: () -> Unit, 
         }
     }
 }
+
+/** 检测已安装的 LSPosed 管理器（不同版本/分支的包名）。 */
+private fun findLsposed(ctx: Context): String? =
+    listOf("org.lsposed.manager", "io.github.lsposed.manager", "com.solohsu.android.edxp.manager", "org.meowcat.edxposed.manager")
+        .firstOrNull { pkg -> runCatching { ctx.packageManager.getPackageInfo(pkg, 0) }.isSuccess }
 
 @Composable
 private fun PermissionRow(

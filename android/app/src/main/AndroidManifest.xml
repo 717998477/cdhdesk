@@ -46,6 +46,13 @@
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
 
     <!-- 数据只放在应用自己的目录里：不备份、不迁移到别的设备，卸载时全部删除 -->
+    <queries>
+        <package android:name="org.lsposed.manager" />
+        <package android:name="io.github.lsposed.manager" />
+        <package android:name="com.solohsu.android.edxp.manager" />
+        <package android:name="org.meowcat.edxposed.manager" />
+    </queries>
+
     <application
         android:name=".AirhandApp"
         android:allowBackup="false"
@@ -61,6 +68,11 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.Airhand"
         tools:targetApi="35">
+
+        <!-- LSPosed 模块：勾选目标 App 后清除 FLAG_SECURE，解决远程控制黑屏 -->
+        <meta-data android:name="xposedmodule" android:value="true" />
+        <meta-data android:name="xposeddescription" android:value="@string/xposed_desc" />
+        <meta-data android:name="xposedminversion" android:value="82" />
 
         <!-- 手机 / 平板 -->
         <activity

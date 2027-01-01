@@ -16,6 +16,8 @@ dependencyResolutionManagement {
         mavenCentral()
         maven("https://maven.aliyun.com/repository/public")
         maven("https://maven.aliyun.com/repository/google")
+        // LSPosed / Xposed 模块编译用的 API（compileOnly，不打进 APK）
+        maven("https://api.xposed.info/")
     }
 }
 
