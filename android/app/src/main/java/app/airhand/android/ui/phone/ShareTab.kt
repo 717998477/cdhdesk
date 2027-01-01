@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -32,6 +33,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BatteryAlert
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Notifications
@@ -139,6 +141,21 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
     // 单独授权不是开始共享，不要接着弹录屏确认，也不要打断正在运行的共享。
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         perms.refresh()
+    }
+    val filesPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        perms.refresh()
+    }
+    fun askAllFiles() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            openAllFilesSettings(ctx)
+        } else {
+            filesPermission.launch(
+                arrayOf(
+                    Manifest.permission.READ_EXTERNAL_STORAGE,
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                ),
+            )
+        }
     }
     fun start() {
         HostState.update { it.copy(stoppedReason = null) }
@@ -304,6 +321,14 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
         ) {
             Column(Modifier.padding(vertical = 4.dp)) {
+                PermissionRow(
+                    icon = Icons.Outlined.Folder,
+                    title = stringResource(R.string.perm_files),
+                    desc = stringResource(R.string.perm_files_desc),
+                    granted = perms.files,
+                    action = stringResource(R.string.turn_on),
+                    onAction = { askAllFiles() },
+                )
                 if (!settings.hostViewOnly) PermissionRow(
                     icon = Icons.Outlined.TouchApp,
                     title = stringResource(R.string.perm_control),
@@ -641,6 +666,7 @@ internal fun AccessibilityGuide(
 /** 各项权限的当前状态（回到前台时刷新） */
 class PermissionState(private val ctx: Context) {
     var accessibility by mutableStateOf(false)
+    var files by mutableStateOf(false)
     var audio by mutableStateOf(false)
     var notifications by mutableStateOf(false)
     var battery by mutableStateOf(false)
@@ -648,6 +674,11 @@ class PermissionState(private val ctx: Context) {
 
     fun refresh() {
         accessibility = InputService.isEnabled(ctx)
+        files = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Environment.isExternalStorageManager()
+        } else {
+            granted(Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
         audio = Build.VERSION.SDK_INT < 29 || granted(Manifest.permission.RECORD_AUDIO)
         notifications = Build.VERSION.SDK_INT < 33 || granted(Manifest.permission.POST_NOTIFICATIONS)
         battery = (ctx.getSystemService(Context.POWER_SERVICE) as PowerManager).isIgnoringBatteryOptimizations(ctx.packageName)
@@ -670,6 +701,26 @@ private fun rememberPermissions(): PermissionState {
         onDispose { owner.lifecycle.removeObserver(obs) }
     }
     return state
+}
+
+private fun openAllFilesSettings(ctx: Context): Boolean {
+    val uri = Uri.parse("package:${ctx.packageName}")
+    val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, uri)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    return try {
+        ctx.startActivity(intent)
+        true
+    } catch (e: Exception) {
+        ctx.getString(R.string.pane_all_files_denied).let {
+            android.widget.Toast.makeText(ctx, it, android.widget.Toast.LENGTH_LONG).show()
+        }
+        try {
+            ctx.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            true
+        } catch (e2: Exception) {
+            false
+        }
+    }
 }
 
 @SuppressLint("BatteryLife")

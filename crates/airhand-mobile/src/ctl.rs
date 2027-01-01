@@ -493,7 +493,7 @@ impl Ctl {
         let answer = rt().block_on(disk.call(msg));
         match answer {
             Some(DiskMsg::RootsReply { roots, error, .. }) => match error {
-                Some(e) => err(Problem::failed(format!("列盘符失败：{e:?}"))),
+                Some(e) => err(Problem::failed(disk_error_text(e, "列盘符失败"))),
                 None => json!({ "ok": roots }).to_string(),
             },
             Some(DiskMsg::ListReply {
@@ -502,15 +502,15 @@ impl Ctl {
                 error,
                 ..
             }) => match error {
-                Some(e) => err(Problem::failed(format!("列目录失败：{e:?}"))),
+                Some(e) => err(Problem::failed(disk_error_text(e, "列目录失败"))),
                 None => json!({ "ok": { "entries": entries, "more": more } }).to_string(),
             },
             Some(DiskMsg::StatReply { entry, error, .. }) => match error {
-                Some(e) => err(Problem::failed(format!("找不到：{e:?}"))),
+                Some(e) => err(Problem::failed(disk_error_text(e, "找不到"))),
                 None => json!({ "ok": entry }).to_string(),
             },
             Some(DiskMsg::Reply { entry, error, .. }) => match error {
-                Some(e) => err(Problem::failed(format!("操作失败：{e:?}"))),
+                Some(e) => err(Problem::failed(disk_error_text(e, "操作失败"))),
                 None => json!({ "ok": entry }).to_string(),
             },
             Some(other) => err(Problem::failed(format!("对方答的不是要的：{other:?}"))),
@@ -541,7 +541,7 @@ impl Ctl {
                 id, entry, error, ..
             }) => {
                 if let Some(e) = error {
-                    return err(Problem::failed(format!("打不开 {path}：{e:?}")));
+                    return err(Problem::failed(disk_error_text(e, &format!("打不开 {path}"))));
                 }
                 match id {
                     Some(id) => (id, entry.map(|e| e.size).unwrap_or(0)),
@@ -586,7 +586,7 @@ impl Ctl {
                 id, entry, error, ..
             }) => {
                 if let Some(e) = error {
-                    return err(Problem::failed(format!("打不开 {path}：{e:?}")));
+                    return err(Problem::failed(disk_error_text(e, &format!("打不开 {path}"))));
                 }
                 let _ = entry;
                 match id {
@@ -628,6 +628,15 @@ impl Ctl {
             }
             Err(p) => err(p),
         }
+    }
+}
+
+/// 共享磁盘错误转成人能看懂的话；Android 被控端最常见的 Denied 是没开“所有文件访问权限”
+fn disk_error_text(e: airhand_proto::disk::DiskError, what: &str) -> String {
+    if e == airhand_proto::disk::DiskError::Denied {
+        format!("{what}：拒绝访问（请确认被控端有权限；Android 被控手机需在 Airhand“共享本机”页开启“所有文件访问权限”）")
+    } else {
+        format!("{what}：{e:?}")
     }
 }
 

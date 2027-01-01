@@ -176,6 +176,8 @@
     <string name="pairing_title">Enter the pairing code</string>
     <string name="pairing_label">Pairing code</string>
     <string name="pairing_hint">The 6-digit pairing code shown on the other device (on Airhand\'s home page on a computer, under Share screen in Airhand on a phone). It remembers this phone once paired</string>
+    <string name="perm_files">All files access</string>
+    <string name="perm_files_desc">Lets Airhand list, read and save files in phone storage for two-pane transfer; enable it on the shared phone too so the controller can send files over</string>
     <string name="perm_battery">Run in background</string>
     <string name="perm_battery_desc">Keeps the system from stopping sharing when the screen is locked or you switch apps</string>
     <string name="a11y_guide_title">Turn on remote control</string>

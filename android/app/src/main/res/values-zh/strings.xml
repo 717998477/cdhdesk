@@ -172,6 +172,8 @@
     <string name="pairing_title">输入配对码</string>
     <string name="pairing_label">配对码</string>
     <string name="pairing_hint">对方显示的 6 位配对码（电脑在 Airhand 主页上，手机在 Airhand 的“共享本机”页）。配对之后对方记住这台手机，下次不用再输</string>
+    <string name="perm_files">所有文件访问权限</string>
+    <string name="perm_files_desc">双栏互传时用于浏览、读取和保存手机存储里的文件；被控手机也需要开启，对方才能把文件传过来</string>
     <string name="perm_battery">后台运行</string>
     <string name="perm_battery_desc">避免锁屏或切到后台后被系统停止</string>
     <string name="a11y_guide_title">开启远程操作</string>
