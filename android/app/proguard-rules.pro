@@ -4,7 +4,10 @@
     native <methods>;
 }
 
-# LSPosed 模块入口由 assets/xposed_init 按类名加载；Xposed API 由 LSPosed 在运行时提供
+# LSPosed 现代 libxposed API 模块入口由 META-INF/xposed/java_init.list 按类名加载；API 由 LSPosed 运行时提供
 -keep class app.airhand.android.xposed.** { *; }
--keep class de.robv.android.xposed.** { *; }
--dontwarn de.robv.android.xposed.**
+-keep,allowoptimization,allowobfuscation public class * extends io.github.libxposed.api.XposedModule {
+    public <init>();
+}
+-adaptresourcefilecontents META-INF/xposed/java_init.list
+-dontwarn io.github.libxposed.**

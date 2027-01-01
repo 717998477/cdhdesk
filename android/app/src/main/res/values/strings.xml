@@ -190,9 +190,9 @@
     <string name="root_grant_checking">Checking root and granting permissions…</string>
     <string name="root_grant_failed">Root detected but auto-grant failed. Retry or grant manually below.</string>
     <string name="root_grant_off">No root detected. Grant the permissions below manually as usual.</string>
-    <string name="xposed_desc">Clear FLAG_SECURE in selected apps so Airhand remote control no longer shows a black screen (enable in LSPosed and pick target apps)</string>
+    <string name="xposed_desc">Dual-mode screen capture fix for Airhand. Per-app mode: enable in LSPosed and select target apps. Global mode: select the system framework (system) scope (optionally System UI and Screenshot) to disable secure-screen blacking for all apps.</string>
     <string name="lsp_hook_title">Fix protected-screen black screen (LSPosed)</string>
-    <string name="lsp_hook_desc">LSPosed detected: open LSPosed → Modules → enable Airhand → select the apps you need to view → restart the target app to see its screen.</string>
+    <string name="lsp_hook_desc">LSPosed detected. Per-app mode: enable Airhand → select only the apps you need to view. Global mode: also select the 3 system scopes (system framework system, Screenshot, System UI) → restart the phone. To go back to per-app mode, unselect those system scopes.</string>
     <string name="lsp_hook_missing">LSPosed not detected. Root alone cannot bypass FLAG_SECURE; install and enable LSPosed on the controlled phone first.</string>
     <string name="open_lsposed">Open LSPosed</string>
     <string name="perm_battery">Run in background</string>
