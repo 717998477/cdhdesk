@@ -178,6 +178,13 @@
     <string name="pairing_hint">The 6-digit pairing code shown on the other device (on Airhand\'s home page on a computer, under Share screen in Airhand on a phone). It remembers this phone once paired</string>
     <string name="perm_files">All files access</string>
     <string name="perm_files_desc">Lets Airhand list, read and save files in phone storage for two-pane transfer; enable it on the shared phone too so the controller can send files over</string>
+    <string name="share_behavior">Sharing behavior</string>
+    <string name="share_hide_recents">Hide from recent tasks</string>
+    <string name="share_hide_recents_desc">Airhand will not appear in the system recent tasks list and its preview stays hidden in the background; screen sharing is unaffected.</string>
+    <string name="share_auto_boot">Open and share screen on boot</string>
+    <string name="share_auto_boot_desc">After a reboot Airhand opens automatically and starts screen sharing. Android still asks for screen capture confirmation once — tap “Start now”.</string>
+    <string name="share_boot_notice_title">Airhand is ready to share screen</string>
+    <string name="share_boot_notice_text">If the sharing screen did not open automatically, tap here to start sharing and confirm capture</string>
     <string name="perm_battery">Run in background</string>
     <string name="perm_battery_desc">Keeps the system from stopping sharing when the screen is locked or you switch apps</string>
     <string name="a11y_guide_title">Turn on remote control</string>

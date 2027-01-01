@@ -84,8 +84,11 @@ class MainActivity : AirhandActivity() {
         }
         intent?.let {
             tab.intValue = savedInstanceState?.getInt(EXTRA_TAB) ?: it.getIntExtra(EXTRA_TAB, tab.intValue)
-            // 从"有人想连这台"的通知点进来的：直接把共享打开
-            if (it.action == ACTION_SHARE_REQUEST) (application as AirhandApp).account.askToShare()
+            // 从"有人想连这台"的通知点进来，或开机自动共享：直接把共享打开
+            if (it.action == ACTION_SHARE_REQUEST || it.action == ACTION_AUTO_SHARE) {
+                if (it.action == ACTION_AUTO_SHARE) tab.intValue = TAB_SHARE
+                (application as AirhandApp).account.askToShare()
+            }
         }
         enableEdgeToEdge()
         // 控制端常驻：锁屏 / 切后台时保持与服务器的连接
@@ -105,8 +108,9 @@ class MainActivity : AirhandActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         if (intent.hasExtra(EXTRA_TAB)) tab.intValue = intent.getIntExtra(EXTRA_TAB, TAB_CONNECT)
-        if (intent.action == ACTION_SHARE_REQUEST) {
+        if (intent.action == ACTION_SHARE_REQUEST || intent.action == ACTION_AUTO_SHARE) {
             setIntent(intent)
+            if (intent.action == ACTION_AUTO_SHARE) tab.intValue = TAB_SHARE
             (application as AirhandApp).account.askToShare()
         }
     }
@@ -118,6 +122,8 @@ class MainActivity : AirhandActivity() {
         const val TAB_SETTINGS = 2
         /** 通知里"有人在等你连"点进来时带的 action */
         const val ACTION_SHARE_REQUEST = "app.airhand.android.SHARE_REQUEST"
+        /** 开机自动打开并开始共享屏幕 */
+        const val ACTION_AUTO_SHARE = "app.airhand.android.AUTO_SHARE"
     }
 }
 

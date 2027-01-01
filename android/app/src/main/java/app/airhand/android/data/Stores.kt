@@ -167,6 +167,10 @@ data class Settings(
     val preferExtension: Boolean = false,
     /** 共享本机时只允许观看，与作为控制端时的连接偏好无关。 */
     val hostViewOnly: Boolean = false,
+    /** 在系统最近任务列表里隐藏 Airhand */
+    val hideFromRecents: Boolean = false,
+    /** 开机后自动打开 Airhand 并发起共享屏幕（系统仍会弹出一次录屏确认） */
+    val autoShareOnBoot: Boolean = false,
 ) {
     fun quality(effective: Codec = Codec.fromWire(codec) ?: Codec.H264) =
         Quality(fps, kbps, maxShort, adaptive, effective)
@@ -221,6 +225,8 @@ data class Settings(
         .put("preferViewOnly", preferViewOnly)
         .put("hostViewOnly", hostViewOnly)
         .put("preferExtension", preferExtension)
+        .put("hideFromRecents", hideFromRecents)
+        .put("autoShareOnBoot", autoShareOnBoot)
 
     companion object {
         const val WHEEL_SPEED_MIN = 5
@@ -286,6 +292,8 @@ data class Settings(
                 preferTerminal = o.optBoolean("preferTerminal", d.preferTerminal),
                 preferViewOnly = o.optBoolean("preferViewOnly", d.preferViewOnly),
                 hostViewOnly = o.optBoolean("hostViewOnly", d.hostViewOnly),
+                hideFromRecents = o.optBoolean("hideFromRecents", d.hideFromRecents),
+                autoShareOnBoot = o.optBoolean("autoShareOnBoot", d.autoShareOnBoot),
                 preferExtension = o.optBoolean("preferExtension", d.preferExtension),
             )
         }

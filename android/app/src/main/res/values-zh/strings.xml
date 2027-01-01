@@ -174,6 +174,13 @@
     <string name="pairing_hint">对方显示的 6 位配对码（电脑在 Airhand 主页上，手机在 Airhand 的“共享本机”页）。配对之后对方记住这台手机，下次不用再输</string>
     <string name="perm_files">所有文件访问权限</string>
     <string name="perm_files_desc">双栏互传时用于浏览、读取和保存手机存储里的文件；被控手机也需要开启，对方才能把文件传过来</string>
+    <string name="share_behavior">共享行为</string>
+    <string name="share_hide_recents">最近任务中隐藏</string>
+    <string name="share_hide_recents_desc">开启后 Airhand 不出现在系统的最近任务列表里，切到后台后也看不到预览；不会影响屏幕共享画面。</string>
+    <string name="share_auto_boot">开机自动打开并共享屏幕</string>
+    <string name="share_auto_boot_desc">手机重启后自动打开 Airhand 并发起屏幕共享；受 Android 限制，系统会弹出一次录屏授权确认，需要手动点“立即开始”。</string>
+    <string name="share_boot_notice_title">Airhand 准备自动共享屏幕</string>
+    <string name="share_boot_notice_text">如果共享界面没有自动弹出，点这里开始共享并确认录屏</string>
     <string name="perm_battery">后台运行</string>
     <string name="perm_battery_desc">避免锁屏或切到后台后被系统停止</string>
     <string name="a11y_guide_title">开启远程操作</string>

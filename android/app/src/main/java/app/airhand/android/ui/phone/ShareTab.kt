@@ -42,6 +42,8 @@ import androidx.compose.material.icons.automirrored.outlined.ScreenShare
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material.icons.outlined.PowerSettingsNew
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -89,6 +91,7 @@ import app.airhand.android.host.HostState
 import app.airhand.android.host.InputService
 import app.airhand.android.ui.ConfirmDialog
 import app.airhand.android.ui.Messages
+import app.airhand.android.ui.Recents
 import app.airhand.android.ui.SectionTitle
 import app.airhand.android.ui.serverColor
 import app.airhand.android.ui.theme.Brand
@@ -310,6 +313,38 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
             Toggle(Icons.Outlined.Visibility, stringResource(R.string.share_view_only),
                 stringResource(R.string.share_view_only_hint), settings.hostViewOnly) { on ->
                 app.updateSettings { it.copy(hostViewOnly = on) }
+            }
+        }
+        SectionTitle(stringResource(R.string.share_behavior))
+        Card(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        ) {
+            Column(Modifier.padding(vertical = 4.dp)) {
+                Toggle(
+                    Icons.Outlined.VisibilityOff,
+                    stringResource(R.string.share_hide_recents),
+                    stringResource(R.string.share_hide_recents_desc),
+                    settings.hideFromRecents,
+                ) { on ->
+                    app.updateSettings { it.copy(hideFromRecents = on) }
+                    Recents.apply(ctx, on)
+                }
+                HorizontalDivider(Modifier.padding(horizontal = 20.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                Toggle(
+                    Icons.Outlined.PowerSettingsNew,
+                    stringResource(R.string.share_auto_boot),
+                    stringResource(R.string.share_auto_boot_desc),
+                    settings.autoShareOnBoot,
+                ) { on ->
+                    app.updateSettings { it.copy(autoShareOnBoot = on) }
+                    if (on && Build.VERSION.SDK_INT >= 33 && !perms.notifications) {
+                        permission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                }
             }
         }
         SectionTitle(stringResource(R.string.permissions))

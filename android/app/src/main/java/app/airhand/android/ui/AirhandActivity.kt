@@ -17,6 +17,11 @@ abstract class AirhandActivity : ComponentActivity() {
         AirhandApp.instance.languageOverride()?.let(::applyOverrideConfiguration)
     }
 
+    override fun onResume() {
+        super.onResume()
+        Recents.apply(this, AirhandApp.instance.settings.value.hideFromRecents)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
