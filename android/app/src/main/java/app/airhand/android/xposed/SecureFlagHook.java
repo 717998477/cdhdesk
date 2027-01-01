@@ -1,5 +1,7 @@
 package app.airhand.android.xposed;
 
+import android.annotation.SuppressLint;
+import android.annotation.TargetApi;
 import android.hardware.display.DisplayManager;
 import android.os.Build;
 import android.util.Log;
@@ -32,6 +34,8 @@ import io.github.libxposed.api.XposedModule;
  * 2. 勾选系统框架 system（可同时勾选系统界面 / 截屏）：在 system_server 做全局 hook，
  *    让所有 App / 截屏 / 录屏都不再受 FLAG_SECURE 与安全层限制。
  */
+@SuppressLint({"PrivateApi", "BlockedPrivateApi"})
+@TargetApi(26)
 public class SecureFlagHook extends XposedModule {
     private static final String TAG = "AirhandSecureFlag";
     private static final int FLAG_SECURE = WindowManager.LayoutParams.FLAG_SECURE;
