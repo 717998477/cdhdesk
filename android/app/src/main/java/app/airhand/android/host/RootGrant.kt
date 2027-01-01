@@ -11,7 +11,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import java.util.concurrent.TimeUnit
 
 /**
  * 有 Root 的手机：启动/开始共享前用 su 自动把这台手机 Airhand 需要的权限一次授好，
@@ -57,13 +56,16 @@ object RootGrant {
     private fun runRoot(script: String): Boolean {
         var proc: java.lang.Process? = null
         return try {
-            proc = ProcessBuilder("su", "-c", script).redirectErrorStream(true).start()
-            // 第一次请求 Root 时系统/授权管理会弹确认，给足时间；普通手机没有 su 会很快抛异常
-            if (!proc.waitFor(20, TimeUnit.SECONDS)) {
-                proc.destroyForcibly()
-                return false
+            val p = ProcessBuilder("su", "-c", script).redirectErrorStream(true).start()
+            proc = p
+            // 第一次请求 Root 时系统/授权管理会弹确认，给足时间；普通手机没有 su 会很快抛异常。
+            // 不用 waitFor(timeout)（Android 8 才支持），轮询 exitValue 兼容 Android 7 起。
+            val deadline = System.currentTimeMillis() + 20_000
+            while (runCatching { p.exitValue() }.isFailure) {
+                if (System.currentTimeMillis() >= deadline) return false
+                Thread.sleep(50)
             }
-            proc.exitValue() == 0
+            p.exitValue() == 0
         } catch (_: Throwable) {
             false
         } finally {
