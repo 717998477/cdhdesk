@@ -55,7 +55,7 @@ object RootGrant {
     private fun hasRoot(context: Context): Boolean = runRoot("id")
 
     private fun runRoot(script: String): Boolean {
-        var proc: Process? = null
+        var proc: java.lang.Process? = null
         return try {
             proc = ProcessBuilder("su", "-c", script).redirectErrorStream(true).start()
             // 第一次请求 Root 时系统/授权管理会弹确认，给足时间；普通手机没有 su 会很快抛异常
