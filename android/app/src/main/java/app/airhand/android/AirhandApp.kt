@@ -44,6 +44,7 @@ import app.airhand.android.data.relay
 import app.airhand.android.data.selectedRelay
 import app.airhand.android.host.HostService
 import app.airhand.android.host.HostState
+import app.airhand.android.host.RootGrant
 import app.airhand.android.ui.MainActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -110,6 +111,8 @@ class AirhandApp : Application() {
         VideoDecoder.warmUp()
         settings = SettingsStore(this)
         restoreLanguage()
+        // 有 Root 的手机后台自动授好共享所需权限；没 Root 会很快判定不可用，走原本的手动授权
+        RootGrant.ensureAsync(this)
         val primary = settings.value.primaryRelay.server
         devices = DeviceStore(this, primary)
         account = AccountStore(this)

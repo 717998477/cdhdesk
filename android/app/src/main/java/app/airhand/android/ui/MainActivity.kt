@@ -51,6 +51,7 @@ import app.airhand.android.core.CrashLog
 import app.airhand.android.core.UpdateState
 import app.airhand.android.host.HostService
 import app.airhand.android.host.HostState
+import app.airhand.android.host.RootGrant
 import app.airhand.android.ui.phone.ConnectTab
 import app.airhand.android.ui.phone.SettingsCategory
 import app.airhand.android.ui.phone.SettingsTab
@@ -164,11 +165,19 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
             return@LaunchedEffect
         }
         onTab(MainActivity.TAB_SHARE)
+        // 有 Root 的手机先把权限自动授好；没有 Root 保持原来的系统权限弹窗
+        withContext(Dispatchers.IO) { RootGrant.ensure(ctx) }
         val needed = buildList {
-            if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
-            if (Build.VERSION.SDK_INT >= 29) add(Manifest.permission.RECORD_AUDIO)
+            if (Build.VERSION.SDK_INT >= 33 &&
+                ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+            if (Build.VERSION.SDK_INT >= 29 &&
+                ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                add(Manifest.permission.RECORD_AUDIO)
+            }
         }
-        runtime.launch(needed.toTypedArray())
+        if (needed.isEmpty()) askProjection() else runtime.launch(needed.toTypedArray())
     }
 
     // 连上了（或者在等对方上线时对方上线了）：打开远程画面

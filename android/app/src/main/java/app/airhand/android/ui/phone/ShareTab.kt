@@ -44,6 +44,7 @@ import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.PowerSettingsNew
+import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -89,6 +90,7 @@ import app.airhand.android.core.ServerState
 import app.airhand.android.host.HostService
 import app.airhand.android.host.HostState
 import app.airhand.android.host.InputService
+import app.airhand.android.host.RootGrant
 import app.airhand.android.ui.ConfirmDialog
 import app.airhand.android.ui.Messages
 import app.airhand.android.ui.Recents
@@ -96,7 +98,9 @@ import app.airhand.android.ui.SectionTitle
 import app.airhand.android.ui.serverColor
 import app.airhand.android.ui.theme.Brand
 import app.airhand.android.ui.theme.CodeStyle
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * "共享本机"页：让别人看 / 操作这台手机。
@@ -123,6 +127,8 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
     val pairing by app.pairing.flow.collectAsState()
     var showA11yGuide by remember { mutableStateOf(false) }
     val perms = rememberPermissions()
+    val rootStatus by RootGrant.status.collectAsState()
+    LaunchedEffect(rootStatus) { perms.refresh() }
 
     val projection = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
         val data = r.data
@@ -162,11 +168,16 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
     }
     fun start() {
         HostState.update { it.copy(stoppedReason = null) }
-        val needed = buildList {
-            if (Build.VERSION.SDK_INT >= 33 && !perms.notifications) add(Manifest.permission.POST_NOTIFICATIONS)
-            if (Build.VERSION.SDK_INT >= 29 && !perms.audio) add(Manifest.permission.RECORD_AUDIO)
+        scope.launch {
+            // 有 Root 的手机自动授好权限（含 PROJECT_MEDIA，系统录屏确认框会直接跳过）；没有 Root 按原本手动流程
+            withContext(Dispatchers.IO) { RootGrant.ensure(ctx) }
+            perms.refresh()
+            val needed = buildList {
+                if (Build.VERSION.SDK_INT >= 33 && !perms.notifications) add(Manifest.permission.POST_NOTIFICATIONS)
+                if (Build.VERSION.SDK_INT >= 29 && !perms.audio) add(Manifest.permission.RECORD_AUDIO)
+            }
+            if (needed.isNotEmpty()) startPermissions.launch(needed.toTypedArray()) else askProjection()
         }
-        if (needed.isNotEmpty()) startPermissions.launch(needed.toTypedArray()) else askProjection()
     }
 
     SharePage(modifier, running = st.running, onStop = {
@@ -356,6 +367,19 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
         ) {
             Column(Modifier.padding(vertical = 4.dp)) {
+                PermissionRow(
+                    icon = Icons.Outlined.Security,
+                    title = stringResource(R.string.root_grant),
+                    desc = when (rootStatus) {
+                        RootGrant.Status.GRANTED -> stringResource(R.string.root_grant_on)
+                        RootGrant.Status.CHECKING -> stringResource(R.string.root_grant_checking)
+                        RootGrant.Status.FAILED -> stringResource(R.string.root_grant_failed)
+                        else -> stringResource(R.string.root_grant_off)
+                    },
+                    granted = rootStatus == RootGrant.Status.GRANTED,
+                    action = stringResource(R.string.retry),
+                    onAction = { RootGrant.ensureAsync(ctx) },
+                )
                 PermissionRow(
                     icon = Icons.Outlined.Folder,
                     title = stringResource(R.string.perm_files),

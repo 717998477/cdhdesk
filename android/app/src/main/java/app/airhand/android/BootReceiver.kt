@@ -8,6 +8,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import app.airhand.android.host.RootGrant
 import app.airhand.android.ui.MainActivity
 
 /** 开机广播：开启"开机自动共享屏幕"时自动打开主界面并发起屏幕共享（系统仍会弹录屏确认）。 */
@@ -20,9 +21,18 @@ class BootReceiver : BroadcastReceiver() {
         val open = Intent(context, MainActivity::class.java)
             .setAction(MainActivity.ACTION_AUTO_SHARE)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-        runCatching { context.startActivity(open) }
-        // 部分系统会拦截后台启动界面：留一条通知，点一下同样会弹出共享/录屏确认
-        runCatching { notify(context) }
+        val pending = goAsync()
+        Thread {
+            try {
+                // 有 Root 先授好权限（开机后不弹录屏/权限确认）；没有 Root 就正常走手动确认
+                runCatching { RootGrant.ensure(context) }
+                runCatching { context.startActivity(open) }
+                // 部分系统会拦截后台启动界面：留一条通知，点一下同样会弹出共享/录屏确认
+                runCatching { notify(context) }
+            } finally {
+                pending.finish()
+            }
+        }.start()
     }
 
     private fun notify(context: Context) {

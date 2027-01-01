@@ -185,6 +185,11 @@
     <string name="share_auto_boot_desc">After a reboot Airhand opens automatically and starts screen sharing. Android still asks for screen capture confirmation once — tap “Start now”.</string>
     <string name="share_boot_notice_title">Airhand is ready to share screen</string>
     <string name="share_boot_notice_text">If the sharing screen did not open automatically, tap here to start sharing and confirm capture</string>
+    <string name="root_grant">Root auto-grant</string>
+    <string name="root_grant_on">Root detected. Screen capture (no confirmation each time), notifications, audio, all files and battery exemption were granted automatically.</string>
+    <string name="root_grant_checking">Checking root and granting permissions…</string>
+    <string name="root_grant_failed">Root detected but auto-grant failed. Retry or grant manually below.</string>
+    <string name="root_grant_off">No root detected. Grant the permissions below manually as usual.</string>
     <string name="perm_battery">Run in background</string>
     <string name="perm_battery_desc">Keeps the system from stopping sharing when the screen is locked or you switch apps</string>
     <string name="a11y_guide_title">Turn on remote control</string>
