@@ -207,6 +207,16 @@ final class PreviewRenderer {
                 GLES20.glUniform1i(GLES20.glGetUniformLocation(program, "sTex"), 0);
                 GLES20.glEnableVertexAttribArray(aPos);
                 GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 0, quad);
+                // 按预览 Surface 的比例居中裁剪（center-crop），不拉伸画面
+                float bmpAspect = bmp.getWidth() / (float) bmp.getHeight();
+                float viewAspect = h.width / (float) h.height;
+                float sx = 1f, sy = 1f;
+                if (bmpAspect > viewAspect) sx = viewAspect / bmpAspect;
+                else sy = bmpAspect / viewAspect;
+                float x0 = (1f - sx) / 2f, x1 = 1f - x0;
+                float y0 = (1f - sy) / 2f, y1 = 1f - y0;
+                texCoord.clear();
+                texCoord.put(new float[]{ x0, y1, x1, y1, x0, y0, x1, y0 }).position(0);
                 GLES20.glEnableVertexAttribArray(aTex);
                 GLES20.glVertexAttribPointer(aTex, 2, GLES20.GL_FLOAT, false, 0, texCoord);
                 GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
