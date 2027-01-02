@@ -133,7 +133,7 @@ object CrashLog {
             records(d).forEach { it.file.delete() }
             runCatching { Trace.clear() }
             val ctx = appContext
-            if (ctx != null) runCatching { clearExternal(ctx) }
+            if (ctx != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) runCatching { clearExternal(ctx) }
             refresh(d, notified = Long.MAX_VALUE)
         }
     }
@@ -286,7 +286,7 @@ object CrashLog {
                 val cutoff = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
                 records(d).filter { it.at < cutoff }.forEach { it.file.delete() }
                 records(d).drop(MAX_RECORDS).forEach { it.file.delete() }
-                runCatching { purgeExternal(context, cutoff) }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) runCatching { purgeExternal(context, cutoff) }
                 state.copy(exitSeen = exitSeen, version = currentVersion()).save(d)
                 refresh(d, state.notified)
             } catch (e: Exception) {
