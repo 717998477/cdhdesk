@@ -94,7 +94,7 @@ fun AccountCard(modifier: Modifier = Modifier, onConnect: (String, String?) -> U
             // 等它开好（最多 40 秒；对方要点一下系统那个确认框）
             val until = System.currentTimeMillis() + 40_000
             while (System.currentTimeMillis() < until) {
-                delay(2_000)
+                delay(800)
                 val list = runCatching { AccountApi.devices(account.url, token) }.getOrNull() ?: continue
                 app.account.setDevices(list)
                 val now = list.firstOrNull { it.id == d.id }

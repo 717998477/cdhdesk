@@ -40,6 +40,10 @@ import app.airhand.android.data.Settings
 import app.airhand.android.data.SettingsStore
 import app.airhand.android.data.ShortcutStore
 import app.airhand.android.data.primaryRelay
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withTimeoutOrNull
 import app.airhand.android.data.relay
 import app.airhand.android.data.selectedRelay
 import app.airhand.android.host.HostService
@@ -142,11 +146,22 @@ class AirhandApp : Application() {
     /** 账号心跳和后台杂活（进程活着就一直在） */
     private val accountScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    /** 立刻催一次账号心跳（开始/停止共享、前后台切换时用，不用等下一个心跳周期） */
+    private val beatKick = Channel<Unit>(Channel.CONFLATED)
+
+    fun kickAccountBeat() {
+        beatKick.trySend(Unit)
+    }
+
     /**
-     * 登录着就每 15 秒报一次：这台叫什么、控制码是多少、现在开没开共享。
+     * 登录着就定时报一次：这台叫什么、控制码是多少、现在开没开共享。
      * 顺便接住"同账号的另一台点了这台、请它打开共享"的请求。
+     * 在线时 4 秒一次（同账号点连接能更快收到 wake）；开始/停止共享会立刻补报一次，对方不用等轮询。
      */
     private suspend fun accountBeat() {
+        accountScope.launch {
+            HostState.flow.map { it.running }.distinctUntilChanged().collect { beatKick.trySend(Unit) }
+        }
         while (accountScope.isActive) {
             val acc = account.value
             val token = acc.token
@@ -171,7 +186,8 @@ class AirhandApp : Application() {
                     if (beat.wake && !HostState.value.running) askToShare()
                 }
             }
-            delay(if (token != null) 15_000 else 60_000)
+            val wait = if (token != null) 4_000L else 30_000L
+            withTimeoutOrNull(wait) { beatKick.receive() }
         }
     }
 

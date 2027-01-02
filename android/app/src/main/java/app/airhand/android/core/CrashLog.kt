@@ -126,11 +126,14 @@ object CrashLog {
         return crashes + "\n\n===== 运行记录 trace.log（新的在后）=====\n" + trace + "\n"
     }
 
-    /** 删掉全部记录。会删文件，别在主线程调用 */
+    /** 删掉全部日志：崩溃记录、运行记录 trace.log、以及系统“下载/Airhand”里的崩溃副本。会删文件，别在主线程调用 */
     fun clear() {
         synchronized(lock) {
             val d = dir ?: return
             records(d).forEach { it.file.delete() }
+            runCatching { Trace.clear() }
+            val ctx = appContext
+            if (ctx != null) runCatching { clearExternal(ctx) }
             refresh(d, notified = Long.MAX_VALUE)
         }
     }
@@ -174,6 +177,41 @@ object CrashLog {
             values.clear()
             values.put(MediaStore.Downloads.IS_PENDING, 0)
             resolver.update(uri, values, null, null)
+        }
+    }
+
+    /** 删掉系统“下载/Airhand”里旧的崩溃日志副本（只认我们自己写的 Airhand-*.txt，不碰用户文件）。 */
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private fun purgeExternal(ctx: Context, cutoff: Long) {
+        val resolver = ctx.contentResolver
+        val dir = Environment.DIRECTORY_DOWNLOADS + "/Airhand/"
+        val projection = arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DATE_ADDED)
+        resolver.query(
+            MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+            projection,
+            "${MediaStore.MediaColumns.RELATIVE_PATH} = ? AND ${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?",
+            arrayOf(dir, "Airhand-%.txt"),
+            null,
+        )?.use { c ->
+            val idCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+            val dateCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_ADDED)
+            while (c.moveToNext()) {
+                val added = c.getLong(dateCol) * 1000L
+                val uri = android.content.ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, c.getLong(idCol))
+                if (added < cutoff) runCatching { resolver.delete(uri, null, null) }
+            }
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private fun clearExternal(ctx: Context) {
+        val dir = Environment.DIRECTORY_DOWNLOADS + "/Airhand/"
+        runCatching {
+            ctx.contentResolver.delete(
+                MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                "${MediaStore.MediaColumns.RELATIVE_PATH} = ? AND ${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?",
+                arrayOf(dir, "Airhand-%.txt"),
+            )
         }
     }
 
@@ -244,7 +282,11 @@ object CrashLog {
                         state.exitSeen
                     }
                 }
+                // 日志最多保留 24 小时：更早的崩溃记录和“下载/Airhand”里的旧副本都删掉
+                val cutoff = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
+                records(d).filter { it.at < cutoff }.forEach { it.file.delete() }
                 records(d).drop(MAX_RECORDS).forEach { it.file.delete() }
+                runCatching { purgeExternal(context, cutoff) }
                 state.copy(exitSeen = exitSeen, version = currentVersion()).save(d)
                 refresh(d, state.notified)
             } catch (e: Exception) {

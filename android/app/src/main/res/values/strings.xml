@@ -85,7 +85,7 @@
     <string name="camera_toggle">Use local camera</string>
     <string name="camera_mirror_toggle">Mirror camera image</string>
     <string name="camera_res_title">Camera resolution</string>
-    <string name="camera_res_desc">Phone-to-phone and the PC virtual UVC webcam both use this size, up to 4K (width/height swap in portrait; update the desktop app to 0.7.6 too)</string>
+    <string name="camera_res_desc">Phone-to-phone and the PC virtual UVC webcam both use this size, up to 4K (width/height swap in portrait; update the desktop app to 0.7.7 too)</string>
     <string name="camera_res_custom">Custom</string>
     <string name="camera_res_width">Width</string>
     <string name="camera_res_height">Height</string>
@@ -357,8 +357,8 @@
         <item quantity="one">%1$d record · last one %2$s</item>
         <item quantity="other">%1$d records · last one %2$s</item>
     </plurals>
-    <string name="crash_log_text">Recorded when Airhand crashes, stops responding or is closed by the system while you\'re using it: the app version, phone model, system version and where it went wrong, without screen content or anything you typed. Paste it into a GitHub issue to help fix the problem. It stays in the app\'s private folder and is deleted when you uninstall.</string>
-    <string name="crash_log_cleared">Crash log cleared</string>
+    <string name="crash_log_text">Recorded when Airhand crashes, stops responding or is closed by the system while you\'re using it: the app version, phone model, system version and where it went wrong, without screen content or anything you typed. Paste it into a GitHub issue to help fix the problem. Crash and trace logs are kept for at most 24 hours and older ones are removed automatically; everything is removed when the app is uninstalled.</string>
+    <string name="crash_log_cleared">All logs cleared (crash records, trace log and old copies in Downloads)</string>
     <string name="crash_log_notice">Airhand closed unexpectedly. To report it, copy the crash log in Settings → About</string>
     <string name="crash_log_view">View</string>
 

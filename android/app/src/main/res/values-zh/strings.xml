@@ -84,7 +84,7 @@
     <string name="camera_toggle">使用本机摄像头</string>
     <string name="camera_mirror_toggle">画面镜像</string>
     <string name="camera_res_title">画面分辨率</string>
-    <string name="camera_res_desc">手机到手机和电脑虚拟 UVC 摄像头都按此分辨率输出，最高 4K（竖屏时自动互换宽高；电脑端需同步更新到 0.7.6）</string>
+    <string name="camera_res_desc">手机到手机和电脑虚拟 UVC 摄像头都按此分辨率输出，最高 4K（竖屏时自动互换宽高；电脑端需同步更新到 0.7.7）</string>
     <string name="camera_res_custom">自定义</string>
     <string name="camera_res_width">宽</string>
     <string name="camera_res_height">高</string>
@@ -348,8 +348,8 @@
     <plurals name="crash_log_count">
         <item quantity="other">%1$d 条 · 最近一次：%2$s</item>
     </plurals>
-    <string name="crash_log_text">Airhand 闪退、无响应，或者正在用的时候被系统关掉时记下来：应用版本、手机型号、系统版本和出错的位置，没有画面和你输入的内容。贴到 GitHub 的 issue 里可以帮助修复问题。只保存在本应用的私有目录里，卸载时一并删除。</string>
-    <string name="crash_log_cleared">已清除崩溃日志</string>
+    <string name="crash_log_text">Airhand 闪退、无响应，或者正在用的时候被系统关掉时记下来：应用版本、手机型号、系统版本和出错的位置，没有画面和你输入的内容。贴到 GitHub 的 issue 里可以帮助修复问题。崩溃和运行记录最多保留 24 小时，更早的自动清理；卸载时一并删除。</string>
+    <string name="crash_log_cleared">已清除全部日志（崩溃记录、运行记录和下载目录里的旧副本）</string>
     <string name="crash_log_notice">Airhand 意外退出过。想反馈的话，可以在“设置 → 关于”里复制崩溃日志</string>
     <string name="crash_log_view">查看</string>
 
