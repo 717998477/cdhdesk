@@ -2,11 +2,10 @@ package app.airhand.android.host
 
 import android.content.Context
 import android.util.Log
-import java.io.IOException
+import java.io.InputStream
 import java.io.OutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
-import java.net.Socket
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
@@ -22,7 +21,7 @@ internal object CameraRelay {
     private const val SOCKET_NAME = "airhand_camera_stream"
     private const val TCP_PORT = 53671
 
-    private val clients = CopyOnWriteArrayList<Client>()
+    private val clients = CopyOnWriteArrayList<RelayClient>()
     private val lock = Object()
     private var latest: ByteArray? = null
     private var version = 0L
@@ -79,67 +78,65 @@ internal object CameraRelay {
     private fun acceptLocal(server: android.net.LocalServerSocket) {
         while (running) {
             val s = try { server.accept() } catch (e: Throwable) { break }
-            addClient(Client(s.inputStream, s.outputStream) { runCatching { s.close() } })
+            addClient(s.inputStream, s.outputStream) { runCatching { s.close() } }
         }
     }
 
     private fun acceptTcp(server: ServerSocket) {
         while (running) {
             val s = try { server.accept() } catch (e: Throwable) { break }
-            addClient(Client(s.getInputStream(), s.getOutputStream()) { runCatching { s.close() } })
+            addClient(s.getInputStream(), s.getOutputStream()) { runCatching { s.close() } }
         }
     }
 
-    private fun addClient(c: Client) {
+    private fun addClient(input: InputStream, out: OutputStream, closeSocket: () -> Unit) {
+        val c = RelayClient(input, out, closeSocket)
         if (!running) { c.close(); return }
         clients.add(c)
-        c.start()
+        Thread({
+            var sent = -1L
+            try {
+                while (!c.closed && running) {
+                    var frame: ByteArray? = null
+                    var v = 0L
+                    var done = false
+                    synchronized(lock) {
+                        while (!c.closed && running && (latest == null || version == sent)) {
+                            lock.wait(500)
+                        }
+                        if (!running || c.closed) {
+                            done = true
+                        } else {
+                            frame = latest
+                            v = version
+                        }
+                    }
+                    if (done) break
+                    val data = frame ?: continue
+                    sent = v
+                    val len = data.size
+                    val head = byteArrayOf(
+                        (len ushr 24).toByte(), (len ushr 16).toByte(),
+                        (len ushr 8).toByte(), len.toByte(),
+                    )
+                    out.write(head)
+                    out.write(data)
+                    out.flush()
+                }
+            } catch (_: Throwable) {
+            } finally {
+                c.close()
+                clients.remove(c)
+            }
+        }, "airhand-camera-client").apply { isDaemon = true; start() }
     }
 
-    private inner class Client(
-        private val input: java.io.InputStream,
-        private val out: OutputStream,
+    private class RelayClient(
+        val input: InputStream,
+        val out: OutputStream,
         private val closeSocket: () -> Unit,
     ) {
-        @Volatile private var closed = false
-
-        fun start() {
-            Thread({
-                var sent = -1L
-                try {
-                    while (!closed && running) {
-                        var frame: ByteArray? = null
-                        var v = 0L
-                        var done = false
-                        synchronized(lock) {
-                            while (!closed && running && (latest == null || version == sent)) {
-                                lock.wait(500)
-                            }
-                            if (!running || closed) {
-                                done = true
-                            } else {
-                                frame = latest
-                                v = version
-                            }
-                        }
-                        if (done) break
-                        val data = frame ?: continue
-                        sent = v
-                        val len = data.size
-                        val head = byteArrayOf(
-                            (len ushr 24).toByte(), (len ushr 16).toByte(),
-                            (len ushr 8).toByte(), len.toByte(),
-                        )
-                        out.write(head)
-                        out.write(data)
-                        out.flush()
-                    }
-                } catch (_: Throwable) {
-                } finally {
-                    close()
-                }
-            }, "airhand-camera-client").apply { isDaemon = true; start() }
-        }
+        @Volatile var closed = false
 
         fun close() {
             if (closed) return
@@ -147,8 +144,6 @@ internal object CameraRelay {
             runCatching { input.close() }
             runCatching { out.close() }
             closeSocket()
-            clients.remove(this)
-            synchronized(lock) { lock.notifyAll() }
         }
     }
 }
