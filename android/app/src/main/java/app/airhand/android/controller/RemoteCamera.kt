@@ -20,6 +20,7 @@ import android.view.WindowManager
 import android.content.res.Configuration
 import app.airhand.android.core.CameraState
 import app.airhand.android.core.Native
+import app.airhand.android.data.CameraOrientation
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.ByteArrayInputStream
@@ -39,6 +40,8 @@ internal class RemoteCamera(
     private val start: (Capture) -> Unit,
     /** 被控端是手机（Android/iOS）：摄像头画面按控制端手机的竖屏/横屏方向输出，避免竖屏时画面横着。 */
     private val phoneTarget: () -> Boolean = { false },
+    /** 画面方向：自动跟随手机旋转，或锁定竖屏/横屏。 */
+    private val orientation: () -> CameraOrientation = { CameraOrientation.AUTO },
 ) {
     enum class Failure { DENIED, NO_CAMERA, RECORDING, REMOTE }
 
@@ -109,7 +112,7 @@ internal class RemoteCamera(
             CameraState.STREAMING -> {
                 update(old.copy(host = host, enabled = true, live = true, failure = null))
                 if (capture == null) {
-                    val c = Capture(generation, old.front, phoneTarget())
+                    val c = Capture(generation, old.front, phoneTarget(), orientation)
                     capture = c
                     start(c)
                 }
@@ -135,7 +138,7 @@ internal class RemoteCamera(
         if (old.enabled && generation != 0 && old.host == CameraState.STREAMING) {
             clearCapture()
             update(next)
-            val c = Capture(generation, front, phoneTarget())
+            val c = Capture(generation, front, phoneTarget(), orientation)
             capture = c
             start(c)
         } else {
@@ -162,7 +165,12 @@ internal class RemoteCamera(
     }
 
     /** 一次打开对应的采集；关掉重开后旧采集的帧和错误都不能落到新的转发里。 */
-    inner class Capture(val tunnelGeneration: Int, val front: Boolean = false, val phoneTarget: Boolean = false) {
+    inner class Capture(
+        val tunnelGeneration: Int,
+        val front: Boolean = false,
+        val phoneTarget: Boolean = false,
+        val orientationMode: () -> CameraOrientation = { CameraOrientation.AUTO },
+    ) {
         val running get() = capture === this && allowed()
         @Volatile var stopAction: (() -> Unit)? = null
 
@@ -232,13 +240,20 @@ internal fun RemoteCamera.Capture.capture(context: Context, handle: Long, sid: I
             return
         }
         val facing = chars.get(CameraCharacteristics.LENS_FACING) ?: CameraCharacteristics.LENS_FACING_BACK
-        val orientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
+        val sensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
+        fun wantPortraitNow(): Boolean = when (orientationMode()) {
+            CameraOrientation.AUTO -> context.resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT
+            CameraOrientation.PORTRAIT -> true
+            CameraOrientation.LANDSCAPE -> false
+        }
         fun jpegOrientationNow(): Int {
-            val rot = displayRotationDegrees(context)
+            val disp = displayRotationDegrees(context)
+            // 锁定方向时按锁定后的屏幕方向计算（竖屏 0°，横屏 90°，横向拿手机时用实际方向保持正立）
+            val rot = if (wantPortraitNow()) 0 else if (disp == 0) 90 else disp
             return if (facing == CameraCharacteristics.LENS_FACING_FRONT) {
-                (orientation + rot) % 360
+                (sensorOrientation + rot) % 360
             } else {
-                (orientation - rot + 360) % 360
+                (sensorOrientation - rot + 360) % 360
             }
         }
         val imageReader = ImageReader.newInstance(size.width, size.height, ImageFormat.JPEG, 2)
@@ -278,14 +293,14 @@ internal fun RemoteCamera.Capture.capture(context: Context, handle: Long, sid: I
                 val buf = image.planes[0].buffer
                 var bytes = ByteArray(buf.remaining())
                 buf.get(bytes)
-                if (phoneTarget) {
-                    // 被控端是手机：按控制端手机当前方向输出。竖屏时给 720×1280 的竖图，
-                    // 横屏时给 1280×720，并显式旋转像素、居中裁成对应比例，避免预览里画面横着或被拉伸。
-                    val portrait = context.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT
-                    bytes = fitPhoneFrame(bytes, portrait, jpegOrientationNow()) ?: bytes
-                } else if (size.width != 1280 || size.height != 720) {
-                    // PC 虚拟 UVC 摄像头固定 1280×720 MJPEG：其他尺寸居中裁成 16:9 并缩放到 1280×720。
-                    bytes = fit720(bytes) ?: bytes
+                // 被控端是手机：按自动/锁定方向输出。竖屏给 720×1280 的竖图，横屏给 1280×720，
+                // 并显式旋转像素、居中裁剪，避免预览里画面横着或被拉伸。
+                // 控制电脑：虚拟摄像头固定 1280×720，竖屏时等比居中加黑边，画面保持正立不横着。
+                val portrait = wantPortraitNow()
+                bytes = if (phoneTarget) {
+                    fitPhoneFrame(bytes, portrait, jpegOrientationNow()) ?: bytes
+                } else {
+                    fitWebcamFrame(bytes, portrait, jpegOrientationNow()) ?: bytes
                 }
                 if (bytes.size <= 512 * 1024 && bytes.size >= 4 &&
                     bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() &&
@@ -402,40 +417,40 @@ private fun displayRotationDegrees(context: Context): Int {
     }
 }
 
+/** 把解码后的位图按 EXIF 和传感器方向转正，并转为目标竖/横方向。 */
+private fun orientBitmap(jpeg: ByteArray, wantPortrait: Boolean, rotationDeg: Int): Bitmap? {
+    var bmp = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) ?: return null
+    // 1. 应用 EXIF 方向（Camera2 的 JPEG_ORIENTATION 多数机型写在 EXIF 里，BitmapFactory 不会自动转）
+    val exifDeg = try {
+        val exif = ExifInterface(ByteArrayInputStream(jpeg))
+        when (exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> 90
+            ExifInterface.ORIENTATION_ROTATE_180 -> 180
+            ExifInterface.ORIENTATION_ROTATE_270 -> 270
+            else -> 0
+        }
+    } catch (_: Throwable) { 0 }
+    if (exifDeg != 0) {
+        val m = android.graphics.Matrix().apply { postRotate(exifDeg.toFloat()) }
+        val rotated = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
+        if (rotated !== bmp) { bmp.recycle(); bmp = rotated }
+    }
+    // 2. 如果形状和目标方向不一致（如像素没有被 HAL 旋转），按传感器方向转正
+    if ((wantPortrait && bmp.width > bmp.height) || (!wantPortrait && bmp.height > bmp.width)) {
+        val deg = if (rotationDeg == 90 || rotationDeg == 270) rotationDeg else 90
+        val m = android.graphics.Matrix().apply { postRotate(deg.toFloat()) }
+        val rotated = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
+        if (rotated !== bmp) { bmp.recycle(); bmp = rotated }
+    }
+    return bmp
+}
+
 /**
- * 手机到手机的摄像头帧：先按 EXIF/传感器方向把画面转正，再按目标方向（竖屏 9:16 或横屏 16:9）
- * 居中裁剪并缩放。竖屏输出 720×1280，横屏输出 1280×720。
+ * 手机到手机的摄像头帧：转正后按目标方向居中裁剪并缩放。竖屏输出 720×1280，横屏输出 1280×720。
  */
 private fun fitPhoneFrame(jpeg: ByteArray, portrait: Boolean, rotationDeg: Int): ByteArray? {
     return try {
-        var bmp = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) ?: return null
-        // 1. 应用 EXIF 方向（Camera2 的 JPEG_ORIENTATION 多数机型写在 EXIF 里，BitmapFactory 不会自动转）
-        val exifDeg = try {
-            val exif = ExifInterface(ByteArrayInputStream(jpeg))
-            when (exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
-                ExifInterface.ORIENTATION_ROTATE_90 -> 90
-                ExifInterface.ORIENTATION_ROTATE_180 -> 180
-                ExifInterface.ORIENTATION_ROTATE_270 -> 270
-                else -> 0
-            }
-        } catch (_: Throwable) { 0 }
-        if (exifDeg != 0) {
-            val m = android.graphics.Matrix().apply { postRotate(exifDeg.toFloat()) }
-            val rotated = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
-            if (rotated !== bmp) { bmp.recycle(); bmp = rotated }
-        }
-        // 2. 如果形状和目标方向不一致（如像素没有被 HAL 旋转），按传感器方向转正
-        if ((portrait && bmp.width > bmp.height) || (!portrait && bmp.height > bmp.width)) {
-            val deg = when {
-                rotationDeg == 90 || rotationDeg == 270 -> rotationDeg
-                portrait -> 90
-                else -> 90
-            }
-            val m = android.graphics.Matrix().apply { postRotate(deg.toFloat()) }
-            val rotated = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
-            if (rotated !== bmp) { bmp.recycle(); bmp = rotated }
-        }
-        // 3. 居中裁剪成目标比例再缩放
+        val bmp = orientBitmap(jpeg, portrait, rotationDeg) ?: return null
         val outW = if (portrait) 720 else 1280
         val outH = if (portrait) 1280 else 720
         val targetRatio = outW.toFloat() / outH.toFloat()
@@ -459,6 +474,36 @@ private fun fitPhoneFrame(jpeg: ByteArray, portrait: Boolean, rotationDeg: Int):
         out.toByteArray()
     } catch (e: Exception) {
         Log.w("airhand", "phone camera orient failed", e)
+        null
+    }
+}
+
+/**
+ * 控制电脑的虚拟摄像头固定 1280×720：竖屏画面等比缩放后居中，两侧加黑边（保持正立、不拉伸）；
+ * 横屏画面居中裁剪铺满 1280×720。
+ */
+private fun fitWebcamFrame(jpeg: ByteArray, portrait: Boolean, rotationDeg: Int): ByteArray? {
+    return try {
+        val bmp = orientBitmap(jpeg, portrait, rotationDeg) ?: return null
+        val canvas = Bitmap.createBitmap(1280, 720, Bitmap.Config.ARGB_8888)
+        val canvasBitmap = android.graphics.Canvas(canvas)
+        canvasBitmap.drawColor(android.graphics.Color.BLACK)
+        val scale = if (portrait) {
+            minOf(1280f / bmp.width, 720f / bmp.height)
+        } else {
+            maxOf(1280f / bmp.width, 720f / bmp.height)
+        }
+        val dw = (bmp.width * scale).toInt()
+        val dh = (bmp.height * scale).toInt()
+        val dst = android.graphics.Rect((1280 - dw) / 2, (720 - dh) / 2, (1280 + dw) / 2, (720 + dh) / 2)
+        canvasBitmap.drawBitmap(bmp, null, dst, android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG))
+        val out = ByteArrayOutputStream()
+        canvas.compress(Bitmap.CompressFormat.JPEG, 78, out)
+        canvas.recycle()
+        bmp.recycle()
+        out.toByteArray()
+    } catch (e: Exception) {
+        Log.w("airhand", "webcam camera orient failed", e)
         null
     }
 }

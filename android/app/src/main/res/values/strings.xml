@@ -83,6 +83,11 @@
     <string name="device_auto_host_mute">Mute host speakers when connecting</string>
     <string name="device_auto_camera">Share camera when connecting</string>
     <string name="camera_toggle">Use local camera</string>
+    <string name="camera_orient_title">Camera orientation</string>
+    <string name="camera_orient_desc">Follow phone rotation automatically, or lock portrait/landscape (for PC webcam, portrait is letterboxed upright)</string>
+    <string name="camera_orient_auto">Auto</string>
+    <string name="camera_orient_portrait">Portrait</string>
+    <string name="camera_orient_landscape">Landscape</string>
     <string name="camera_front_toggle">Use front camera</string>
     <string name="camera_front_desc">Switch between the front and rear camera while sharing; the remote virtual camera stays open</string>
     <string name="camera_desc">When on, this device\'s camera becomes the controlled phone\'s camera (requires LSPosed with the target camera app selected on the phone); when off, the phone uses its own camera. For computers it works as a virtual USB webcam.</string>

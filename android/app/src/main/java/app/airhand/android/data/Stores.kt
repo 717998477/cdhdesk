@@ -85,6 +85,15 @@ enum class WheelMode(val id: String) {
     }
 }
 
+/** 控制端共享摄像头时输出画面的方向：自动跟随手机旋转，或锁定竖屏/横屏。 */
+enum class CameraOrientation(val id: Int) {
+    AUTO(0), PORTRAIT(1), LANDSCAPE(2);
+
+    companion object {
+        fun of(id: Int): CameraOrientation = entries.firstOrNull { it.id == id } ?: AUTO
+    }
+}
+
 data class Settings(
     /** 主服务器 host:port，共享本机始终用它。 */
     val server: String = BuildConfig.DEFAULT_SERVER.trim(),
@@ -171,6 +180,8 @@ data class Settings(
     val hideFromRecents: Boolean = false,
     /** 开机后自动打开 Airhand 并发起共享屏幕（系统仍会弹出一次录屏确认） */
     val autoShareOnBoot: Boolean = false,
+    /** 共享本机摄像头时的画面方向：自动/锁定竖屏/锁定横屏 */
+    val cameraOrientation: CameraOrientation = CameraOrientation.AUTO,
 ) {
     fun quality(effective: Codec = Codec.fromWire(codec) ?: Codec.H264) =
         Quality(fps, kbps, maxShort, adaptive, effective)
@@ -227,6 +238,7 @@ data class Settings(
         .put("preferExtension", preferExtension)
         .put("hideFromRecents", hideFromRecents)
         .put("autoShareOnBoot", autoShareOnBoot)
+        .put("cameraOrientation", cameraOrientation.id)
 
     companion object {
         const val WHEEL_SPEED_MIN = 5
@@ -294,6 +306,7 @@ data class Settings(
                 hostViewOnly = o.optBoolean("hostViewOnly", d.hostViewOnly),
                 hideFromRecents = o.optBoolean("hideFromRecents", d.hideFromRecents),
                 autoShareOnBoot = o.optBoolean("autoShareOnBoot", d.autoShareOnBoot),
+                cameraOrientation = CameraOrientation.of(o.optInt("cameraOrientation", d.cameraOrientation.id)),
                 preferExtension = o.optBoolean("preferExtension", d.preferExtension),
             )
         }

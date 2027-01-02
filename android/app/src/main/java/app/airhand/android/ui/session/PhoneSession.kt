@@ -114,6 +114,7 @@ import app.airhand.android.AirhandApp
 import app.airhand.android.R
 import app.airhand.android.controller.RemoteSession
 import app.airhand.android.core.CameraState
+import app.airhand.android.data.CameraOrientation
 import app.airhand.android.core.Code
 import app.airhand.android.core.Codec
 import app.airhand.android.core.ExtensionState
@@ -876,6 +877,32 @@ private fun CameraRow(session: RemoteSession) {
             checked = cam.front,
             enabled = canUseRemote || cam.host == CameraState.READY || cam.host == CameraState.STREAMING,
         ) { front -> session.setCameraFront(front) }
+        val app = AirhandApp.instance
+        val settings by app.settings.flow.collectAsState()
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
+            Text(stringResource(R.string.camera_orient_title), style = MaterialTheme.typography.titleSmall)
+            Text(
+                stringResource(R.string.camera_orient_desc),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
+                CameraOrientation.entries.forEach { mode ->
+                    FilterChip(
+                        selected = settings.cameraOrientation == mode,
+                        onClick = { app.settings.update { it.copy(cameraOrientation = mode) } },
+                        enabled = canUseRemote || cam.enabled,
+                        label = {
+                            Text(stringResource(when (mode) {
+                                CameraOrientation.AUTO -> R.string.camera_orient_auto
+                                CameraOrientation.PORTRAIT -> R.string.camera_orient_portrait
+                                CameraOrientation.LANDSCAPE -> R.string.camera_orient_landscape
+                            }))
+                        },
+                    )
+                }
+            }
+        }
     }
 }
 

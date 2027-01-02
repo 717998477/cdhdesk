@@ -332,6 +332,7 @@ class RemoteSession(
             scope.launch(cameraDispatcher) { capture.capture(app, h, s) }
         },
         phoneTarget = { os == OsKind.ANDROID || os == OsKind.IOS },
+        orientation = { app.settings.value.cameraOrientation },
     )
 
     /** 打开本机摄像头转发（需要 CAMERA 权限，界面先申请权限）。 */
