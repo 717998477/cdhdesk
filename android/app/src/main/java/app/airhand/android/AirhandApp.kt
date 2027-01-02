@@ -175,9 +175,55 @@ class AirhandApp : Application() {
         }
     }
 
-    /** 收到"请打开共享"：亮个通知，前台的话直接把系统录屏确认框弹出来 */
+    @Volatile
+    private var lastAutoShareAt = 0L
+
+    /** 收到"请打开共享"：有 Root 自动后台开始共享；没 Root 亮通知（前台时主界面会把录屏确认框弹出来） */
     private fun askToShare() {
         account.askToShare()
+        // 主界面正在前台：交给 MainActivity 的 pendingShare 流程处理（会直接弹出录屏确认）
+        if (foreground) {
+            runCatching { showShareRequestNotification() }
+            return
+        }
+        // 有 Root：直接授好权限并用 root 启动透明 AutoShareActivity，不需要用户打开 App/点通知
+        // 15 秒一次心跳会重复收到 wake：刚拉起过就先不重复弹，避免叠多个自动共享页
+        val now = System.currentTimeMillis()
+        if (now - lastAutoShareAt < 25_000L) return
+        val rooted = RootGrant.status.value == RootGrant.Status.GRANTED || runCatching { RootGrant.ensure(this) }.getOrDefault(false)
+        if (rooted) {
+            lastAutoShareAt = now
+            val autoStarted = runCatching { startAutoShareAsRoot() }.getOrDefault(false)
+            if (autoStarted) {
+                // 后台自动去开共享了，不再提示用户点通知
+                return
+            }
+            if (RootGrant.status.value == RootGrant.Status.GRANTED) {
+                val open = Intent(this, AutoShareActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                if (runCatching { startActivity(open) }.isSuccess) return
+            }
+        }
+        runCatching { showShareRequestNotification() }
+    }
+
+    /** 用 root 的 am start 绕过 Android 后台启动 Activity 的限制，拉起透明自动共享页。 */
+    private fun startAutoShareAsRoot(): Boolean {
+        val component = "${packageName}/app.airhand.android.AutoShareActivity"
+        val p = ProcessBuilder("su", "-c", "am start -n $component >/dev/null 2>&1").redirectErrorStream(true).start()
+        val deadline = System.currentTimeMillis() + 5000
+        while (runCatching { p.exitValue() }.isFailure) {
+            if (System.currentTimeMillis() >= deadline) {
+                runCatching { p.destroy() }
+                return false
+            }
+            Thread.sleep(50)
+        }
+        return p.exitValue() == 0
+    }
+
+    /** 亮出"有人在同账号的列表里点了这台手机"的通知（点一下打开主界面手动开始共享）。 */
+    internal fun showShareRequestNotification() {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(CHANNEL_CONNECT) == null) {
             nm.createNotificationChannel(

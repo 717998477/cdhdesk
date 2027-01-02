@@ -83,7 +83,7 @@
     <string name="device_auto_camera">连接时自动开启摄像头</string>
     <string name="camera_toggle">使用本机摄像头</string>
     <string name="camera_res_title">画面分辨率</string>
-    <string name="camera_res_desc">手机到手机和电脑虚拟 UVC 摄像头都按此分辨率输出，最高 4K（竖屏时自动互换宽高；电脑端需同步更新到 0.7.1）</string>
+    <string name="camera_res_desc">手机到手机和电脑虚拟 UVC 摄像头都按此分辨率输出，最高 4K（竖屏时自动互换宽高；电脑端需同步更新到 0.7.2）</string>
     <string name="camera_res_custom">自定义</string>
     <string name="camera_res_width">宽</string>
     <string name="camera_res_height">高</string>

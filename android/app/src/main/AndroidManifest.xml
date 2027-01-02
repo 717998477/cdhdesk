@@ -83,6 +83,16 @@
             </intent-filter>
         </activity>
 
+        <!-- 有 Root：同账号请求共享时由后台拉起，自动开始共享屏幕后立即关闭，不打开主界面 -->
+        <activity
+            android:name=".AutoShareActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true" />
+
         <!-- 电视：从电视的桌面打开是这个界面（只能看画面） -->
         <activity
             android:name=".ui.tv.TvActivity"
