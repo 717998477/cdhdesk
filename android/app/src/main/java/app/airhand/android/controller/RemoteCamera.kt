@@ -464,28 +464,22 @@ private fun orientBitmap(jpeg: ByteArray, wantPortrait: Boolean, rotationDeg: In
 }
 
 /**
- * 手机到手机的摄像头帧：转正后按目标方向居中裁剪并缩放。竖屏输出 720×1280，横屏输出 1280×720。
+ * 手机到手机的摄像头帧：只转正、等比缩小，不再预先裁成 9:16。
+ * 保留相机原始画幅（常见 3:4 竖拍 / 4:3 横拍），被控端相机的取景范围才和控制端本地相机一致，不会一圈圈放大。
  */
 private fun fitPhoneFrame(jpeg: ByteArray, portrait: Boolean, rotationDeg: Int, res: Pair<Int, Int>): ByteArray? {
     return try {
         val bmp = orientBitmap(jpeg, portrait, rotationDeg) ?: return null
         val baseW = res.first.coerceIn(160, 3840).let { (it + 1) and 1.inv() }
         val baseH = res.second.coerceIn(160, 3840).let { (it + 1) and 1.inv() }
-        val outW = if (portrait) baseH else baseW
-        val outH = if (portrait) baseW else baseH
-        val targetRatio = outW.toFloat() / outH.toFloat()
-        val srcRatio = bmp.width.toFloat() / bmp.height.toFloat()
-        val cropW: Int
-        val cropH: Int
-        if (srcRatio > targetRatio) {
-            cropH = bmp.height
-            cropW = (bmp.height * targetRatio).toInt().coerceAtMost(bmp.width)
-        } else {
-            cropW = bmp.width
-            cropH = (bmp.width / targetRatio).toInt().coerceAtMost(bmp.height)
-        }
-        val cropped = Bitmap.createBitmap(bmp, (bmp.width - cropW) / 2, (bmp.height - cropH) / 2, cropW, cropH)
-        val scaled = Bitmap.createScaledBitmap(cropped, outW, outH, true)
+        val maxDim = maxOf(baseW, baseH)
+        val w = bmp.width
+        val h = bmp.height
+        val scale = minOf(maxDim.toFloat() / maxOf(w, h), 1f)
+        val outW = ((w * scale).toInt().coerceAtLeast(160) + 1) and 1.inv()
+        val outH = ((h * scale).toInt().coerceAtLeast(160) + 1) and 1.inv()
+        val scaled = if (outW != w || outH != h) Bitmap.createScaledBitmap(bmp, outW, outH, true) else bmp
+        if (scaled !== bmp) bmp.recycle()
         val out = ByteArrayOutputStream()
         // 协议单帧上限 4MB：高分辨率时逐级降质量，仍超限则等比缩小
         var q = 78
@@ -506,9 +500,6 @@ private fun fitPhoneFrame(jpeg: ByteArray, portrait: Boolean, rotationDeg: Int, 
             finalBmp.compress(Bitmap.CompressFormat.JPEG, 50, finalOut)
         }
         if (finalBmp !== scaled) finalBmp.recycle()
-        if (scaled !== cropped) scaled.recycle()
-        if (cropped !== bmp) cropped.recycle()
-        bmp.recycle()
         finalOut.toByteArray()
     } catch (e: Exception) {
         Log.w("airhand", "phone camera orient failed", e)

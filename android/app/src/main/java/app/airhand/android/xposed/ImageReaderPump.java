@@ -150,7 +150,7 @@ final class ImageReaderPump {
             return true;
         }
 
-        /** 旋转到目标摄像头流的原始方向（目标 App 会按传感器方向再转正），再居中裁剪/缩放保持比例，绝不拉伸。 */
+        /** 旋转到目标摄像头流的原始方向（目标 App 会按传感器方向再转正），再等比缩放完整放进目标尺寸（不裁剪、不拉伸，不够的地方留黑边）。 */
         private static Bitmap fitToReader(Bitmap src, int width, int height) {
             if (src == null || width <= 0 || height <= 0) return src;
             boolean srcPortrait = src.getHeight() > src.getWidth();
@@ -171,21 +171,16 @@ final class ImageReaderPump {
                 m.postRotate(deg);
                 oriented = Bitmap.createBitmap(src, 0, 0, src.getWidth(), src.getHeight(), m, true);
             }
-            float srcRatio = oriented.getWidth() / (float) oriented.getHeight();
-            float dstRatio = width / (float) height;
-            int cropW = oriented.getWidth();
-            int cropH = oriented.getHeight();
-            if (srcRatio > dstRatio) {
-                cropW = Math.max(1, Math.round(oriented.getHeight() * dstRatio));
-            } else if (srcRatio < dstRatio) {
-                cropH = Math.max(1, Math.round(oriented.getWidth() / dstRatio));
-            }
-            int cx = (oriented.getWidth() - cropW) / 2;
-            int cy = (oriented.getHeight() - cropH) / 2;
+            float scale = Math.min(width / (float) oriented.getWidth(), height / (float) oriented.getHeight());
+            int dw = Math.max(1, Math.round(oriented.getWidth() * scale));
+            int dh = Math.max(1, Math.round(oriented.getHeight() * scale));
+            int left = (width - dw) / 2;
+            int top = (height - dh) / 2;
             Bitmap out = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
             android.graphics.Canvas c = new android.graphics.Canvas(out);
-            android.graphics.Rect srcRect = new android.graphics.Rect(cx, cy, cx + cropW, cy + cropH);
-            android.graphics.Rect dstRect = new android.graphics.Rect(0, 0, width, height);
+            c.drawColor(android.graphics.Color.BLACK);
+            android.graphics.Rect srcRect = new android.graphics.Rect(0, 0, oriented.getWidth(), oriented.getHeight());
+            android.graphics.Rect dstRect = new android.graphics.Rect(left, top, left + dw, top + dh);
             c.drawBitmap(oriented, srcRect, dstRect, new Paint(Paint.FILTER_BITMAP_FLAG));
             if (oriented != src) oriented.recycle();
             return out;

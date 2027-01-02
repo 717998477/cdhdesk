@@ -207,14 +207,25 @@ final class PreviewRenderer {
                 GLES20.glUniform1i(GLES20.glGetUniformLocation(program, "sTex"), 0);
                 GLES20.glEnableVertexAttribArray(aPos);
                 GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 0, quad);
-                // 按预览 Surface 的比例居中裁剪（center-crop），不拉伸画面
+                // 预览 Surface 的处理：
+                // 1) 很多相机 App（如系统相机）用 SurfaceView + setFixedSize(横向传感器尺寸)，系统靠相机缓冲的
+                //    旋转变换把它竖着显示；我们的 EGL 缓冲没有那个变换，若按横向比例裁剪会又放大又压扁。
+                //    这种情况下把完整竖图铺满横向缓冲，SurfaceView 显示到竖屏取景框时会正好还原，比例和取景范围都对。
+                // 2) 其它情况按预览 Surface 比例居中裁剪，不拉伸。
                 float bmpAspect = bmp.getWidth() / (float) bmp.getHeight();
                 float viewAspect = h.width / (float) h.height;
-                float sx = 1f, sy = 1f;
-                if (bmpAspect > viewAspect) sx = viewAspect / bmpAspect;
-                else sy = bmpAspect / viewAspect;
-                float x0 = (1f - sx) / 2f, x1 = 1f - x0;
-                float y0 = (1f - sy) / 2f, y1 = 1f - y0;
+                boolean bmpPortrait = bmpAspect < 1f;
+                boolean viewPortrait = viewAspect < 1f;
+                boolean sysPortrait = android.content.res.Resources.getSystem().getConfiguration().orientation
+                    == android.content.res.Configuration.ORIENTATION_PORTRAIT;
+                float x0 = 0f, x1 = 1f, y0 = 0f, y1 = 1f;
+                if (!(bmpPortrait && !viewPortrait && sysPortrait)) {
+                    float sx = 1f, sy = 1f;
+                    if (bmpAspect > viewAspect) sx = viewAspect / bmpAspect;
+                    else sy = bmpAspect / viewAspect;
+                    x0 = (1f - sx) / 2f; x1 = 1f - x0;
+                    y0 = (1f - sy) / 2f; y1 = 1f - y0;
+                }
                 texCoord.clear();
                 texCoord.put(new float[]{ x0, y1, x1, y1, x0, y0, x1, y0 }).position(0);
                 GLES20.glEnableVertexAttribArray(aTex);
