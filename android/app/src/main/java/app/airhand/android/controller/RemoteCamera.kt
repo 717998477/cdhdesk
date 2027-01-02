@@ -320,9 +320,18 @@ internal fun RemoteCamera.Capture.capture(context: Context, handle: Long, sid: I
                 } else {
                     fitWebcamFrame(bytes, portrait, jpegOrientationNow(), resolutionMode()) ?: bytes
                 }
+                // 给手机被控端标记源镜头是不是前置：前置画面在本地预览里是左右镜像的，
+                // 被控端如果开的是“后置”相机（App 不会自动镜像），模块据此把画面镜像回来，
+                // 让远程预览和本地前置预览左右一致。标记接在 JPEG 结束符之后，解码器会忽略。
+                if (phoneTarget && facing == CameraCharacteristics.LENS_FACING_FRONT && bytes.size + 5 <= MAX_CAMERA_FRAME) {
+                    bytes += byteArrayOf('A'.code.toByte(), 'H'.code.toByte(), 'M'.code.toByte(), '1'.code.toByte(), 1)
+                } else if (phoneTarget && bytes.size + 5 <= MAX_CAMERA_FRAME) {
+                    bytes += byteArrayOf('A'.code.toByte(), 'H'.code.toByte(), 'M'.code.toByte(), '1'.code.toByte(), 0)
+                }
+                val jpegEnd = bytes.size - (if (phoneTarget) 5 else 0)
                 if (bytes.size <= MAX_CAMERA_FRAME && bytes.size >= 4 &&
                     bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() &&
-                    bytes[bytes.size - 2] == 0xFF.toByte() && bytes[bytes.size - 1] == 0xD9.toByte()
+                    bytes[jpegEnd - 2] == 0xFF.toByte() && bytes[jpegEnd - 1] == 0xD9.toByte()
                 ) {
                     if (outer.running) Native.ctlCamera(handle, sid, outer.tunnelGeneration, bytes)
                 }
