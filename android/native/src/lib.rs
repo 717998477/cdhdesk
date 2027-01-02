@@ -475,6 +475,24 @@ pub extern "system" fn Java_app_airhand_android_core_Native_hostCall(
 }
 
 /// 渲染线程每一轮调用：有变化时返回 [`host::video::Tick`] 的 JSON，否则 null
+/// 取走控制端刚发来的最新一帧摄像头 JPEG；没有新帧返回 null（不阻塞）
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_airhand_android_core_Native_hostCameraFrame(
+    mut env: JNIEnv,
+    _: JClass,
+    h: jlong,
+) -> jbyteArray {
+    let Some(host) = host(h) else {
+        return std::ptr::null_mut();
+    };
+    let Some(frame) = guard(None, || host.take_camera_frame()) else {
+        return std::ptr::null_mut();
+    };
+    env.byte_array_from_slice(&frame)
+        .map(|a| a.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_airhand_android_core_Native_hostTick(
     mut env: JNIEnv,

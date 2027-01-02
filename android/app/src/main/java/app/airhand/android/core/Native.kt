@@ -50,6 +50,9 @@ object Native {
     @JvmStatic external fun hostPollEvent(handle: Long, timeoutMs: Int): String?
     @JvmStatic external fun hostCall(handle: Long, json: String)
     @JvmStatic external fun hostTick(handle: Long): String?
+
+    /** 控制端发来的最新一帧摄像头 JPEG（没有新帧返回 null，不阻塞） */
+    @JvmStatic external fun hostCameraFrame(handle: Long): ByteArray?
     @JvmStatic external fun hostWaitWindow(handle: Long, timeoutMs: Int): Boolean
 
     /** `flags`：bit0 关键帧，bit1 参数集；`codec`：[Codec.id] */

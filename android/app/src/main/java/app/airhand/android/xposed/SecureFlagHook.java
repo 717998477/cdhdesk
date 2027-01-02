@@ -77,8 +77,15 @@ public class SecureFlagHook extends XposedModule {
                 || FLYME_SYSTEMUIEX.equals(pkg)) {
             hookSystemUiPackage(pkg, cl);
         } else {
-            // 逐 App 模式：用户只勾选这个 App 时清除它的 FLAG_SECURE。
+            // 逐 App 模式：用户只勾选这个 App 时清除它的 FLAG_SECURE，并接入本机摄像头注入。
             hookTargetApp(cl);
+            if (!"app.airhand.android".equals(pkg)) {
+                try {
+                    VirtualCamera.install(this, cl);
+                } catch (Throwable t) {
+                    log(Log.ERROR, TAG, "install virtual camera failed", t);
+                }
+            }
         }
     }
 

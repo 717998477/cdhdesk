@@ -174,6 +174,8 @@ pub(crate) struct Shared {
     identity: Identity,
     /// 每个会话的剪贴板文件（控制端也支持时才有）：会话 id → Files
     pub files: Mutex<HashMap<u64, airhand_link::files::Files>>,
+    /// 控制端摄像头最新一帧（被控端手机作为虚拟相机源，由 Kotlin 取走转给 LSPosed 模块）
+    pub camera_frame: Mutex<Option<Vec<u8>>>,
 }
 
 /// 配对状态交给 Kotlin：`{"type":"pairing","state":{code, locked, paired}}`，它保存下来、显示在"共享本机"页，
@@ -349,6 +351,7 @@ impl Host {
             want: std::sync::Arc::new(std::sync::Mutex::new(cfg.custom_code)),
             identity,
             files: Mutex::default(),
+            camera_frame: Mutex::default(),
         });
         let reclaim = cfg.reclaim.and_then(|s| {
             Some(Reclaim {
@@ -378,6 +381,11 @@ impl Host {
 
     pub fn poll_event(&self, timeout: Duration) -> Option<String> {
         self.shared.events.pop(timeout)
+    }
+
+    /// 取走控制端刚发来的最新一帧摄像头 JPEG（没有新帧返回 None）
+    pub fn take_camera_frame(&self) -> Option<Vec<u8>> {
+        self.shared.camera_frame.lock().unwrap().take()
     }
 
     pub fn video_hub(&self) -> &video::VideoHub {

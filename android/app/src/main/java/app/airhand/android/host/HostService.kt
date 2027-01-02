@@ -62,6 +62,8 @@ class HostService : Service() {
 
     @Volatile
     private var handle = 0L
+    @Volatile
+    private var cameraPumpHandle = 0L
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -146,11 +148,26 @@ class HostService : Service() {
         handle = h
         saved?.let { c -> HostState.update { it.copy(code = c.code.toString()) } }
         thread(name = "airhand-host-events", isDaemon = true) { pump(h) }
+        // 控制端发来的本机摄像头画面：转发给本机 LSPosed 模块（目标相机 App 按作用域注入）
+        CameraRelay.start(this)
+        cameraPumpHandle = h
+        thread(name = "airhand-host-camera", isDaemon = true) {
+            while (handle == h && cameraPumpHandle == h) {
+                val frame = runCatching { Native.hostCameraFrame(h) }.getOrNull()
+                if (frame != null && frame.isNotEmpty()) {
+                    CameraRelay.offer(frame)
+                } else {
+                    try { Thread.sleep(15) } catch (_: InterruptedException) { break }
+                }
+            }
+        }
     }
 
     private fun stopNative() {
         val h = handle
         handle = 0L
+        cameraPumpHandle = 0L
+        CameraRelay.stop()
         if (h != 0L) Native.hostStop(h)
         audio?.release()
         audio = null

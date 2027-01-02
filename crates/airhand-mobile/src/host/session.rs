@@ -15,7 +15,7 @@ use airhand_link::host::{
 use airhand_proto::SessionLane;
 use airhand_proto::handshake::{DeviceAction, SessionMode};
 use airhand_proto::session::{
-    ByeReason, DeviceActionStatus, HostHello, HostMsg, InputEvent, Notice, SystemAction,
+    ByeReason, CameraState, DeviceActionStatus, HostHello, HostMsg, InputEvent, Notice, SystemAction,
     UsbForwardState,
 };
 use anyhow::{Result, bail};
@@ -90,6 +90,9 @@ pub(crate) struct Phone {
     publish: Option<(std::net::IpAddr, Admitted)>,
     /// 能不能按路径给控制端建文件公告（双栏互传下载方向）
     files_capable: bool,
+    /// 当前控制端打开的摄像头转发代号（0 表示没开）
+    camera_generation: u32,
+    camera_streaming: bool,
 }
 
 /// 把双栏互传的共享根（`["手机存储", "Download", ...]`）还原成本机路径，供 [`airhand_link::files::Roots`] 用
@@ -184,6 +187,8 @@ impl Phone {
             broadcasts: None,
             publish: None,
             files_capable,
+            camera_generation: 0,
+            camera_streaming: false,
         }
     }
 }
@@ -191,6 +196,10 @@ impl Phone {
 /// 会话随时可能在某个 await 处被取消（断网、更换控制码、停止共享）：清理工作放在 Drop 里
 impl Drop for Phone {
     fn drop(&mut self) {
+        if self.camera_generation != 0 {
+            *self.shared.camera_frame.lock().unwrap() = None;
+            self.shared.event(json!({ "type": "camera", "generation": 0, "active": false }));
+        }
         self.shared.files.lock().unwrap().remove(&self.id);
         self.shared.video.remove(self.id);
         self.shared.audio.unsubscribe(self.id);
@@ -294,6 +303,13 @@ impl Platform for Phone {
                 })))?;
             }
         }
+        // 手机被控端也能接控制端的摄像头画面（注入 LSPosed 勾选的目标相机 App）
+        if !self.view_only && sh.info.lock().unwrap().platform == airhand_proto::session::Platform::Android {
+            self.out.send(&HostMsg::Camera {
+                generation: 0,
+                state: CameraState::Available,
+            })?;
+        }
         sh.video.set_settings(self.id, &self.video, start.settings);
         if start.audio {
             sh.audio
@@ -357,7 +373,48 @@ impl Platform for Phone {
             }
             Request::Audio(false) => sh.audio.unsubscribe(self.id),
             // 手机不接控制端的麦克风：没有 Platform::mic，也不发 HostMsg::Mic，控制端不会显示麦克风
-            Request::Mic(_) | Request::Camera(_) | Request::CameraFrame { .. } => {}
+            Request::Mic(_) => {}
+            // 手机摄像头转发：控制端打开本机摄像头后，把画面交给 Kotlin，再由 LSPosed 模块注入目标 App
+            Request::Camera(0) => {
+                if self.camera_generation != 0 {
+                    self.camera_generation = 0;
+                    self.camera_streaming = false;
+                    *sh.camera_frame.lock().unwrap() = None;
+                    sh.event(json!({ "type": "camera", "generation": 0, "active": false }));
+                }
+                let _ = self.out.send(&HostMsg::Camera {
+                    generation: 0,
+                    state: CameraState::Available,
+                });
+            }
+            Request::Camera(generation) if !self.view_only => {
+                self.camera_generation = generation;
+                self.camera_streaming = false;
+                *sh.camera_frame.lock().unwrap() = None;
+                self.out.send(&HostMsg::Camera {
+                    generation,
+                    state: CameraState::Ready,
+                })?;
+                // 手机没有真实虚拟摄像头设备可等"被打开"，用户打开开关就直接开始送帧
+                self.out.send(&HostMsg::Camera {
+                    generation,
+                    state: CameraState::Streaming,
+                })?;
+                sh.event(json!({ "type": "camera", "generation": generation, "active": true }));
+            }
+            Request::Camera(_) => {}
+            Request::CameraFrame { generation, jpeg } => {
+                if !self.view_only && self.camera_generation != 0 && generation == self.camera_generation {
+                    *sh.camera_frame.lock().unwrap() = Some(jpeg.to_vec());
+                    if !self.camera_streaming {
+                        self.camera_streaming = true;
+                        let _ = self.out.send(&HostMsg::Camera {
+                            generation,
+                            state: CameraState::Streaming,
+                        });
+                    }
+                }
+            }
             // 手机被控端没有防窥模式和扩展屏：不发状态，控制端不会显示开关
             Request::Privacy(_)
             | Request::Extend(_)
