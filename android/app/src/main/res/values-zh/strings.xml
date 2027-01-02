@@ -82,6 +82,12 @@
     <string name="device_auto_host_mute">连接时自动静音被控端</string>
     <string name="device_auto_camera">连接时自动开启摄像头</string>
     <string name="camera_toggle">使用本机摄像头</string>
+    <string name="camera_res_title">画面分辨率</string>
+    <string name="camera_res_desc">手机到手机按此分辨率输出（竖屏自动互换宽高）；电脑虚拟摄像头固定 1280×720，会等比缩放过去</string>
+    <string name="camera_res_custom">自定义</string>
+    <string name="camera_res_width">宽</string>
+    <string name="camera_res_height">高</string>
+    <string name="camera_res_custom_desc">宽高为 160–3840 的偶数，横屏基准（竖屏时自动互换）</string>
     <string name="camera_orient_title">画面方向</string>
     <string name="camera_orient_desc">自动跟随手机旋转，也可以锁定竖屏或横屏（手机控制电脑时竖屏会等比加黑边保持正立）</string>
     <string name="camera_orient_auto">自动</string>

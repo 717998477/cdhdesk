@@ -83,6 +83,12 @@
     <string name="device_auto_host_mute">Mute host speakers when connecting</string>
     <string name="device_auto_camera">Share camera when connecting</string>
     <string name="camera_toggle">Use local camera</string>
+    <string name="camera_res_title">Camera resolution</string>
+    <string name="camera_res_desc">Phone-to-phone output uses this size (width/height swap in portrait); PC virtual webcam stays 1280×720 and scales to fit</string>
+    <string name="camera_res_custom">Custom</string>
+    <string name="camera_res_width">Width</string>
+    <string name="camera_res_height">Height</string>
+    <string name="camera_res_custom_desc">Even numbers from 160 to 3840, landscape reference (swapped in portrait)</string>
     <string name="camera_orient_title">Camera orientation</string>
     <string name="camera_orient_desc">Follow phone rotation automatically, or lock portrait/landscape (for PC webcam, portrait is letterboxed upright)</string>
     <string name="camera_orient_auto">Auto</string>

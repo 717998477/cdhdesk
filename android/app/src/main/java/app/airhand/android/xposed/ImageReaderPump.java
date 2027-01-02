@@ -1,6 +1,7 @@
 package app.airhand.android.xposed;
 
 import android.graphics.Bitmap;
+import java.io.ByteArrayOutputStream;
 import android.graphics.ImageFormat;
 import android.media.Image;
 import android.media.ImageReader;
@@ -120,11 +121,26 @@ final class ImageReaderPump {
         private boolean fillJpeg(Image image, byte[] jpeg) {
             if (image.getPlanes() == null || image.getPlanes().length == 0) return false;
             ByteBuffer buf = image.getPlanes()[0].getBuffer();
-            if (jpeg.length > buf.capacity()) return false;
+            byte[] data = jpeg;
+            if (data.length > buf.capacity()) {
+                // 目标 App 的拍照缓冲区比当前共享分辨率小：按 ImageReader 尺寸重新压缩后再塞入
+                try {
+                    Bitmap bmp = VirtualCamera.latestBitmap();
+                    if (bmp == null) return false;
+                    Bitmap scaled = Bitmap.createScaledBitmap(bmp, meta.width, meta.height, true);
+                    ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                    scaled.compress(Bitmap.CompressFormat.JPEG, 70, bos);
+                    if (scaled != bmp) scaled.recycle();
+                    data = bos.toByteArray();
+                } catch (Throwable ignored) {
+                    return false;
+                }
+                if (data.length > buf.capacity()) return false;
+            }
             buf.clear();
-            buf.put(jpeg);
+            buf.put(data);
             buf.position(0);
-            buf.limit(jpeg.length);
+            buf.limit(data.length);
             return true;
         }
 

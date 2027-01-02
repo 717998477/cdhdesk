@@ -182,6 +182,9 @@ data class Settings(
     val autoShareOnBoot: Boolean = false,
     /** 共享本机摄像头时的画面方向：自动/锁定竖屏/锁定横屏 */
     val cameraOrientation: CameraOrientation = CameraOrientation.AUTO,
+    /** 共享摄像头输出的画面分辨率（横屏基准宽×高；竖屏时宽高互换）。默认 1280×720。 */
+    val cameraWidth: Int = 1280,
+    val cameraHeight: Int = 720,
 ) {
     fun quality(effective: Codec = Codec.fromWire(codec) ?: Codec.H264) =
         Quality(fps, kbps, maxShort, adaptive, effective)
@@ -239,6 +242,8 @@ data class Settings(
         .put("hideFromRecents", hideFromRecents)
         .put("autoShareOnBoot", autoShareOnBoot)
         .put("cameraOrientation", cameraOrientation.id)
+        .put("cameraWidth", cameraWidth)
+        .put("cameraHeight", cameraHeight)
 
     companion object {
         const val WHEEL_SPEED_MIN = 5
@@ -254,6 +259,14 @@ data class Settings(
         const val TERMINAL_FONT_MIN = 8
         const val TERMINAL_FONT_MAX = 28
         const val TERMINAL_FONT_DEFAULT = 13
+        const val CAMERA_DIM_MIN = 160
+        const val CAMERA_DIM_MAX = 3840
+        /** 允许的摄像头分辨率（横屏基准，竖屏自动互换宽高） */
+        val CAMERA_PRESETS = listOf(854 to 480, 1280 to 720, 1920 to 1080)
+        fun normalizeCameraDim(v: Int): Int {
+            val c = v.coerceIn(CAMERA_DIM_MIN, CAMERA_DIM_MAX)
+            return (c + 1) and 1.inv()
+        }
 
         fun parse(o: JSONObject): Settings {
             val d = Settings()
@@ -307,6 +320,8 @@ data class Settings(
                 hideFromRecents = o.optBoolean("hideFromRecents", d.hideFromRecents),
                 autoShareOnBoot = o.optBoolean("autoShareOnBoot", d.autoShareOnBoot),
                 cameraOrientation = CameraOrientation.of(o.optInt("cameraOrientation", d.cameraOrientation.id)),
+                cameraWidth = normalizeCameraDim(o.optInt("cameraWidth", d.cameraWidth)),
+                cameraHeight = normalizeCameraDim(o.optInt("cameraHeight", d.cameraHeight)),
                 preferExtension = o.optBoolean("preferExtension", d.preferExtension),
             )
         }

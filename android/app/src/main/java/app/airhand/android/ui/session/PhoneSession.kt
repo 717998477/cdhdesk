@@ -902,6 +902,87 @@ private fun CameraRow(session: RemoteSession) {
                     )
                 }
             }
+            Text(
+                stringResource(R.string.camera_res_title),
+                style = MaterialTheme.typography.titleSmall,
+                modifier = Modifier.padding(top = 10.dp),
+            )
+            Text(
+                stringResource(R.string.camera_res_desc),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            var showCustomRes by remember { mutableStateOf(false) }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
+                Settings.CAMERA_PRESETS.forEach { (w, h) ->
+                    FilterChip(
+                        selected = settings.cameraWidth == w && settings.cameraHeight == h,
+                        onClick = { app.settings.update { it.copy(cameraWidth = w, cameraHeight = h) } },
+                        enabled = canUseRemote || cam.enabled,
+                        label = { Text(if (w == 854) "480p" else if (w == 1280) "720p" else "1080p") },
+                    )
+                }
+                FilterChip(
+                    selected = Settings.CAMERA_PRESETS.none { it.first == settings.cameraWidth && it.second == settings.cameraHeight },
+                    onClick = { showCustomRes = true },
+                    enabled = canUseRemote || cam.enabled,
+                    label = { Text(stringResource(R.string.camera_res_custom)) },
+                )
+            }
+            if (showCustomRes) {
+                var wText by remember { mutableStateOf(settings.cameraWidth.toString()) }
+                var hText by remember { mutableStateOf(settings.cameraHeight.toString()) }
+                val wVal = wText.toIntOrNull()
+                val hVal = hText.toIntOrNull()
+                val valid = wVal != null && hVal != null &&
+                    wVal in Settings.CAMERA_DIM_MIN..Settings.CAMERA_DIM_MAX &&
+                    hVal in Settings.CAMERA_DIM_MIN..Settings.CAMERA_DIM_MAX &&
+                    wVal.toLong() * hVal.toLong() <= 3840L * 2160L
+                AlertDialog(
+                    onDismissRequest = { showCustomRes = false },
+                    title = { Text(stringResource(R.string.camera_res_custom)) },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(stringResource(R.string.camera_res_custom_desc), style = MaterialTheme.typography.bodySmall)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(
+                                    value = wText,
+                                    onValueChange = { wText = it.filter(Char::isDigit).take(4) },
+                                    label = { Text(stringResource(R.string.camera_res_width)) },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                OutlinedTextField(
+                                    value = hText,
+                                    onValueChange = { hText = it.filter(Char::isDigit).take(4) },
+                                    label = { Text(stringResource(R.string.camera_res_height)) },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(
+                            enabled = valid,
+                            onClick = {
+                                if (wVal != null && hVal != null) {
+                                    app.settings.update {
+                                        it.copy(
+                                            cameraWidth = Settings.normalizeCameraDim(wVal),
+                                            cameraHeight = Settings.normalizeCameraDim(hVal),
+                                        )
+                                    }
+                                    showCustomRes = false
+                                }
+                            },
+                        ) { Text(stringResource(R.string.save)) }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showCustomRes = false }) { Text(stringResource(R.string.cancel)) }
+                    },
+                )
+            }
         }
     }
 }

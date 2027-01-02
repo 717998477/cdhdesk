@@ -333,6 +333,7 @@ class RemoteSession(
         },
         phoneTarget = { os == OsKind.ANDROID || os == OsKind.IOS },
         orientation = { app.settings.value.cameraOrientation },
+        resolution = { app.settings.value.cameraWidth to app.settings.value.cameraHeight },
     )
 
     /** 打开本机摄像头转发（需要 CAMERA 权限，界面先申请权限）。 */

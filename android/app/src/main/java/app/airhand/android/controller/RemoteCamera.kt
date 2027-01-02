@@ -42,6 +42,8 @@ internal class RemoteCamera(
     private val phoneTarget: () -> Boolean = { false },
     /** 画面方向：自动跟随手机旋转，或锁定竖屏/横屏。 */
     private val orientation: () -> CameraOrientation = { CameraOrientation.AUTO },
+    /** 输出分辨率（横屏基准宽×高）。 */
+    private val resolution: () -> Pair<Int, Int> = { 1280 to 720 },
 ) {
     enum class Failure { DENIED, NO_CAMERA, RECORDING, REMOTE }
 
@@ -112,7 +114,7 @@ internal class RemoteCamera(
             CameraState.STREAMING -> {
                 update(old.copy(host = host, enabled = true, live = true, failure = null))
                 if (capture == null) {
-                    val c = Capture(generation, old.front, phoneTarget(), orientation)
+                    val c = Capture(generation, old.front, phoneTarget(), orientation, resolution)
                     capture = c
                     start(c)
                 }
@@ -138,7 +140,7 @@ internal class RemoteCamera(
         if (old.enabled && generation != 0 && old.host == CameraState.STREAMING) {
             clearCapture()
             update(next)
-            val c = Capture(generation, front, phoneTarget(), orientation)
+            val c = Capture(generation, front, phoneTarget(), orientation, resolution)
             capture = c
             start(c)
         } else {
@@ -170,6 +172,7 @@ internal class RemoteCamera(
         val front: Boolean = false,
         val phoneTarget: Boolean = false,
         val orientationMode: () -> CameraOrientation = { CameraOrientation.AUTO },
+        val resolutionMode: () -> Pair<Int, Int> = { 1280 to 720 },
     ) {
         val running get() = capture === this && allowed()
         @Volatile var stopAction: (() -> Unit)? = null
@@ -231,8 +234,16 @@ internal fun RemoteCamera.Capture.capture(context: Context, handle: Long, sid: I
             return
         }
         val (cameraId, chars, sizes) = picked
-        val size = sizes.minByOrNull {
-            abs(it.width.toLong() * it.height - 1280L * 720L) + if (it.width > 1920 || it.height > 1080) 1_000_000_000L else 0L
+        val req0 = resolutionMode()
+        val reqLong = maxOf(req0.first, req0.second).coerceIn(160, 3840)
+        val reqShort = minOf(req0.first, req0.second).coerceIn(160, 3840)
+        val reqArea = reqLong.toLong() * reqShort.toLong()
+        val reqRatio = reqLong.toFloat() / reqShort.toFloat()
+        val size = sizes.minByOrNull { s ->
+            val sw = maxOf(s.width, s.height).toFloat()
+            val sh = minOf(s.width, s.height).toFloat()
+            val aspectDiff = abs(sw / sh - reqRatio) * 1_000_000f
+            abs(sw.toLong() * sh.toLong() - reqArea) + aspectDiff.toLong()
         }
         if (size == null) {
             failed(RemoteCamera.Failure.NO_CAMERA)
@@ -298,7 +309,7 @@ internal fun RemoteCamera.Capture.capture(context: Context, handle: Long, sid: I
                 // 控制电脑：虚拟摄像头固定 1280×720，竖屏时等比居中加黑边，画面保持正立不横着。
                 val portrait = wantPortraitNow()
                 bytes = if (phoneTarget) {
-                    fitPhoneFrame(bytes, portrait, jpegOrientationNow()) ?: bytes
+                    fitPhoneFrame(bytes, portrait, jpegOrientationNow(), resolutionMode()) ?: bytes
                 } else {
                     fitWebcamFrame(bytes, portrait, jpegOrientationNow()) ?: bytes
                 }
@@ -448,11 +459,13 @@ private fun orientBitmap(jpeg: ByteArray, wantPortrait: Boolean, rotationDeg: In
 /**
  * 手机到手机的摄像头帧：转正后按目标方向居中裁剪并缩放。竖屏输出 720×1280，横屏输出 1280×720。
  */
-private fun fitPhoneFrame(jpeg: ByteArray, portrait: Boolean, rotationDeg: Int): ByteArray? {
+private fun fitPhoneFrame(jpeg: ByteArray, portrait: Boolean, rotationDeg: Int, res: Pair<Int, Int>): ByteArray? {
     return try {
         val bmp = orientBitmap(jpeg, portrait, rotationDeg) ?: return null
-        val outW = if (portrait) 720 else 1280
-        val outH = if (portrait) 1280 else 720
+        val baseW = res.first.coerceIn(160, 3840).let { (it + 1) and 1.inv() }
+        val baseH = res.second.coerceIn(160, 3840).let { (it + 1) and 1.inv() }
+        val outW = if (portrait) baseH else baseW
+        val outH = if (portrait) baseW else baseH
         val targetRatio = outW.toFloat() / outH.toFloat()
         val srcRatio = bmp.width.toFloat() / bmp.height.toFloat()
         val cropW: Int
@@ -467,11 +480,29 @@ private fun fitPhoneFrame(jpeg: ByteArray, portrait: Boolean, rotationDeg: Int):
         val cropped = Bitmap.createBitmap(bmp, (bmp.width - cropW) / 2, (bmp.height - cropH) / 2, cropW, cropH)
         val scaled = Bitmap.createScaledBitmap(cropped, outW, outH, true)
         val out = ByteArrayOutputStream()
-        scaled.compress(Bitmap.CompressFormat.JPEG, 78, out)
+        // 协议单帧上限 512KB：分辨率高时逐级降质量，仍超限则等比缩小
+        var q = 78
+        scaled.compress(Bitmap.CompressFormat.JPEG, q, out)
+        while (out.size() > 500 * 1024 && q > 38) {
+            out.reset(); q -= 10
+            scaled.compress(Bitmap.CompressFormat.JPEG, q, out)
+        }
+        var finalBmp = scaled
+        var finalOut = out
+        while (finalOut.size() > 500 * 1024) {
+            val nw = (finalBmp.width * 3 / 4).coerceAtLeast(160)
+            val nh = (finalBmp.height * 3 / 4).coerceAtLeast(160)
+            val smaller = Bitmap.createScaledBitmap(finalBmp, nw, nh, true)
+            if (smaller !== finalBmp) finalBmp.recycle()
+            finalBmp = smaller
+            finalOut = ByteArrayOutputStream()
+            finalBmp.compress(Bitmap.CompressFormat.JPEG, 60, finalOut)
+        }
+        if (finalBmp !== scaled) finalBmp.recycle()
         if (scaled !== cropped) scaled.recycle()
         if (cropped !== bmp) cropped.recycle()
         bmp.recycle()
-        out.toByteArray()
+        finalOut.toByteArray()
     } catch (e: Exception) {
         Log.w("airhand", "phone camera orient failed", e)
         null
