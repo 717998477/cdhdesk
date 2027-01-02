@@ -90,6 +90,7 @@ import app.airhand.android.core.ServerState
 import app.airhand.android.host.HostService
 import app.airhand.android.host.HostState
 import app.airhand.android.host.InputService
+import app.airhand.android.host.LspDetect
 import app.airhand.android.host.RootGrant
 import app.airhand.android.ui.ConfirmDialog
 import app.airhand.android.ui.Messages
@@ -128,7 +129,21 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
     var showA11yGuide by remember { mutableStateOf(false) }
     val perms = rememberPermissions()
     val rootStatus by RootGrant.status.collectAsState()
-    LaunchedEffect(rootStatus) { perms.refresh() }
+    var lspInfo by remember { mutableStateOf(LspDetect.cached()) }
+    LaunchedEffect(rootStatus) {
+        perms.refresh()
+        lspInfo = LspDetect.refresh(ctx)
+    }
+    val lspLifecycle = LocalLifecycleOwner.current
+    DisposableEffect(lspLifecycle) {
+        val obs = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                scope.launch { lspInfo = LspDetect.refresh(ctx) }
+            }
+        }
+        lspLifecycle.lifecycle.addObserver(obs)
+        onDispose { lspLifecycle.lifecycle.removeObserver(obs) }
+    }
 
     val projection = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
         val data = r.data
@@ -383,18 +398,28 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
                 SettingRow(
                     Icons.Outlined.VisibilityOff,
                     stringResource(R.string.lsp_hook_title),
-                    stringResource(
-                        if (findLsposed(ctx) != null) R.string.lsp_hook_desc else R.string.lsp_hook_missing,
-                    ),
+                    when {
+                        lspInfo?.detected == true -> stringResource(R.string.lsp_hook_desc)
+                        lspInfo == null -> stringResource(R.string.lsp_hook_checking)
+                        else -> stringResource(R.string.lsp_hook_missing)
+                    },
                 ) {
                     FilledTonalButton(
                         onClick = {
-                            val pkg = findLsposed(ctx)
-                            val intent = pkg?.let { ctx.packageManager.getLaunchIntentForPackage(it) }
-                            if (intent != null) {
-                                runCatching { ctx.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-                            } else {
-                                scope.launch { snackbar.showSnackbar(ctx.getString(R.string.lsp_hook_missing)) }
+                            scope.launch {
+                                val info = if (lspInfo?.detected == true) lspInfo else LspDetect.refresh(ctx)
+                                lspInfo = info
+                                val pkg = info?.managerPackage
+                                val intent = pkg?.let { ctx.packageManager.getLaunchIntentForPackage(it) }
+                                if (intent != null) {
+                                    runCatching { ctx.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                                } else if (!pkg.isNullOrBlank()) {
+                                    withContext(Dispatchers.IO) {
+                                        runCatching { ProcessBuilder("su", "-c", "monkey -p $pkg -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1").start().waitFor() }
+                                    }
+                                } else {
+                                    snackbar.showSnackbar(ctx.getString(R.string.lsp_hook_missing))
+                                }
                             }
                         },
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
@@ -669,11 +694,6 @@ private fun SharingCard(code: String?, server: ServerState, onCopy: () -> Unit, 
         }
     }
 }
-
-/** 检测已安装的 LSPosed 管理器（不同版本/分支的包名）。 */
-private fun findLsposed(ctx: Context): String? =
-    listOf("org.lsposed.manager", "io.github.lsposed.manager", "com.solohsu.android.edxp.manager", "org.meowcat.edxposed.manager")
-        .firstOrNull { pkg -> runCatching { ctx.packageManager.getPackageInfo(pkg, 0) }.isSuccess }
 
 @Composable
 private fun PermissionRow(

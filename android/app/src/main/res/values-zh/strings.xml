@@ -189,6 +189,7 @@
     <string name="xposed_desc">Airhand 解除防录屏黑屏（双模式）：只勾选目标 App = 仅对这些 App 生效，同时这些 App 可使用控制端手机摄像头；勾选系统框架 system（可同时勾系统界面、截屏）= 全局解除黑屏。</string>
     <string name="lsp_hook_title">解除防录屏黑屏（LSPosed）</string>
     <string name="lsp_hook_desc">已检测到 LSPosed：① 逐 App 模式：启用 Airhand 后只勾选需要远程查看的 App，重启目标 App 生效；② 全局模式：再勾选「系统框架 system」「截屏」「系统界面」这 3 个系统作用域，重启手机后所有 App 都不再黑屏。取消勾选这 3 个系统作用域即可恢复逐 App 模式。控制端打开「使用本机摄像头」后，这里勾选的目标相机 App 会显示控制端手机的摄像头画面（切换后请重启目标相机 App）。</string>
+    <string name="lsp_hook_checking">正在检测 LSPosed…</string>
     <string name="lsp_hook_missing">未检测到 LSPosed。Root 本身不能解除 FLAG_SECURE 黑屏，请先在被人控手机安装并启用 LSPosed。</string>
     <string name="open_lsposed">打开 LSPosed</string>
     <string name="perm_battery">后台运行</string>
