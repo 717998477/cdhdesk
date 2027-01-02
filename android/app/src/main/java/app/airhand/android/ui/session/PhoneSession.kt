@@ -842,6 +842,7 @@ private fun MicrophoneRow(session: RemoteSession) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CameraRow(session: RemoteSession) {
     val ctx = LocalContext.current
@@ -886,7 +887,11 @@ private fun CameraRow(session: RemoteSession) {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(0.dp),
+                modifier = Modifier.padding(top = 4.dp),
+            ) {
                 CameraOrientation.entries.forEach { mode ->
                     FilterChip(
                         selected = settings.cameraOrientation == mode,
@@ -913,7 +918,11 @@ private fun CameraRow(session: RemoteSession) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             var showCustomRes by remember { mutableStateOf(false) }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(0.dp),
+                modifier = Modifier.padding(top = 4.dp),
+            ) {
                 Settings.CAMERA_PRESETS.forEach { (w, h) ->
                     FilterChip(
                         selected = settings.cameraWidth == w && settings.cameraHeight == h,
