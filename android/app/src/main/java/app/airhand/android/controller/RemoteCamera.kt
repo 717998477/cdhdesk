@@ -44,6 +44,8 @@ internal class RemoteCamera(
     private val orientation: () -> CameraOrientation = { CameraOrientation.AUTO },
     /** 输出分辨率（横屏基准宽×高）。 */
     private val resolution: () -> Pair<Int, Int> = { 1280 to 720 },
+    /** 手动画面镜像开关。 */
+    private val mirror: () -> Boolean = { false },
 ) {
     enum class Failure { DENIED, NO_CAMERA, RECORDING, REMOTE }
 
