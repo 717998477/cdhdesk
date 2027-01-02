@@ -40,7 +40,7 @@ impl Camera {
 
     #[cfg(any(windows, target_os = "linux"))]
     pub fn screen(w: u16, h: u16) -> Result<Self, CameraState> {
-        usb::open(0, Some((w, h)))
+        usb::open(0, Some((w, h)), 0, 0)
     }
 }
 
