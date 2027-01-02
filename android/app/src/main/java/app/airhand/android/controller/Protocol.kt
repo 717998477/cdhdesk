@@ -190,7 +190,8 @@ object Commands {
     fun input(sid: Int, events: JSONArray): JSONObject = cmd("input", sid).put("events", events)
 
     /** 打开 / 关闭本机摄像头转发（generation 为 0 是关闭） */
-    fun camera(sid: Int, generation: Int): JSONObject = cmd("camera", sid).put("generation", generation)
+    fun camera(sid: Int, generation: Int, width: Int = 0, height: Int = 0): JSONObject =
+        cmd("camera", sid).put("generation", generation).put("width", width).put("height", height)
     fun settings(sid: Int, q: Quality): JSONObject = cmd("settings", sid).put("settings", q.toJson())
     fun keyframe(sid: Int): JSONObject = cmd("keyframe", sid)
     fun display(sid: Int, index: Int): JSONObject = cmd("display", sid).put("index", index)

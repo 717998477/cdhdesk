@@ -1279,12 +1279,12 @@ impl Platform for Desktop {
                 self.usb.stop_generation(generation, true);
             }
             Request::UsbData { generation, data } => self.usb.data(generation, data),
-            Request::Camera(_) | Request::CameraFrame { .. }
+            Request::Camera { .. } | Request::CameraFrame { .. }
                 if self.injector.is_none() || self.view_only || self.extension.is_some() => {}
-            Request::Camera(0) => self.camera = None,
-            Request::Camera(generation) => {
+            Request::Camera { generation: 0, .. } => self.camera = None,
+            Request::Camera { generation, width, height } => {
                 if self.camera.is_none() {
-                    match camera::Camera::webcam(generation) {
+                    match camera::Camera::webcam(generation, width, height) {
                         Ok(device) => self.camera = Some(device),
                         Err(state) => self.out.send(&HostMsg::Camera { generation, state })?,
                     }
@@ -1825,7 +1825,7 @@ mod tests {
             Request::View(view(&[1])),
             Request::Audio(true),
             Request::Mic(true),
-            Request::Camera(1),
+            Request::Camera { generation: 1, width: 0, height: 0 },
             Request::Input(vec![InputEvent::ReleaseAll]),
         ] {
             desktop.request(request).await.unwrap();

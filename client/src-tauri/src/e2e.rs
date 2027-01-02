@@ -845,7 +845,7 @@ async fn e2e_camera() {
             }
         };
         assert_eq!(rx.recv().await, Some((0, CameraState::Available)));
-        svc.command(Command::Camera { sid, generation: 7 }).unwrap();
+        svc.command(Command::Camera { sid, generation: 7, width: None, height: None }).unwrap();
         assert_eq!(rx.recv().await, Some((7, CameraState::Ready)));
         // Windows 异步发布摄像头。FFmpeg 只打开指定的虚拟设备。
         let capture = async {
@@ -884,7 +884,7 @@ async fn e2e_camera() {
             svc.camera(sid, 7, jpeg.stdout.clone().into());
         };
         let (video, ()) = tokio::join!(capture, feed);
-        svc.command(Command::Camera { sid, generation: 0 }).unwrap();
+        svc.command(Command::Camera { sid, generation: 0, width: None, height: None }).unwrap();
         assert_eq!(video.len(), jpeg.stdout.len() * 3);
         assert!(
             video

@@ -182,7 +182,7 @@ final class VirtualCamera {
             } catch (IOException e) {
                 return;
             }
-            if (len < 4 || len > 512 * 1024) return;
+            if (len < 4 || len > 4 * 1024 * 1024) return;
             byte[] jpeg = new byte[len];
             dis.readFully(jpeg);
             if (jpeg[0] != (byte) 0xFF || jpeg[1] != (byte) 0xD8) continue;

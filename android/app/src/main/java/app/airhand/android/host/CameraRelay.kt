@@ -66,7 +66,7 @@ internal object CameraRelay {
     }
 
     fun offer(jpeg: ByteArray) {
-        if (jpeg.size < 4 || jpeg.size > 512 * 1024) return
+        if (jpeg.size < 4 || jpeg.size > 4 * 1024 * 1024) return
         if (jpeg[0] != 0xFF.toByte() || jpeg[1] != 0xD8.toByte()) return
         synchronized(lock) {
             latest = jpeg

@@ -262,7 +262,7 @@ data class Settings(
         const val CAMERA_DIM_MIN = 160
         const val CAMERA_DIM_MAX = 3840
         /** 允许的摄像头分辨率（横屏基准，竖屏自动互换宽高） */
-        val CAMERA_PRESETS = listOf(854 to 480, 1280 to 720, 1920 to 1080)
+        val CAMERA_PRESETS = listOf(854 to 480, 1280 to 720, 1920 to 1080, 2560 to 1440, 3840 to 2160)
         fun normalizeCameraDim(v: Int): Int {
             val c = v.coerceIn(CAMERA_DIM_MIN, CAMERA_DIM_MAX)
             return (c + 1) and 1.inv()

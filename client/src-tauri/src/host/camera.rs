@@ -28,12 +28,12 @@ impl Camera {
         }
     }
 
-    pub fn webcam(generation: u32) -> Result<Self, CameraState> {
+    pub fn webcam(generation: u32, width: u16, height: u16) -> Result<Self, CameraState> {
         #[cfg(any(windows, target_os = "linux"))]
-        return usb::open(generation, None);
+        return usb::open(generation, None, width, height);
         #[cfg(not(any(windows, target_os = "linux")))]
         {
-            let _ = generation;
+            let _ = (generation, width, height);
             Err(CameraState::Unsupported)
         }
     }
@@ -72,7 +72,7 @@ mod usb {
         }
     }
 
-    pub(super) fn open(generation: u32, size: Option<(u16, u16)>) -> Result<Camera, CameraState> {
+    pub(super) fn open(generation: u32, size: Option<(u16, u16)>, width: u16, height: u16) -> Result<Camera, CameraState> {
         let slot = if size.is_some() { &SCREEN } else { &WEBCAM };
         if slot.swap(true, Ordering::AcqRel) {
             return Err(CameraState::Busy);
@@ -80,11 +80,19 @@ mod usb {
         let slot = Slot(slot);
         let (frames, rx) = sync_channel(1);
         let (tx, state) = watch::channel(CameraState::Available);
+        // 控制端在打开摄像头时通过 camera 命令指定虚拟 UVC 设备的分辨率；旧控制端/缺省回退 1280×720。
+        let webcam_size = if size.is_none() {
+            let w = if width == 0 { 1280 } else { width.clamp(160, 3840) } & !1;
+            let h = if height == 0 { 720 } else { height.clamp(160, 3840) } & !1;
+            Some((w.max(160), h.max(160)))
+        } else {
+            None
+        };
         std::thread::Builder::new()
             .name("airhand-usb-video".into())
             .spawn(move || {
                 let _slot = slot;
-                if let Err(state) = run(size, rx, &tx) {
+                if let Err(state) = run(size, webcam_size, rx, &tx) {
                     tx.send_replace(state);
                 }
             })
@@ -107,6 +115,7 @@ mod usb {
 
     fn run(
         size: Option<(u16, u16)>,
+        webcam_size: Option<(u16, u16)>,
         rx: Receiver<Bytes>,
         tx: &watch::Sender<CameraState>,
     ) -> Result<(), CameraState> {
@@ -121,12 +130,15 @@ mod usb {
                 .format(VideoFormat::Nv12)
                 .size(w, h)
                 .fps(60),
-            None => CameraConfig::default()
-                .product("Airhand Camera")
-                .serial("AIRHANDCAMERA1")
-                .format(VideoFormat::Mjpeg)
-                .size(1280, 720)
-                .fps(30),
+            None => {
+                let (w, h) = webcam_size.unwrap_or((1280, 720));
+                CameraConfig::default()
+                    .product("Airhand Camera")
+                    .serial("AIRHANDCAMERA1")
+                    .format(VideoFormat::Mjpeg)
+                    .size(w, h)
+                    .fps(30)
+            }
         };
         let camera = airhand_dock::Camera::with_config(config).map_err(failed)?;
         if tx.is_closed() {

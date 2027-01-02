@@ -220,6 +220,8 @@ fn commands() -> Vec<(Value, Command)> {
             Command::Camera {
                 sid: 3,
                 generation: 7,
+                width: None,
+                height: None,
             },
         ),
         // 防窥模式（装了虚拟显示器驱动的 Windows 被控端、允许了辅助功能的 macOS 被控端支持）

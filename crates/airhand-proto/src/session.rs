@@ -462,7 +462,7 @@ open_enum! {
 
 /// 反向 Video(0)：每条帧流的密文里是 `generation u32 LE | 一张 1280×720 的基线 JPEG`。
 /// 和正向屏幕不同方向的密钥、独立计数；只保留最新的完整帧。最大 512 KiB，不含代号。
-pub const MAX_CAMERA_JPEG: usize = 512 * 1024;
+pub const MAX_CAMERA_JPEG: usize = 4 * 1024 * 1024;
 
 /// 只改 Airhand 的虚拟屏。0 × 0 跟随主屏（独立扩展屏保留握手尺寸）。
 /// scale: 0 跟随主屏，1 Windows 推荐，其余为百分比；与串流画质无关。
@@ -805,6 +805,10 @@ impl HostMsg {
 }
 
 /// 第 0 路（只看一个显示器时）的这一项不写进线上的数组（见模块说明的"多屏"）
+pub(crate) fn is_zero_u16(v: &u16) -> bool {
+    *v == 0
+}
+
 pub(crate) fn is_zero(v: &u8) -> bool {
     *v == 0
 }
@@ -1272,6 +1276,12 @@ pub enum ControllerMsg {
     Camera {
         #[n(0)]
         generation: u32,
+        /// 请求的虚拟摄像头宽度（0 表示旧版默认 1280×720，手机端忽略）。
+        #[cbor(n(1), skip_if = "is_zero_u16")]
+        width: u16,
+        /// 请求的虚拟摄像头高度（0 表示旧版默认 1280×720）。
+        #[cbor(n(2), skip_if = "is_zero_u16")]
+        height: u16,
     },
     /// 只在收到 [`HostMsg::Annotation`] 的非零代号后发送。
     #[n(22)]

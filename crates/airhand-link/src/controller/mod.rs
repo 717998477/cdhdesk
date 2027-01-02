@@ -282,6 +282,11 @@ pub enum Command {
     Camera {
         sid: u32,
         generation: u32,
+        /// 桌面虚拟摄像头请求的分辨率（0 或缺省按旧版 1280×720）。
+        #[serde(default)]
+        width: Option<u16>,
+        #[serde(default)]
+        height: Option<u16>,
     },
     Annotate {
         sid: u32,
@@ -1018,14 +1023,18 @@ impl ControllerService {
                 s.mic.on.store(enabled, Ordering::Relaxed);
                 return s.tx.send(ControllerMsg::Mic { enabled });
             }
-            Command::Camera { sid, generation } => {
+            Command::Camera { sid, generation, width, height } => {
                 let sessions = self.inner.sessions.lock().unwrap();
                 let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
                 if s.tx.view_only() || s.terminal {
                     return Ok(());
                 }
                 s.camera.request(generation);
-                return s.tx.send(ControllerMsg::Camera { generation });
+                return s.tx.send(ControllerMsg::Camera {
+                    generation,
+                    width: if generation == 0 { 0 } else { width.unwrap_or(0) },
+                    height: if generation == 0 { 0 } else { height.unwrap_or(0) },
+                });
             }
             Command::UsbList { sid } => {
                 let sessions = self.inner.sessions.lock().unwrap();

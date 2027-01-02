@@ -917,9 +917,25 @@ private fun CameraRow(session: RemoteSession) {
                 Settings.CAMERA_PRESETS.forEach { (w, h) ->
                     FilterChip(
                         selected = settings.cameraWidth == w && settings.cameraHeight == h,
-                        onClick = { app.settings.update { it.copy(cameraWidth = w, cameraHeight = h) } },
+                        onClick = {
+                            app.settings.update { it.copy(cameraWidth = w, cameraHeight = h) }
+                            if (cam.enabled) {
+                                // 分辨率变了要按新尺寸重新插入虚拟摄像头（电脑端 UVC 描述符按请求尺寸创建）
+                                session.closeCamera()
+                                session.openCamera()
+                            }
+                        },
                         enabled = canUseRemote || cam.enabled,
-                        label = { Text(if (w == 854) "480p" else if (w == 1280) "720p" else "1080p") },
+                        label = {
+                            Text(when (w) {
+                                854 -> "480p"
+                                1280 -> "720p"
+                                1920 -> "1080p"
+                                2560 -> "2K"
+                                3840 -> "4K"
+                                else -> "${w}p"
+                            })
+                        },
                     )
                 }
                 FilterChip(
@@ -974,6 +990,10 @@ private fun CameraRow(session: RemoteSession) {
                                         )
                                     }
                                     showCustomRes = false
+                                    if (cam.enabled) {
+                                        session.closeCamera()
+                                        session.openCamera()
+                                    }
                                 }
                             },
                         ) { Text(stringResource(R.string.save)) }

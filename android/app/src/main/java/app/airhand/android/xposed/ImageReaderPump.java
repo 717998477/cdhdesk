@@ -134,7 +134,7 @@ final class ImageReaderPump {
                     ByteArrayOutputStream bos = new ByteArrayOutputStream();
                     int q = 80;
                     fitted.compress(Bitmap.CompressFormat.JPEG, q, bos);
-                    while (bos.size() > buf.capacity() && q > 30) {
+                    while (bos.size() > buf.capacity() && q > 10) {
                         bos.reset(); q -= 10;
                         fitted.compress(Bitmap.CompressFormat.JPEG, q, bos);
                     }

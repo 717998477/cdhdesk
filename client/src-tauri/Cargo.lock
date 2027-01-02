@@ -54,7 +54,7 @@ dependencies = [
 
 [[package]]
 name = "airhand"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "airhand-dock",
  "airhand-link",
@@ -142,7 +142,7 @@ dependencies = [
 
 [[package]]
 name = "airhand-link"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "airhand-proto",
  "anyhow",
@@ -169,7 +169,7 @@ dependencies = [
 
 [[package]]
 name = "airhand-proto"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "minicbor",
  "serde",
@@ -4154,7 +4154,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
 name = "rusty_nvenc"
-version = "0.7.0"
+version = "0.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a98f4354d89d64eb0892afee32bc06edf1945b6ef1ca0a0e846c3eef457902b8"
 

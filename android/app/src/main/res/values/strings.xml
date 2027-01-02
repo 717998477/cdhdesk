@@ -84,7 +84,7 @@
     <string name="device_auto_camera">Share camera when connecting</string>
     <string name="camera_toggle">Use local camera</string>
     <string name="camera_res_title">Camera resolution</string>
-    <string name="camera_res_desc">Phone-to-phone output uses this size (width/height swap in portrait); PC virtual webcam stays 1280×720 and scales to fit</string>
+    <string name="camera_res_desc">Phone-to-phone and the PC virtual UVC webcam both use this size, up to 4K (width/height swap in portrait; update the desktop app to 0.7.1 too)</string>
     <string name="camera_res_custom">Custom</string>
     <string name="camera_res_width">Width</string>
     <string name="camera_res_height">Height</string>

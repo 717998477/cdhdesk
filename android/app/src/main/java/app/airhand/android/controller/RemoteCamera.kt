@@ -275,6 +275,13 @@ internal fun RemoteCamera.Capture.capture(context: Context, handle: Long, sid: I
             val s = session ?: return
             val d = device ?: return
             if (!running || closed.get()) return
+            val px = resolutionMode().first.toLong() * resolutionMode().second.toLong()
+            val interval = when {
+                px >= 3840L * 2160L -> 320L
+                px >= 2560L * 1440L -> 200L
+                px >= 1920L * 1080L -> 130L
+                else -> FRAME_INTERVAL_MS
+            }
             handler.postDelayed({
                 if (!running || closed.get()) return@postDelayed
                 try {
@@ -295,7 +302,7 @@ internal fun RemoteCamera.Capture.capture(context: Context, handle: Long, sid: I
                         cleanup()
                     }
                 }
-            }, FRAME_INTERVAL_MS)
+            }, interval)
         }
 
         imageReader.setOnImageAvailableListener({ r ->
@@ -311,9 +318,9 @@ internal fun RemoteCamera.Capture.capture(context: Context, handle: Long, sid: I
                 bytes = if (phoneTarget) {
                     fitPhoneFrame(bytes, portrait, jpegOrientationNow(), resolutionMode()) ?: bytes
                 } else {
-                    fitWebcamFrame(bytes, portrait, jpegOrientationNow()) ?: bytes
+                    fitWebcamFrame(bytes, portrait, jpegOrientationNow(), resolutionMode()) ?: bytes
                 }
-                if (bytes.size <= 512 * 1024 && bytes.size >= 4 &&
+                if (bytes.size <= MAX_CAMERA_FRAME && bytes.size >= 4 &&
                     bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() &&
                     bytes[bytes.size - 2] == 0xFF.toByte() && bytes[bytes.size - 1] == 0xD9.toByte()
                 ) {
@@ -480,23 +487,23 @@ private fun fitPhoneFrame(jpeg: ByteArray, portrait: Boolean, rotationDeg: Int, 
         val cropped = Bitmap.createBitmap(bmp, (bmp.width - cropW) / 2, (bmp.height - cropH) / 2, cropW, cropH)
         val scaled = Bitmap.createScaledBitmap(cropped, outW, outH, true)
         val out = ByteArrayOutputStream()
-        // 协议单帧上限 512KB：分辨率高时逐级降质量，仍超限则等比缩小
+        // 协议单帧上限 4MB：高分辨率时逐级降质量，仍超限则等比缩小
         var q = 78
         scaled.compress(Bitmap.CompressFormat.JPEG, q, out)
-        while (out.size() > 500 * 1024 && q > 38) {
-            out.reset(); q -= 10
+        while (out.size() > MAX_CAMERA_FRAME && q > 28) {
+            out.reset(); q -= 8
             scaled.compress(Bitmap.CompressFormat.JPEG, q, out)
         }
         var finalBmp = scaled
         var finalOut = out
-        while (finalOut.size() > 500 * 1024) {
+        while (finalOut.size() > MAX_CAMERA_FRAME) {
             val nw = (finalBmp.width * 3 / 4).coerceAtLeast(160)
             val nh = (finalBmp.height * 3 / 4).coerceAtLeast(160)
             val smaller = Bitmap.createScaledBitmap(finalBmp, nw, nh, true)
             if (smaller !== finalBmp) finalBmp.recycle()
             finalBmp = smaller
             finalOut = ByteArrayOutputStream()
-            finalBmp.compress(Bitmap.CompressFormat.JPEG, 60, finalOut)
+            finalBmp.compress(Bitmap.CompressFormat.JPEG, 50, finalOut)
         }
         if (finalBmp !== scaled) finalBmp.recycle()
         if (scaled !== cropped) scaled.recycle()
@@ -510,26 +517,51 @@ private fun fitPhoneFrame(jpeg: ByteArray, portrait: Boolean, rotationDeg: Int, 
 }
 
 /**
- * 控制电脑的虚拟摄像头固定 1280×720：竖屏画面等比缩放后居中，两侧加黑边（保持正立、不拉伸）；
- * 横屏画面居中裁剪铺满 1280×720。
+ * 控制电脑的虚拟 UVC 摄像头：按用户选择的分辨率（最高 4K）输出。
+ * 内容方向和画布方向一致时居中裁剪铺满；不一致时等比缩放居中加黑边（保持正立、不拉伸）。
  */
-private fun fitWebcamFrame(jpeg: ByteArray, portrait: Boolean, rotationDeg: Int): ByteArray? {
+private fun fitWebcamFrame(jpeg: ByteArray, portrait: Boolean, rotationDeg: Int, res: Pair<Int, Int>): ByteArray? {
     return try {
         val bmp = orientBitmap(jpeg, portrait, rotationDeg) ?: return null
-        val canvas = Bitmap.createBitmap(1280, 720, Bitmap.Config.ARGB_8888)
+        val cw = res.first.coerceIn(160, 3840).let { (it + 1) and 1.inv() }
+        val ch = res.second.coerceIn(160, 3840).let { (it + 1) and 1.inv() }
+        val canvas = Bitmap.createBitmap(cw, ch, Bitmap.Config.ARGB_8888)
         val canvasBitmap = android.graphics.Canvas(canvas)
         canvasBitmap.drawColor(android.graphics.Color.BLACK)
-        val scale = if (portrait) {
-            minOf(1280f / bmp.width, 720f / bmp.height)
+        val contentPortrait = bmp.height > bmp.width
+        val canvasPortrait = ch > cw
+        val paint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
+        if (contentPortrait == canvasPortrait) {
+            // 同方向：居中裁剪铺满，不拉伸
+            val srcRatio = bmp.width / bmp.height.toFloat()
+            val dstRatio = cw / ch.toFloat()
+            val cropW: Int
+            val cropH: Int
+            if (srcRatio > dstRatio) {
+                cropH = bmp.height
+                cropW = Math.max(1, Math.round(bmp.height * dstRatio))
+            } else {
+                cropW = bmp.width
+                cropH = Math.max(1, Math.round(bmp.width / dstRatio))
+            }
+            val sx = (bmp.width - cropW) / 2
+            val sy = (bmp.height - cropH) / 2
+            canvasBitmap.drawBitmap(bmp, android.graphics.Rect(sx, sy, sx + cropW, sy + cropH), android.graphics.Rect(0, 0, cw, ch), paint)
         } else {
-            maxOf(1280f / bmp.width, 720f / bmp.height)
+            // 方向不同（例如手机竖屏传给横屏 UVC）：等比缩放居中，两侧/上下加黑边
+            val scale = minOf(cw / bmp.width.toFloat(), ch / bmp.height.toFloat())
+            val dw = Math.max(1, Math.round(bmp.width * scale))
+            val dh = Math.max(1, Math.round(bmp.height * scale))
+            val dst = android.graphics.Rect((cw - dw) / 2, (ch - dh) / 2, (cw + dw) / 2, (ch + dh) / 2)
+            canvasBitmap.drawBitmap(bmp, null, dst, paint)
         }
-        val dw = (bmp.width * scale).toInt()
-        val dh = (bmp.height * scale).toInt()
-        val dst = android.graphics.Rect((1280 - dw) / 2, (720 - dh) / 2, (1280 + dw) / 2, (720 + dh) / 2)
-        canvasBitmap.drawBitmap(bmp, null, dst, android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG))
         val out = ByteArrayOutputStream()
-        canvas.compress(Bitmap.CompressFormat.JPEG, 78, out)
+        var q = 78
+        canvas.compress(Bitmap.CompressFormat.JPEG, q, out)
+        while (out.size() > MAX_CAMERA_FRAME && q > 8) {
+            out.reset(); q -= 6
+            canvas.compress(Bitmap.CompressFormat.JPEG, q, out)
+        }
         canvas.recycle()
         bmp.recycle()
         out.toByteArray()
@@ -538,3 +570,5 @@ private fun fitWebcamFrame(jpeg: ByteArray, portrait: Boolean, rotationDeg: Int)
         null
     }
 }
+
+private const val MAX_CAMERA_FRAME = 4 * 1024 * 1024

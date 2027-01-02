@@ -375,7 +375,7 @@ impl Platform for Phone {
             // 手机不接控制端的麦克风：没有 Platform::mic，也不发 HostMsg::Mic，控制端不会显示麦克风
             Request::Mic(_) => {}
             // 手机摄像头转发：控制端打开本机摄像头后，把画面交给 Kotlin，再由 LSPosed 模块注入目标 App
-            Request::Camera(0) => {
+            Request::Camera { generation: 0, .. } => {
                 if self.camera_generation != 0 {
                     self.camera_generation = 0;
                     self.camera_streaming = false;
@@ -387,7 +387,7 @@ impl Platform for Phone {
                     state: CameraState::Available,
                 });
             }
-            Request::Camera(generation) if !self.view_only => {
+            Request::Camera { generation, .. } if !self.view_only => {
                 self.camera_generation = generation;
                 self.camera_streaming = false;
                 *sh.camera_frame.lock().unwrap() = None;
@@ -402,7 +402,7 @@ impl Platform for Phone {
                 })?;
                 sh.event(json!({ "type": "camera", "generation": generation, "active": true }));
             }
-            Request::Camera(_) => {}
+            Request::Camera { .. } => {}
             Request::CameraFrame { generation, jpeg } => {
                 if !self.view_only && self.camera_generation != 0 && generation == self.camera_generation {
                     *sh.camera_frame.lock().unwrap() = Some(jpeg.to_vec());

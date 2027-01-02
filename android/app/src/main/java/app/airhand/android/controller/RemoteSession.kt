@@ -325,7 +325,10 @@ class RemoteSession(
             !closed && !background && !viewOnly && mode != Mode.TV && phase.value == Phase.Live &&
                 sid >= 0 && handle != 0L && handle == client.handle()
         },
-        command = { generation -> command { Commands.camera(it, generation) } },
+        command = { generation ->
+            val res = if (generation == 0) null else app.settings.value.cameraWidth to app.settings.value.cameraHeight
+            command { Commands.camera(it, generation, res?.first ?: 0, res?.second ?: 0) }
+        },
         start = { capture ->
             val h = handle
             val s = sid

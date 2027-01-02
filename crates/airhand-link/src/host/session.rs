@@ -173,8 +173,8 @@ pub enum Request {
     },
     /// 打开 / 关闭控制端的麦克风（见 [`MicSink`]）
     Mic(bool),
-    /// 控制端的摄像头：0 拔掉，非零是这次插入的代号。
-    Camera(u32),
+    /// 控制端的摄像头：0 拔掉，非零是这次插入的代号；width/height 是桌面虚拟摄像头请求的分辨率（0 默认 1280×720）。
+    Camera { generation: u32, width: u16, height: u16 },
     CameraFrame {
         generation: u32,
         jpeg: bytes::Bytes,
@@ -983,7 +983,7 @@ mod tests {
             ControllerMsg::VirtualDisplay(Default::default()),
             ControllerMsg::VirtualLayout(vec![]),
             ControllerMsg::Mic { enabled: true },
-            ControllerMsg::Camera { generation: 1 },
+            ControllerMsg::Camera { generation: 1, width: 0, height: 0 },
             ControllerMsg::Annotate {
                 generation: 1,
                 action: airhand_proto::session::Annotation::Clear,
