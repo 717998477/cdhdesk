@@ -10,6 +10,7 @@ import android.hardware.Camera;
 import android.hardware.camera2.CameraCaptureSession;
 import android.hardware.camera2.CameraDevice;
 import android.hardware.camera2.CameraManager;
+import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.params.OutputConfiguration;
 import android.hardware.camera2.params.SessionConfiguration;
 import android.media.ImageReader;
@@ -60,6 +61,9 @@ final class VirtualCamera {
 
     private static volatile boolean redirected;
     private static volatile boolean installed;
+    /** 目标 App 打开的物理摄像头特性：用于把注入帧转成 App 期望的原始传感器方向，避免拉伸/变形 */
+    private static volatile int targetSensorOrientation = 90;
+    private static volatile boolean targetFront = false;
     private static final Set<Class<?>> hookedDevices = new HashSet<>();
     private static XposedModule module;
 
@@ -80,6 +84,8 @@ final class VirtualCamera {
         return j != null && j.length > 4 && System.currentTimeMillis() - latestTime < 2500;
     }
 
+    static int targetSensorOrientation() { return targetSensorOrientation; }
+    static boolean targetFront() { return targetFront; }
     static byte[] latestJpeg() { return latestJpeg; }
     static Bitmap latestBitmap() { return latestBitmap; }
     static long frameVersion() { return frameVersion; }
@@ -235,14 +241,32 @@ final class VirtualCamera {
                 Class<?>[] ps = m.getParameterTypes();
                 if (ps.length != 3) continue;
                 int cbIdx = -1;
+                int idIdx = -1;
                 for (int i = 0; i < ps.length; i++) {
                     if (ps[i] == CameraDevice.StateCallback.class) cbIdx = i;
+                    if (ps[i] == String.class) idIdx = i;
                 }
                 if (cbIdx < 0) continue;
                 final int cbIndex = cbIdx;
+                final int idIndex = idIdx;
                 try {
                     module.hook(m).intercept(chain -> {
                         Object[] args = chain.getArgs().toArray();
+                        if (idIndex >= 0 && args[idIndex] instanceof String) {
+                            try {
+                                Object cmObj = chain.getThisObject();
+                                Method gm = cmObj.getClass().getMethod("getCameraCharacteristics", String.class);
+                                Object ch = gm.invoke(cmObj, args[idIndex]);
+                                if (ch instanceof CameraCharacteristics) {
+                                    CameraCharacteristics cc = (CameraCharacteristics) ch;
+                                    Integer so = cc.get(CameraCharacteristics.SENSOR_ORIENTATION);
+                                    Integer facing = cc.get(CameraCharacteristics.LENS_FACING);
+                                    if (so != null) targetSensorOrientation = so;
+                                    if (facing != null) targetFront = facing == CameraCharacteristics.LENS_FACING_FRONT;
+                                }
+                            } catch (Throwable ignored) {
+                            }
+                        }
                         Object cb = args[cbIndex];
                         if (cb instanceof CameraDevice.StateCallback && !(cb instanceof DelegatingCallback)) {
                             args[cbIndex] = new DelegatingCallback((CameraDevice.StateCallback) cb);

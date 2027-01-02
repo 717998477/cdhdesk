@@ -1,6 +1,8 @@
 package app.airhand.android.xposed;
 
 import android.graphics.Bitmap;
+import android.graphics.Matrix;
+import android.graphics.Paint;
 import java.io.ByteArrayOutputStream;
 import android.graphics.ImageFormat;
 import android.media.Image;
@@ -99,8 +101,11 @@ final class ImageReaderPump {
                     }
                     boolean ok = false;
                     try {
-                        if (meta.format == ImageFormat.JPEG) ok = fillJpeg(image, jpeg);
-                        else if (meta.format == ImageFormat.YUV_420_888) ok = fillYuv(image, bmp, meta.width, meta.height);
+                        // 统一把注入帧转成目标摄像头流的方向和比例（不拉伸），否则人脸会变形导致识别失败
+                        Bitmap fitted = fitToReader(bmp, meta.width, meta.height);
+                        if (meta.format == ImageFormat.JPEG) ok = fillJpeg(image, jpeg, fitted);
+                        else if (meta.format == ImageFormat.YUV_420_888) ok = fillYuv(image, fitted, meta.width, meta.height);
+                        if (fitted != null && fitted != bmp) fitted.recycle();
                     } catch (Throwable ignored) {
                     }
                     try {
@@ -118,25 +123,26 @@ final class ImageReaderPump {
             }
         }
 
-        private boolean fillJpeg(Image image, byte[] jpeg) {
+        private boolean fillJpeg(Image image, byte[] jpeg, Bitmap fitted) {
             if (image.getPlanes() == null || image.getPlanes().length == 0) return false;
             ByteBuffer buf = image.getPlanes()[0].getBuffer();
             byte[] data = jpeg;
-            if (data.length > buf.capacity()) {
-                // 目标 App 的拍照缓冲区比当前共享分辨率小：按 ImageReader 尺寸重新压缩后再塞入
+            // 目标 App 的拍照缓冲区按它请求的尺寸分配：JPEG 尺寸/方向不一致或塞不下时会拉伸/花屏。
+            // 统一重新压缩成与 ImageReader 一致的尺寸（保持比例，不拉伸）。
+            if (fitted != null) {
                 try {
-                    Bitmap bmp = VirtualCamera.latestBitmap();
-                    if (bmp == null) return false;
-                    Bitmap scaled = Bitmap.createScaledBitmap(bmp, meta.width, meta.height, true);
                     ByteArrayOutputStream bos = new ByteArrayOutputStream();
-                    scaled.compress(Bitmap.CompressFormat.JPEG, 70, bos);
-                    if (scaled != bmp) scaled.recycle();
-                    data = bos.toByteArray();
+                    int q = 80;
+                    fitted.compress(Bitmap.CompressFormat.JPEG, q, bos);
+                    while (bos.size() > buf.capacity() && q > 30) {
+                        bos.reset(); q -= 10;
+                        fitted.compress(Bitmap.CompressFormat.JPEG, q, bos);
+                    }
+                    if (bos.size() <= buf.capacity()) data = bos.toByteArray();
                 } catch (Throwable ignored) {
-                    return false;
                 }
-                if (data.length > buf.capacity()) return false;
             }
+            if (data.length > buf.capacity()) return false;
             buf.clear();
             buf.put(data);
             buf.position(0);
@@ -144,10 +150,52 @@ final class ImageReaderPump {
             return true;
         }
 
+        /** 旋转到目标摄像头流的原始方向（目标 App 会按传感器方向再转正），再居中裁剪/缩放保持比例，绝不拉伸。 */
+        private static Bitmap fitToReader(Bitmap src, int width, int height) {
+            if (src == null || width <= 0 || height <= 0) return src;
+            boolean srcPortrait = src.getHeight() > src.getWidth();
+            boolean dstPortrait = height > width;
+            Bitmap oriented = src;
+            if (srcPortrait != dstPortrait) {
+                int sensor = VirtualCamera.targetSensorOrientation();
+                int deg;
+                if (!dstPortrait) {
+                    // 竖图 -> 横向传感器缓冲：逆着传感器方向转回原始缓冲
+                    deg = (360 - sensor) % 360;
+                    if (deg != 90 && deg != 270) deg = 90;
+                } else {
+                    deg = sensor;
+                    if (deg != 90 && deg != 270) deg = 90;
+                }
+                Matrix m = new Matrix();
+                m.postRotate(deg);
+                oriented = Bitmap.createBitmap(src, 0, 0, src.getWidth(), src.getHeight(), m, true);
+            }
+            float srcRatio = oriented.getWidth() / (float) oriented.getHeight();
+            float dstRatio = width / (float) height;
+            int cropW = oriented.getWidth();
+            int cropH = oriented.getHeight();
+            if (srcRatio > dstRatio) {
+                cropW = Math.max(1, Math.round(oriented.getHeight() * dstRatio));
+            } else if (srcRatio < dstRatio) {
+                cropH = Math.max(1, Math.round(oriented.getWidth() / dstRatio));
+            }
+            int cx = (oriented.getWidth() - cropW) / 2;
+            int cy = (oriented.getHeight() - cropH) / 2;
+            Bitmap out = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+            android.graphics.Canvas c = new android.graphics.Canvas(out);
+            android.graphics.Rect srcRect = new android.graphics.Rect(cx, cy, cx + cropW, cy + cropH);
+            android.graphics.Rect dstRect = new android.graphics.Rect(0, 0, width, height);
+            c.drawBitmap(oriented, srcRect, dstRect, new Paint(Paint.FILTER_BITMAP_FLAG));
+            if (oriented != src) oriented.recycle();
+            return out;
+        }
+
         private boolean fillYuv(Image image, Bitmap src, int width, int height) {
             Bitmap bmp = src;
             if (src.getWidth() != width || src.getHeight() != height) {
-                bmp = Bitmap.createScaledBitmap(src, width, height, true);
+                // 理论上 fitToReader 已缩放到目标尺寸；万一不等比缩放也保持比例用 center-crop
+                bmp = fitToReader(src, width, height);
             }
             int[] pixels = new int[width * height];
             bmp.getPixels(pixels, 0, width, 0, 0, width, height);
