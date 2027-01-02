@@ -109,7 +109,7 @@ class Injector(private val svc: AccessibilityService) {
     private var h = 1
 
     /** 一个按着的手指 */
-    private class Finger(px: Float, py: Float, val downAt: Long) {
+    private class Finger(px: Float, py: Float, var downAt: Long) {
         /** 上一段手势里它那一笔（之后的段落接着它画） */
         var stroke: GestureDescription.StrokeDescription? = null
 
