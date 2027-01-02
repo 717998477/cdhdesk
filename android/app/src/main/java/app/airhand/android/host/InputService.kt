@@ -274,8 +274,23 @@ class Injector(private val svc: AccessibilityService) {
         // 这一段的时长：距上一段的时间，但不超过 SEGMENT_MAX_MS。手指停着不动的那段时间里系统一直按着它，
         // 不需要再"重放"一遍（否则长按之后抬起会被推迟同样长的时间）
         val duration = (now - lastDispatch).coerceIn(1, SEGMENT_MAX_MS)
+        // 系统的连续手势只能"接着上一段"或者"全新开始"，不能在已有的手指还按着时凭空多出一个新手指
+        // （MotionEventInjector.prepareToContinueOldGesture 会拒绝整段手势并取消触摸）。
+        // 所以多点时只要落下新手指，就把当前手势取消，重新按所有手指现在的位置一起按下；
+        // 之后移动/抬指都接着这一段连续手势走，双指缩放、三指手势才能全部生效。
+        val hasNewFinger = fingers.values.any { !it.lifted && it.stroke == null }
+        val hasOldFinger = fingers.values.any { it.stroke != null }
+        if (hasNewFinger && hasOldFinger) {
+            fingers.values.removeAll { it.lifted }
+            for (f in fingers.values) {
+                f.stroke = null
+                f.path = Path().apply { moveTo(f.lastX, f.lastY) }
+                f.downAt = now
+            }
+        }
         val b = GestureDescription.Builder()
         val strokes = ArrayList<Pair<Finger, GestureDescription.StrokeDescription>>()
+        var failed = false
         for (f in fingers.values) {
             val willContinue = !f.lifted
             val s = try {
@@ -283,16 +298,29 @@ class Injector(private val svc: AccessibilityService) {
                     ?: GestureDescription.StrokeDescription(f.path, 0, duration, willContinue)
             } catch (e: Exception) {
                 Log.w(TAG, "bad stroke: $e")
+                failed = true
                 continue
             }
             b.addStroke(s)
             strokes += f to s
         }
-        if (strokes.isNotEmpty()) svc.dispatchGesture(b.build(), null, null)
+        val ok = if (strokes.isNotEmpty()) {
+            try { svc.dispatchGesture(b.build(), null, null) } catch (e: Exception) { Log.w(TAG, "dispatch failed: $e"); false }
+        } else true
         lastDispatch = now
-        for ((f, s) in strokes) {
-            f.stroke = if (f.lifted) null else s
-            f.path = Path().apply { moveTo(f.lastX, f.lastY) }
+        if (ok && !failed) {
+            for ((f, s) in strokes) {
+                f.stroke = if (f.lifted) null else s
+                f.path = Path().apply { moveTo(f.lastX, f.lastY) }
+            }
+        } else {
+            // 这一段没发出去：下一次把所有还按着的手指当成一次全新的按下，不在断掉的手势上继续
+            for (f in fingers.values) {
+                if (!f.lifted) {
+                    f.stroke = null
+                    f.path = Path().apply { moveTo(f.lastX, f.lastY) }
+                }
+            }
         }
         fingers.values.removeAll { it.lifted }
         if (fingers.isEmpty() && (wheelDx != 0 || wheelDy != 0)) scroll()
