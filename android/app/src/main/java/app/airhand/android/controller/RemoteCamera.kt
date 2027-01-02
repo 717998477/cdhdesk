@@ -114,7 +114,7 @@ internal class RemoteCamera(
             CameraState.STREAMING -> {
                 update(old.copy(host = host, enabled = true, live = true, failure = null))
                 if (capture == null) {
-                    val c = Capture(generation, old.front, phoneTarget(), orientation, resolution)
+                    val c = Capture(generation, old.front, phoneTarget(), orientation, resolution, mirror)
                     capture = c
                     start(c)
                 }
@@ -140,7 +140,7 @@ internal class RemoteCamera(
         if (old.enabled && generation != 0 && old.host == CameraState.STREAMING) {
             clearCapture()
             update(next)
-            val c = Capture(generation, front, phoneTarget(), orientation, resolution)
+            val c = Capture(generation, front, phoneTarget(), orientation, resolution, mirror)
             capture = c
             start(c)
         } else {
@@ -173,6 +173,7 @@ internal class RemoteCamera(
         val phoneTarget: Boolean = false,
         val orientationMode: () -> CameraOrientation = { CameraOrientation.AUTO },
         val resolutionMode: () -> Pair<Int, Int> = { 1280 to 720 },
+        val mirror: () -> Boolean = { false },
     ) {
         val running get() = capture === this && allowed()
         @Volatile var stopAction: (() -> Unit)? = null
@@ -316,22 +317,13 @@ internal fun RemoteCamera.Capture.capture(context: Context, handle: Long, sid: I
                 // 控制电脑：虚拟摄像头固定 1280×720，竖屏时等比居中加黑边，画面保持正立不横着。
                 val portrait = wantPortraitNow()
                 bytes = if (phoneTarget) {
-                    fitPhoneFrame(bytes, portrait, jpegOrientationNow(), resolutionMode()) ?: bytes
+                    fitPhoneFrame(bytes, portrait, jpegOrientationNow(), resolutionMode(), mirror()) ?: bytes
                 } else {
-                    fitWebcamFrame(bytes, portrait, jpegOrientationNow(), resolutionMode()) ?: bytes
+                    fitWebcamFrame(bytes, portrait, jpegOrientationNow(), resolutionMode(), mirror()) ?: bytes
                 }
-                // 给手机被控端标记源镜头是不是前置：前置画面在本地预览里是左右镜像的，
-                // 被控端如果开的是“后置”相机（App 不会自动镜像），模块据此把画面镜像回来，
-                // 让远程预览和本地前置预览左右一致。标记接在 JPEG 结束符之后，解码器会忽略。
-                if (phoneTarget && facing == CameraCharacteristics.LENS_FACING_FRONT && bytes.size + 5 <= MAX_CAMERA_FRAME) {
-                    bytes += byteArrayOf('A'.code.toByte(), 'H'.code.toByte(), 'M'.code.toByte(), '1'.code.toByte(), 1)
-                } else if (phoneTarget && bytes.size + 5 <= MAX_CAMERA_FRAME) {
-                    bytes += byteArrayOf('A'.code.toByte(), 'H'.code.toByte(), 'M'.code.toByte(), '1'.code.toByte(), 0)
-                }
-                val jpegEnd = bytes.size - (if (phoneTarget) 5 else 0)
                 if (bytes.size <= MAX_CAMERA_FRAME && bytes.size >= 4 &&
                     bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() &&
-                    bytes[jpegEnd - 2] == 0xFF.toByte() && bytes[jpegEnd - 1] == 0xD9.toByte()
+                    bytes[bytes.size - 2] == 0xFF.toByte() && bytes[bytes.size - 1] == 0xD9.toByte()
                 ) {
                     if (outer.running) Native.ctlCamera(handle, sid, outer.tunnelGeneration, bytes)
                 }
@@ -444,6 +436,15 @@ private fun displayRotationDegrees(context: Context): Int {
     }
 }
 
+
+/** 左右镜像（手动开关）：在控制端翻转好再发出，被控端/电脑端都直接显示，不依赖目标 App 是否镜像。 */
+private fun mirrorBitmap(src: Bitmap): Bitmap {
+    val m = android.graphics.Matrix().apply { postScale(-1f, 1f) }
+    val out = Bitmap.createBitmap(src, 0, 0, src.width, src.height, m, true)
+    if (out !== src) src.recycle()
+    return out
+}
+
 /** 把解码后的位图按 EXIF 和传感器方向转正，并转为目标竖/横方向。 */
 private fun orientBitmap(jpeg: ByteArray, wantPortrait: Boolean, rotationDeg: Int): Bitmap? {
     var bmp = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) ?: return null
@@ -476,9 +477,10 @@ private fun orientBitmap(jpeg: ByteArray, wantPortrait: Boolean, rotationDeg: In
  * 手机到手机的摄像头帧：只转正、等比缩小，不再预先裁成 9:16。
  * 保留相机原始画幅（常见 3:4 竖拍 / 4:3 横拍），被控端相机的取景范围才和控制端本地相机一致，不会一圈圈放大。
  */
-private fun fitPhoneFrame(jpeg: ByteArray, portrait: Boolean, rotationDeg: Int, res: Pair<Int, Int>): ByteArray? {
+private fun fitPhoneFrame(jpeg: ByteArray, portrait: Boolean, rotationDeg: Int, res: Pair<Int, Int>, mirror: Boolean = false): ByteArray? {
     return try {
-        val bmp = orientBitmap(jpeg, portrait, rotationDeg) ?: return null
+        var bmp = orientBitmap(jpeg, portrait, rotationDeg) ?: return null
+        if (mirror) bmp = mirrorBitmap(bmp)
         val baseW = res.first.coerceIn(160, 3840).let { (it + 1) and 1.inv() }
         val baseH = res.second.coerceIn(160, 3840).let { (it + 1) and 1.inv() }
         val maxDim = maxOf(baseW, baseH)
@@ -520,9 +522,10 @@ private fun fitPhoneFrame(jpeg: ByteArray, portrait: Boolean, rotationDeg: Int, 
  * 控制电脑的虚拟 UVC 摄像头：按用户选择的分辨率（最高 4K）输出。
  * 内容方向和画布方向一致时居中裁剪铺满；不一致时等比缩放居中加黑边（保持正立、不拉伸）。
  */
-private fun fitWebcamFrame(jpeg: ByteArray, portrait: Boolean, rotationDeg: Int, res: Pair<Int, Int>): ByteArray? {
+private fun fitWebcamFrame(jpeg: ByteArray, portrait: Boolean, rotationDeg: Int, res: Pair<Int, Int>, mirror: Boolean = false): ByteArray? {
     return try {
-        val bmp = orientBitmap(jpeg, portrait, rotationDeg) ?: return null
+        var bmp = orientBitmap(jpeg, portrait, rotationDeg) ?: return null
+        if (mirror) bmp = mirrorBitmap(bmp)
         val cw = res.first.coerceIn(160, 3840).let { (it + 1) and 1.inv() }
         val ch = res.second.coerceIn(160, 3840).let { (it + 1) and 1.inv() }
         val canvas = Bitmap.createBitmap(cw, ch, Bitmap.Config.ARGB_8888)

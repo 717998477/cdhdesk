@@ -83,8 +83,9 @@
     <string name="device_auto_host_mute">Mute host speakers when connecting</string>
     <string name="device_auto_camera">Share camera when connecting</string>
     <string name="camera_toggle">Use local camera</string>
+    <string name="camera_mirror_toggle">Mirror camera image</string>
     <string name="camera_res_title">Camera resolution</string>
-    <string name="camera_res_desc">Phone-to-phone and the PC virtual UVC webcam both use this size, up to 4K (width/height swap in portrait; update the desktop app to 0.7.5 too)</string>
+    <string name="camera_res_desc">Phone-to-phone and the PC virtual UVC webcam both use this size, up to 4K (width/height swap in portrait; update the desktop app to 0.7.6 too)</string>
     <string name="camera_res_custom">Custom</string>
     <string name="camera_res_width">Width</string>
     <string name="camera_res_height">Height</string>
@@ -95,6 +96,7 @@
     <string name="camera_orient_portrait">Portrait</string>
     <string name="camera_orient_landscape">Landscape</string>
     <string name="camera_front_toggle">Use front camera</string>
+    <string name="camera_mirror_desc">Manually flip the shared camera image left-right (does not depend on the remote app); no automatic mirroring</string>
     <string name="camera_front_desc">Switch between the front and rear camera while sharing; the remote virtual camera stays open</string>
     <string name="camera_desc">When on, this device\'s camera becomes the controlled phone\'s camera (requires LSPosed with the target camera app selected on the phone); when off, the phone uses its own camera. For computers it works as a virtual USB webcam.</string>
     <string name="camera_starting">Starting camera…</string>

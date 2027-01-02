@@ -880,6 +880,12 @@ private fun CameraRow(session: RemoteSession) {
         ) { front -> session.setCameraFront(front) }
         val app = AirhandApp.instance
         val settings by app.settings.flow.collectAsState()
+        ToggleRow(
+            title = stringResource(R.string.camera_mirror_toggle),
+            desc = stringResource(R.string.camera_mirror_desc),
+            checked = settings.cameraMirror,
+            enabled = canUseRemote || cam.enabled || cam.host == CameraState.READY || cam.host == CameraState.STREAMING,
+        ) { on -> app.updateSettings { it.copy(cameraMirror = on) } }
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
             Text(stringResource(R.string.camera_orient_title), style = MaterialTheme.typography.titleSmall)
             Text(

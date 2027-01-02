@@ -82,8 +82,9 @@
     <string name="device_auto_host_mute">连接时自动静音被控端</string>
     <string name="device_auto_camera">连接时自动开启摄像头</string>
     <string name="camera_toggle">使用本机摄像头</string>
+    <string name="camera_mirror_toggle">画面镜像</string>
     <string name="camera_res_title">画面分辨率</string>
-    <string name="camera_res_desc">手机到手机和电脑虚拟 UVC 摄像头都按此分辨率输出，最高 4K（竖屏时自动互换宽高；电脑端需同步更新到 0.7.5）</string>
+    <string name="camera_res_desc">手机到手机和电脑虚拟 UVC 摄像头都按此分辨率输出，最高 4K（竖屏时自动互换宽高；电脑端需同步更新到 0.7.6）</string>
     <string name="camera_res_custom">自定义</string>
     <string name="camera_res_width">宽</string>
     <string name="camera_res_height">高</string>
@@ -94,6 +95,7 @@
     <string name="camera_orient_portrait">竖屏</string>
     <string name="camera_orient_landscape">横屏</string>
     <string name="camera_front_toggle">使用前置摄像头</string>
+    <string name="camera_mirror_desc">手动左右翻转共享出去的摄像头画面（不依赖对方 App 自己是否镜像）；默认关闭，不再自动镜像</string>
     <string name="camera_front_desc">共享时可以随时在前置和后置之间切换，对方的虚拟摄像头不会关闭</string>
     <string name="camera_desc">打开后把本机摄像头画面作为被控手机的摄像头（需被控手机安装 LSPosed 并勾选目标相机 App）；关闭则使用被控手机自己的摄像头。控制电脑时作为虚拟 USB 摄像头。</string>
     <string name="camera_starting">正在启动摄像头…</string>

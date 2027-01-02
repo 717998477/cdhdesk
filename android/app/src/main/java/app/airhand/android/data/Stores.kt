@@ -182,6 +182,8 @@ data class Settings(
     val autoShareOnBoot: Boolean = false,
     /** 共享本机摄像头时的画面方向：自动/锁定竖屏/锁定横屏 */
     val cameraOrientation: CameraOrientation = CameraOrientation.AUTO,
+    /** 共享摄像头时左右镜像画面（手动开关，前置预览想和本地一致时打开） */
+    val cameraMirror: Boolean = false,
     /** 共享摄像头输出的画面分辨率（横屏基准宽×高；竖屏时宽高互换）。默认 1280×720。 */
     val cameraWidth: Int = 1280,
     val cameraHeight: Int = 720,
@@ -242,6 +244,7 @@ data class Settings(
         .put("hideFromRecents", hideFromRecents)
         .put("autoShareOnBoot", autoShareOnBoot)
         .put("cameraOrientation", cameraOrientation.id)
+        .put("cameraMirror", cameraMirror)
         .put("cameraWidth", cameraWidth)
         .put("cameraHeight", cameraHeight)
 
@@ -320,6 +323,7 @@ data class Settings(
                 hideFromRecents = o.optBoolean("hideFromRecents", d.hideFromRecents),
                 autoShareOnBoot = o.optBoolean("autoShareOnBoot", d.autoShareOnBoot),
                 cameraOrientation = CameraOrientation.of(o.optInt("cameraOrientation", d.cameraOrientation.id)),
+                cameraMirror = o.optBoolean("cameraMirror", d.cameraMirror),
                 cameraWidth = normalizeCameraDim(o.optInt("cameraWidth", d.cameraWidth)),
                 cameraHeight = normalizeCameraDim(o.optInt("cameraHeight", d.cameraHeight)),
                 preferExtension = o.optBoolean("preferExtension", d.preferExtension),

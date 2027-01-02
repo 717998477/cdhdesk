@@ -53,8 +53,6 @@ final class VirtualCamera {
     private static volatile Bitmap latestBitmap;
     private static volatile long latestTime;
     private static volatile long frameVersion;
-    /** 控制端当前用的是不是前置摄像头（由帧尾的 AHM1 标记带来） */
-    private static volatile boolean sourceFront = false;
 
     private static volatile Surface dummySurface;
     private static volatile SurfaceTexture dummyTexture;
@@ -91,8 +89,6 @@ final class VirtualCamera {
     static byte[] latestJpeg() { return latestJpeg; }
     static Bitmap latestBitmap() { return latestBitmap; }
     static long frameVersion() { return frameVersion; }
-    /** 需要把画面左右镜像：本地是前置（预览习惯镜像显示），而目标 App 打开的是后置相机（它自己不会镜像）。 */
-    static boolean shouldMirror() { return sourceFront && !targetFront; }
 
     private static Surface dummySurface() {
         Surface s = dummySurface;
@@ -187,18 +183,11 @@ final class VirtualCamera {
                 return;
             }
             if (len < 4 || len > 4 * 1024 * 1024) return;
-            byte[] raw = new byte[len];
-            dis.readFully(raw);
-            if (raw[0] != (byte) 0xFF || raw[1] != (byte) 0xD8) continue;
-            int jpegLen = len;
-            if (len > 10 && raw[len - 5] == 'A' && raw[len - 4] == 'H' && raw[len - 3] == 'M'
-                && raw[len - 2] == '1') {
-                sourceFront = raw[len - 1] == 1;
-                jpegLen = len - 5;
-            }
-            byte[] jpeg = jpegLen == len ? raw : java.util.Arrays.copyOf(raw, jpegLen);
+            byte[] jpeg = new byte[len];
+            dis.readFully(jpeg);
+            if (jpeg[0] != (byte) 0xFF || jpeg[1] != (byte) 0xD8) continue;
             Bitmap bmp = null;
-            try { bmp = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length); } catch (Throwable ignored) {}
+            try { bmp = BitmapFactory.decodeByteArray(jpeg, 0, len); } catch (Throwable ignored) {}
             latestJpeg = jpeg;
             if (bmp != null) latestBitmap = bmp;
             latestTime = System.currentTimeMillis();

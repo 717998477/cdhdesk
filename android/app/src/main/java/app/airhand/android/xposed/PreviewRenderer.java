@@ -226,7 +226,6 @@ final class PreviewRenderer {
                     x0 = (1f - sx) / 2f; x1 = 1f - x0;
                     y0 = (1f - sy) / 2f; y1 = 1f - y0;
                 }
-                if (VirtualCamera.shouldMirror()) { float t = x0; x0 = x1; x1 = t; }
                 texCoord.clear();
                 texCoord.put(new float[]{ x0, y1, x1, y1, x0, y0, x1, y0 }).position(0);
                 GLES20.glEnableVertexAttribArray(aTex);

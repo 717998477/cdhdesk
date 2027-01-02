@@ -171,15 +171,6 @@ final class ImageReaderPump {
                 m.postRotate(deg);
                 oriented = Bitmap.createBitmap(src, 0, 0, src.getWidth(), src.getHeight(), m, true);
             }
-            if (VirtualCamera.shouldMirror()) {
-                Matrix flip = new Matrix();
-                flip.postScale(-1f, 1f);
-                Bitmap mirrored = Bitmap.createBitmap(oriented, 0, 0, oriented.getWidth(), oriented.getHeight(), flip, true);
-                if (mirrored != oriented) {
-                    if (oriented != src) oriented.recycle();
-                    oriented = mirrored;
-                }
-            }
             float scale = Math.min(width / (float) oriented.getWidth(), height / (float) oriented.getHeight());
             int dw = Math.max(1, Math.round(oriented.getWidth() * scale));
             int dh = Math.max(1, Math.round(oriented.getHeight() * scale));

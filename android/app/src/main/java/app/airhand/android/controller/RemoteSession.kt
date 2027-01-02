@@ -336,6 +336,7 @@ class RemoteSession(
         },
         phoneTarget = { os == OsKind.ANDROID || os == OsKind.IOS },
         orientation = { app.settings.value.cameraOrientation },
+        mirror = { app.settings.value.cameraMirror },
         resolution = { app.settings.value.cameraWidth to app.settings.value.cameraHeight },
     )
 
